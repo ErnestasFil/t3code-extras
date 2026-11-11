@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import fs from "../../fs.mjs";
 import os from "node:os";
 import path from "node:path";
-import { isMember, isShadowed, jsxCall, moduleBindings, parseModule, walk } from "../../ast.mjs";
+import { parseModule, walk } from "../../ast.mjs";
+import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
 import { createUsageClient } from "./client.js";
 import { CLIENT } from "./locate.mjs";
 
@@ -131,9 +132,6 @@ export function loadMerge(patchedSource, plan, client) {
 // chunk, evaluated with stand-ins for the page bindings it names. `missing` lists bindings that are
 // left undefined, to check what the client does before the chunk has finished loading.
 export function loadPrelude(patchedSource, plan, { settings = {}, missing = [] } = {}) {
-  const ast = parseModule(patchedSource);
-  const declaration = ast.body.find((n) => n.type === "VariableDeclaration" && n.declarations[0].id.name === CLIENT);
-  if (!declaration) throw new Error("self-test: the client prelude is missing");
   const b = plan.bindings;
   const stubs = new Map([
     [b.jsx, { jsx, jsxs: jsx }],
@@ -144,32 +142,8 @@ export function loadPrelude(patchedSource, plan, { settings = {}, missing = [] }
     [b.ProviderIcon, function Icon() {}],
     ...Object.entries(b.format).map(([kind, name]) => [name, testFormat[kind]]),
   ]);
-  stubs.delete(null);
   for (const name of missing) stubs.set(name, undefined);
-  const init = patchedSource.slice(declaration.declarations[0].init.start, declaration.declarations[0].init.end);
-  return new Function(...stubs.keys(), `return ${init};`)(...stubs.values());
-}
-
-// Every component the patch inserts gets its props from variables that exist where it is inserted
-// (a variable from another scope would throw while the page renders, outside any error boundary).
-export function checkInsertedProps(patchedSource) {
-  const ast = parseModule(patchedSource);
-  const moduleNames = moduleBindings(ast);
-  let checked = 0;
-  walk.fullAncestor(ast, (node, _state, ancestors) => {
-    const [type, props] = node.arguments ?? [];
-    if (!jsxCall(node) || !isMember(type, type?.property?.name) || type.object.name !== CLIENT) return;
-    for (const property of props?.properties ?? []) {
-      if (property.value.type !== "Identifier") continue;
-      const name = property.value.name;
-      assert.ok(
-        isShadowed(name, ancestors) || moduleNames.has(name),
-        `self-test: ${type.property.name} uses ${name}, which does not exist there`,
-      );
-    }
-    checked++;
-  });
-  return checked;
+  return evaluatePrelude(patchedSource, CLIENT, stubs);
 }
 
 // ---------------------------------------------------------------- inputs
@@ -842,7 +816,9 @@ export function selfTest(patchedSource, plan, { serverSource = null } = {}) {
   {
     const early = loadPrelude(patchedSource, plan, { missing: [plan.bindings.jsx, plan.bindings.React] });
     assert.equal(early.seriesMeta("codex")?.label, "Codex", "a table lookup works before React is loaded");
-    report.push(`emitted code: prelude ok, ${checkInsertedProps(patchedSource)} inserted components wired correctly`);
+    report.push(
+      `emitted code: prelude ok, ${checkInsertedProps(patchedSource, CLIENT)} inserted components wired correctly`,
+    );
   }
 
   // Synthetic data with known instances.
