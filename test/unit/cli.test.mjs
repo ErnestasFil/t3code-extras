@@ -1,0 +1,131 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { main, parseArgs } from "../../src/cli.mjs";
+import * as launchAgent from "../../src/launch-agent.mjs";
+import { apply, inspect } from "../../src/patcher.mjs";
+import { appStore } from "../../src/state.mjs";
+import { createFakeApp, fakeFeature, tempDir } from "../helpers/fake-app.mjs";
+import { isolate } from "../helpers/isolate.mjs";
+
+beforeEach(isolate);
+
+// Captures console output of one CLI run.
+async function run(...argv) {
+  const lines = [];
+  const { log, error } = console;
+  console.log = console.error = (line) => lines.push(String(line));
+  try {
+    return { code: await main(argv), output: lines.join("\n") };
+  } finally {
+    Object.assign(console, { log, error });
+  }
+}
+
+async function patchedApp(dir = tempDir()) {
+  const app = createFakeApp(dir, { files: { "assets/x.js": "x" } });
+  const original = fs.readFileSync(app.asar);
+  await apply(app, [fakeFeature("x", "x")], { log: () => {} });
+  assert.ok(inspect(app.asar).patched);
+  return { app, original };
+}
+
+test("arguments: help wins, one command, --app needs a value and fits the command", () => {
+  assert.equal(parseArgs(["--help", "install"]).command, "help");
+  assert.equal(parseArgs([]).command, "status");
+  assert.equal(
+    parseArgs(["apply", "--app", "/Applications/T3 Code 'x' \"y\".app"]).app,
+    "/Applications/T3 Code 'x' \"y\".app",
+  );
+  assert.throws(() => parseArgs(["apply", "--app"]), /needs the path/);
+  assert.throws(() => parseArgs(["apply", "--app", "--auto"]), /needs the path/);
+  assert.throws(() => parseArgs(["apply", "revert"]), /one command/);
+  assert.throws(() => parseArgs(["install", "--app", "/x.app"]), /does not take --app/);
+  assert.throws(() => parseArgs(["status", "--auto"]), /only for apply/);
+  assert.throws(() => parseArgs(["--force"]), /unknown option/);
+});
+
+test("bad arguments and unknown commands exit with 2 before touching anything", async () => {
+  for (const argv of [["apply", "--app"], ["constructor"], ["toString"]]) {
+    const { code, output } = await run(...argv);
+    assert.equal(code, 2, argv.join(" "));
+    assert.match(output, /Usage:/);
+  }
+  assert.deepEqual(fs.readdirSync(process.env.T3CODE_EXTRAS_HOME), []);
+});
+
+test("apply --app with a path that is not a T3 Code app fails", async () => {
+  const { code, output } = await run("apply", "--app", path.join(tempDir(), "Nope.app"));
+  assert.equal(code, 1);
+  assert.match(output, /not a T3 Code app/);
+});
+
+test("uninstall stops the launch agent, restores apps patched with --app, then removes its files", async () => {
+  const { app, original } = await patchedApp();
+  fs.writeFileSync(process.env.FAKE_LAUNCHCTL_STATE, "");
+  assert.equal(launchAgent.isLoaded(), true);
+  const { code, output } = await run("uninstall");
+  assert.equal(code, 0, output);
+  assert.equal(launchAgent.isLoaded(), false);
+  assert.ok(fs.readFileSync(app.asar).equals(original), "restored");
+  assert.equal(fs.existsSync(process.env.T3CODE_EXTRAS_HOME), false, "files removed");
+});
+
+test("uninstall keeps the backups of an app it cannot find, and state it cannot read", async () => {
+  const { app } = await patchedApp();
+  const backupDir = appStore(app.path).backupDir;
+  fs.renameSync(app.path, `${app.path}.moved`);
+  const unreadable = await patchedApp();
+  fs.writeFileSync(path.join(appStore(unreadable.app.path).dir, "state.json"), "{broken");
+
+  const { code, output } = await run("uninstall");
+  assert.equal(code, 1);
+  assert.match(output, /not found; its backups stay/);
+  assert.match(output, /state can't be read; left in place/);
+  assert.ok(
+    fs.readdirSync(backupDir).some((f) => f.endsWith("-app.asar")),
+    "backup kept",
+  );
+  assert.ok(fs.existsSync(appStore(unreadable.app.path).backupDir), "unreadable app's backups kept");
+});
+
+test("uninstall restores nothing when the launch agent can't be stopped or can't be asked", async () => {
+  for (const mode of ["stuck", "broken"]) {
+    isolate();
+    const { app } = await patchedApp();
+    fs.writeFileSync(process.env.FAKE_LAUNCHCTL_STATE, "");
+    process.env.FAKE_LAUNCHCTL_MODE = mode;
+    const { code, output } = await run("uninstall");
+    assert.equal(code, 1, mode);
+    assert.match(output, mode === "stuck" ? /could not stop the launch agent/ : /cannot ask launchd/);
+    assert.ok(inspect(app.asar).patched, `${mode}: still patched (the agent could patch it again)`);
+    assert.ok(fs.existsSync(appStore(app.path).backupDir), `${mode}: backups kept`);
+  }
+});
+
+test("status reports every app, also after one that fails", async () => {
+  const dir = process.env.T3CODE_EXTRAS_APP_DIRS;
+  // "T3 Code (Nightly) 1.app" sorts before "T3 Code (Nightly).app", so the broken app comes first.
+  const broken = createFakeApp(tempDir(), { files: { "assets/x.js": "x" } });
+  fs.writeFileSync(broken.asar, "not an archive");
+  fs.renameSync(broken.path, path.join(dir, "T3 Code (Nightly) 1.app"));
+  createFakeApp(dir, { files: { "assets/x.js": "x" } });
+  const { code, output } = await run("status");
+  assert.equal(code, 1);
+  const brokenLine = output.indexOf("T3 Code (Nightly) 1:");
+  const healthyLine = output.indexOf("T3 Code (Nightly) 1.0.0");
+  assert.ok(brokenLine >= 0 && healthyLine > brokenLine, output);
+});
+
+test("install loads the launch agent, watching the Nightly apps", async () => {
+  const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
+  const { output } = await run("install");
+  assert.match(output, /Automatic re-apply after T3 Code updates is on/);
+  assert.equal(launchAgent.isLoaded(), true);
+  const plist = fs.readFileSync(
+    path.join(process.env.T3CODE_EXTRAS_LAUNCH_AGENTS_DIR, `${launchAgent.LABEL}.plist`),
+    "utf8",
+  );
+  assert.ok(plist.includes(app.asar) && plist.includes("<string>--auto</string>"));
+});

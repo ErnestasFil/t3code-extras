@@ -1,0 +1,22 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { appProcesses } from "../../src/macos.mjs";
+
+test("running T3 Code processes: the app and its helpers, not this tool running on its Electron", () => {
+  const app = { path: "/Applications/T3 Code (Nightly).app" };
+  const ps = [
+    "  101 Wed Nov 11 09:07:22 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)",
+    "  102 Wed Nov 11 09:07:23 2026 /Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper.app/Contents/MacOS/T3 Code (Nightly) Helper --type=renderer",
+    "  103 Wed Nov 11 10:00:00 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) /Users/me/.t3code-extras/t3code-extras.mjs apply --auto",
+    "  104 Wed Nov 11 10:00:01 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) something",
+    "  105 Wed Nov 11 09:00:00 2026 /Applications/T3 Code (Alpha).app/Contents/MacOS/T3 Code (Alpha)",
+    "garbage line",
+  ].join("\n");
+  const found = appProcesses(ps, app, 104);
+  assert.deepEqual(
+    found.map((p) => p.pid),
+    [101, 102],
+    "not the tool (103), not this process (104), not another app (105)",
+  );
+  assert.equal(found[0].startedAt, Date.parse("Wed Nov 11 09:07:22 2026"));
+});
