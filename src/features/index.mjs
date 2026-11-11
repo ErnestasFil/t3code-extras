@@ -1,2 +1,4 @@
-// Every feature t3code-extras can apply, in apply order. See src/patcher.mjs for the interface.
-export const features = [];
+// Every feature t3code-extras can apply. See src/patcher.mjs for the interface.
+import { usageFeature } from "./usage/index.mjs";
+
+export const features = [usageFeature];

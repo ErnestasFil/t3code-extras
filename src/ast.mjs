@@ -1,0 +1,207 @@
+// Helpers for finding patch sites in T3 Code's minified bundles.
+//
+// Minified identifiers change in every build, so patch sites are found by things that stay stable:
+// UI strings, JSX prop names, object shapes and import module names. Code is parsed with acorn and
+// edits are positions in the original source: { start, end, text }.
+import * as acorn from "acorn";
+import * as walk from "acorn-walk";
+
+export { walk };
+
+export const parseModule = (source) => acorn.parse(source, { ecmaVersion: "latest", sourceType: "module" });
+
+// "text" for a string literal or a template literal without expressions, otherwise undefined.
+export function stringValue(node) {
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0].value.cooked;
+  return undefined;
+}
+
+export function propertyKey(property) {
+  if (property.type !== "Property") return undefined;
+  if (property.computed) return stringValue(property.key);
+  return property.key.type === "Identifier" ? property.key.name : stringValue(property.key);
+}
+
+export function getProperty(objectNode, key) {
+  return objectNode?.type === "ObjectExpression"
+    ? objectNode.properties.find((p) => propertyKey(p) === key)
+    : undefined;
+}
+
+export const isIdentifier = (node, name) => node?.type === "Identifier" && (name === undefined || node.name === name);
+
+export const isFunction = (node) =>
+  node?.type === "FunctionDeclaration" ||
+  node?.type === "FunctionExpression" ||
+  node?.type === "ArrowFunctionExpression";
+
+export const isMember = (node, property) =>
+  node?.type === "MemberExpression" && !node.computed && node.property.name === property;
+
+// x.method(...)
+export const isMethodCall = (node, method) => node?.type === "CallExpression" && isMember(node.callee, method);
+
+// React's compiled JSX: `(0, ns.jsx)(type, props, key)` or `ns.jsx(...)` -> { ns, fn } or null.
+export function jsxCall(node) {
+  if (node?.type !== "CallExpression") return null;
+  let callee = node.callee;
+  if (callee.type === "SequenceExpression" && callee.expressions.length === 2) callee = callee.expressions[1];
+  if (isMember(callee, "jsx") || isMember(callee, "jsxs"))
+    if (callee.object.type === "Identifier") return { ns: callee.object.name, fn: callee.property.name };
+  return null;
+}
+
+// Does `node` contain the string `text` (as a whole literal, or inside one with `substring`)?
+export function containsString(node, text, { substring = false } = {}) {
+  let found = false;
+  walk.full(node, (n) => {
+    if (found) return;
+    const value =
+      n.type === "Literal" && typeof n.value === "string"
+        ? n.value
+        : n.type === "TemplateElement"
+          ? n.value.cooked
+          : null;
+    if (value !== null && (substring ? value.includes(text) : value === text)) found = true;
+  });
+  return found;
+}
+
+// `x === "text"` or `"text" === x` -> "x", otherwise null.
+export function comparedToString(node, text) {
+  if (node?.type !== "BinaryExpression" || (node.operator !== "===" && node.operator !== "==")) return null;
+  if (node.left.type === "Identifier" && stringValue(node.right) === text) return node.left.name;
+  if (node.right.type === "Identifier" && stringValue(node.left) === text) return node.right.name;
+  return null;
+}
+
+// Counts how often each key occurs and returns the most frequent one.
+export class Tally {
+  #counts = new Map();
+  add(key, amount = 1) {
+    this.#counts.set(key, (this.#counts.get(key) ?? 0) + amount);
+  }
+  top() {
+    let best = null;
+    for (const [key, count] of this.#counts) if (best === null || count > best[1]) best = [key, count];
+    return best?.[0] ?? null;
+  }
+}
+
+// Names bound by a declaration pattern: a, { a, b: c }, [a, ...b], a = 1.
+function patternNames(pattern, out = []) {
+  if (!pattern) return out;
+  if (pattern.type === "Identifier") out.push(pattern.name);
+  else if (pattern.type === "ObjectPattern")
+    for (const p of pattern.properties) patternNames(p.type === "RestElement" ? p.argument : p.value, out);
+  else if (pattern.type === "ArrayPattern") for (const element of pattern.elements) patternNames(element, out);
+  else if (pattern.type === "RestElement") patternNames(pattern.argument, out);
+  else if (pattern.type === "AssignmentPattern") patternNames(pattern.left, out);
+  return out;
+}
+
+const isBlockScoped = (declaration) => declaration.type === "VariableDeclaration" && declaration.kind !== "var";
+
+// Names a statement list declares in its own block: let/const, classes and (in module code, which is
+// strict) function declarations.
+function blockDeclarations(statements) {
+  const names = [];
+  for (const statement of statements) {
+    const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (!declaration) continue;
+    if (isBlockScoped(declaration)) for (const d of declaration.declarations) patternNames(d.id, names);
+    if ((declaration.type === "FunctionDeclaration" || declaration.type === "ClassDeclaration") && declaration.id)
+      names.push(declaration.id.name);
+  }
+  return names;
+}
+
+// `var` declarations anywhere in a function body (they are hoisted to the function), not counting
+// nested functions.
+function hoistedVars(body) {
+  const names = [];
+  walk.recursive(body, null, {
+    Function() {},
+    VariableDeclaration(node, state, visit) {
+      if (node.kind === "var") for (const d of node.declarations) patternNames(d.id, names);
+      for (const d of node.declarations) if (d.init) visit(d.init, state);
+    },
+  });
+  return names;
+}
+
+// Names declared by `scope` itself, if it creates a scope (otherwise []).
+function scopeNames(scope) {
+  switch (scope.type) {
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression": {
+      const names = scope.params.flatMap((param) => patternNames(param));
+      if (scope.type === "FunctionExpression" && scope.id) names.push(scope.id.name);
+      if (scope.body.type === "BlockStatement") names.push(...hoistedVars(scope.body));
+      return names;
+    }
+    case "ClassExpression":
+      return scope.id ? [scope.id.name] : [];
+    case "BlockStatement":
+    case "StaticBlock":
+      return blockDeclarations(scope.body);
+    case "SwitchStatement":
+      return blockDeclarations(scope.cases.flatMap((c) => c.consequent));
+    case "ForStatement":
+      return scope.init && isBlockScoped(scope.init) ? scope.init.declarations.flatMap((d) => patternNames(d.id)) : [];
+    case "ForInStatement":
+    case "ForOfStatement":
+      return isBlockScoped(scope.left) ? scope.left.declarations.flatMap((d) => patternNames(d.id)) : [];
+    case "CatchClause":
+      return patternNames(scope.param);
+    default:
+      return [];
+  }
+}
+
+// Minifiers reuse short names, so a module-level name (an import, a top-level function) can be
+// shadowed by a local variable with the same name. True when `name`, used at the node whose
+// ancestors (from the Program down) are given, refers to such a local binding instead.
+export function isShadowed(name, ancestors) {
+  for (let i = ancestors.length - 2; i >= 1; i--) if (scopeNames(ancestors[i]).includes(name)) return true;
+  return false;
+}
+
+// Names declared at module level (imports and top-level declarations).
+export function moduleBindings(ast) {
+  const names = new Set(blockDeclarations(ast.body));
+  for (const node of ast.body) {
+    if (node.type === "ImportDeclaration") for (const s of node.specifiers) names.add(s.local.name);
+    if (node.type === "VariableDeclaration")
+      for (const d of node.declarations) for (const n of patternNames(d.id)) names.add(n);
+  }
+  return names;
+}
+
+// True when `name`, used at the given place, refers to a module-level binding.
+export const isModuleBinding = (name, ancestors, bindings) => bindings.has(name) && !isShadowed(name, ancestors);
+
+// Applies non-overlapping edits. Edits at the same position keep their order.
+export function applyEdits(source, edits) {
+  const sorted = edits
+    .map((edit, index) => ({ ...edit, index }))
+    .sort((a, b) => a.start - b.start || a.end - b.end || a.index - b.index);
+  for (let i = 1; i < sorted.length; i++)
+    if (sorted[i].start < sorted[i - 1].end) throw new Error(`overlapping edits at ${sorted[i].start}`);
+  let out = "";
+  let position = 0;
+  for (const edit of sorted) {
+    out += source.slice(position, edit.start) + edit.text;
+    position = edit.end;
+  }
+  return out + source.slice(position);
+}
+
+// Where to put code that must run before the rest of a module: right after its import block.
+export function afterImports(ast) {
+  let end = 0;
+  for (const node of ast.body) if (node.type === "ImportDeclaration") end = node.end;
+  return end;
+}
