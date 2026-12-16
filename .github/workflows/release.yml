@@ -1,15 +1,30 @@
 name: Release
 
-# Publishes a GitHub release when the repository owner presses "Run workflow" (Actions > Release),
-# on main only. The version comes from package.json, so bump it in a PR first; a version that
-# already has a release is refused. The release gets the zip users install from
-# (t3code-extras-v<version>.zip), its parts for installing straight from the release (the bundle,
-# its checksum, install.sh and uninstall.sh), and the tag v<version> on the commit it was built from.
+# One button for a release: Actions > Release > Run workflow, choosing which part of the version to
+# raise (patch by default). On main, started by the repository owner only, it:
+#   1. tests main as it is,
+#   2. writes the release notes: every pull request merged since the previous release, with its
+#      "Changes" section (scripts/release-notes.mjs); with nothing merged since, it stops here,
+#   3. raises the version in package.json (and package-lock.json),
+#   4. builds the release from that,
+#   5. commits "Release v<version>" to main,
+#   6. tags that commit v<version> and publishes the release: the zip users install from
+#      (t3code-extras-v<version>.zip) and its parts for installing straight from the release (the
+#      bundle, its checksum, install.sh and uninstall.sh).
+# If main moved on while it ran, the push in step 5 fails and nothing is published. If publishing
+# fails after the push, pressing the button again releases that version (it is not raised again).
 on:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version part to raise: patch (fixes), minor (new features), major (breaking changes)"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
+  pull-requests: read # the release notes quote the merged pull requests
 
 jobs:
   release:
@@ -23,25 +38,52 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the history and tags since the previous release, for the notes
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-      - name: Version not released yet
-        id: version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version="v$(node -p 'require("./package.json").version')"
-          if gh release view "$version" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "$version" >/dev/null; then
-            echo "::error::$version is already released or tagged: bump the version in package.json first"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Release notes (stops when nothing changed since the previous release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-notes.mjs "$RUNNER_TEMP/release-notes.md"
+      - name: Raise the version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          released() { gh release view "$1" >/dev/null 2>&1 || git ls-remote --exit-code --tags origin "$1" >/dev/null; }
+          # A version in package.json without a release yet (a run whose publishing failed after it
+          # committed the version, or a version raised by hand) is released as it is.
+          current="v$(node -p 'require("./package.json").version')"
+          if ! released "$current"; then
+            echo "::notice::$current is not released yet: releasing it as it is (the chosen \"$BUMP\" is not applied)"
+            echo "version=$current" >> "$GITHUB_OUTPUT"
+            echo "raised=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="$(npm version "$BUMP" --no-git-tag-version)"
+          if released "$version"; then
+            echo "::error::$version is already released or tagged"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "raised=true" >> "$GITHUB_OUTPUT"
       - run: npm run build
+      - name: Commit the version to main
+        if: steps.version.outputs.raised == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Release $VERSION" package.json package-lock.json
+          git push origin HEAD:main
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,7 +92,6 @@ jobs:
           gh release create "$VERSION" \
             "dist/t3code-extras-$VERSION.zip" \
             dist/t3code-extras.mjs dist/t3code-extras.mjs.sha256 install.sh uninstall.sh \
-            --target "$GITHUB_SHA" \
+            --target "$(git rev-parse HEAD)" \
             --title "T3 Code Extras $VERSION" \
-            --notes-file .github/release-notes.md \
-            --generate-notes
+            --notes-file "$RUNNER_TEMP/release-notes.md"
