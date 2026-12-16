@@ -50,6 +50,41 @@ test("accounts add up to providers, models, days and hours; the page's own numbe
   }
 });
 
+// T3 Code 0.1.11+ counts each physical source once, picking its owner by object identity (see
+// fakeUsageMerge). Per-account inputs must keep the same source objects and group folders that are
+// one physical source, or the accounts stop adding up to the provider rows.
+test("a source shared by two environments, and one mounted under two folders, still add up", () => {
+  const loaded = setup();
+  for (const hourly of [false, true]) {
+    const shared = syntheticSummary({ contractVersion: 6, hourly });
+    checkMerged(loaded, [environment(shared), environment(shared, "copy")], 6, SYNTHETIC_INSTANCES, "shared object");
+
+    const own = syntheticSummary({ contractVersion: 6, hourly, physical: true });
+    const mounted = syntheticSummary({
+      contractVersion: 6,
+      hourly,
+      physical: true,
+      hostId: "host-c",
+      home: "/Volumes/me",
+    });
+    // In either order the account is named after the folder in a home folder, so it still maps to
+    // the instance with a "~/..." home path in Settings.
+    for (const environments of [
+      [environment(own), environment(mounted, "mounted")],
+      [environment(mounted, "mounted"), environment(own)],
+    ]) {
+      const merged = checkMerged(loaded, environments, 6, SYNTHETIC_INSTANCES, "mounted");
+      const codex = merged.providers.find((p) => p.provider === "codex").accounts;
+      assert.ok(
+        codex.every((a) => !a.sourcePath.startsWith("/Volumes/")),
+        "one account per physical source, named after the folder in a home folder",
+      );
+      const rows = loaded.client.internals.accountsByInstance("codex", codex, SYNTHETIC_INSTANCES);
+      assert.ok(rows.find((r) => r.label === "Codex Work")?.costUsd > 0, "Codex Work keeps its usage");
+    }
+  }
+});
+
 test("usage without a known folder is shown as Unattributed, not under the default account", () => {
   const { client, merge } = setup();
   const merged = merge([environment(syntheticSummary({ contractVersion: 6 }))], 6);

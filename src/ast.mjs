@@ -76,6 +76,52 @@ export function comparedToString(node, text) {
   return null;
 }
 
+// Since 0.1.14 T3 Code translates its UI: a string is written as a message descriptor
+// `{ $_hash, $_tree: "Usage" }`, usually passed straight to the translate function,
+// `t({ $_hash, $_tree: "Usage" })`. The text of a plain string, a descriptor or such a call;
+// undefined for anything else (including messages with placeholders).
+export function uiText(node) {
+  if (node?.type === "CallExpression" && node.arguments.length >= 1) node = node.arguments[0];
+  return stringValue(node) ?? stringValue(getProperty(node, "$_tree")?.value);
+}
+
+// The string pieces of a translated message with placeholders:
+// `{ $_tree: [["share"], " of tokens · ", ["cost"]] }` -> ["share", " of tokens · ", "cost"].
+export function messagePieces(descriptor) {
+  const tree = getProperty(descriptor, "$_tree")?.value;
+  const pieces = [];
+  if (tree)
+    walk.full(tree, (n) => {
+      const value = stringValue(n);
+      if (value !== undefined) pieces.push(value);
+    });
+  return pieces;
+}
+
+// The values assigned to the local `name` in the innermost enclosing function that assigns it
+// (nested functions are not looked into). T3 Code's compiled components keep intermediate values in
+// locals, memoized: `t[1] !== x ? (We = {...}, t[2] = We) : (We = t[2])`, then `[Be, We]`, so a
+// value is often only an identifier where it is used. `ancestors` are those of the place of use.
+export function assignedValues(name, ancestors) {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    if (!isFunction(ancestors[i])) continue;
+    const values = [];
+    walk.recursive(ancestors[i].body, null, {
+      Function() {},
+      AssignmentExpression(node, state, visit) {
+        if (node.operator === "=" && isIdentifier(node.left, name)) values.push(node.right);
+        visit(node.right, state);
+      },
+      VariableDeclarator(node, state, visit) {
+        if (isIdentifier(node.id, name) && node.init) values.push(node.init);
+        if (node.init) visit(node.init, state);
+      },
+    });
+    if (values.length) return values;
+  }
+  return [];
+}
+
 // Counts how often each key occurs and returns the most frequent one.
 export class Tally {
   #counts = new Map();

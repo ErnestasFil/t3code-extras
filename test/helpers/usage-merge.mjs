@@ -1,6 +1,12 @@
 // A small stand-in for the Usage page's merge function (the real one lives in T3 Code's minified
 // chunk and is covered by test/app). Same input and output shape: summaries of all environments
 // in, totals per provider, model, day and hour out.
+//
+// Like T3 Code 0.1.11+, it counts every physical source once: sources with the same
+// physicalSourceId (or, without one, the same host, provider and folder) are one source, owned by
+// the first source object seen. Only the owner object's sessions and buckets count, so the same
+// object shared by two environments counts in both, while a copy of it does not. A bucket without
+// a folder counts only in an environment that owns some source of its provider.
 export function fakeUsageMerge(environments) {
   const totals = () => ({ costUsd: 0, totalTokens: 0, records: 0, unpricedRecords: 0 });
   const result = { ...totals(), sessions: 0 };
@@ -25,9 +31,22 @@ export function fakeUsageMerge(environments) {
     });
     index.set(key, entry);
   };
+  const physicalId = ({ fingerprint: f }) =>
+    f.physicalSourceId ?? JSON.stringify([f.hostId, f.provider, f.resolvedHomePath]);
+  const owners = new Map();
+  for (const { summary } of environments)
+    for (const source of summary?.sources ?? [])
+      if (!owners.has(physicalId(source))) owners.set(physicalId(source), source);
+  const owns = (source) => owners.get(physicalId(source)) === source;
   for (const { summary } of environments) {
     if (!summary) continue;
+    // A bucket belongs to the source with its folder; a bucket without a folder counts as is.
+    const sourceOf = (bucket) =>
+      summary.sources?.find(
+        (s) => s.fingerprint.provider === bucket.provider && s.fingerprint.resolvedHomePath === bucket.sourcePath,
+      );
     for (const source of summary.sources ?? []) {
+      if (!owns(source)) continue;
       const provider = providers.get(source.fingerprint.provider) ?? {
         provider: source.fingerprint.provider,
         ...totals(),
@@ -38,6 +57,10 @@ export function fakeUsageMerge(environments) {
       providers.set(provider.provider, provider);
     }
     for (const bucket of summary.buckets ?? []) {
+      const source = sourceOf(bucket);
+      if (source && !owns(source)) continue;
+      const ownsProvider = summary.sources?.some((s) => s.fingerprint.provider === bucket.provider && owns(s));
+      if (!source && !ownsProvider) continue;
       const tokens = Object.values(bucket.totals).reduce((sum, n) => sum + n, 0);
       addTo(result, bucket, tokens);
       const provider = providers.get(bucket.provider) ?? { provider: bucket.provider, ...totals(), sessions: 0 };

@@ -1,7 +1,7 @@
 // The usage feature against the real T3 Code Nightly Usage chunk (skipped without the app).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { usageFeature, buildUsagePatch } from "../../src/features/usage/index.mjs";
+import { usageFeature, buildUsagePatch, importReader } from "../../src/features/usage/index.mjs";
 import { planUsagePatch } from "../../src/features/usage/locate.mjs";
 import { realDataBuilder } from "../../src/features/usage/selftest.mjs";
 import { serverSourceOf } from "../../src/features/usage/index.mjs";
@@ -19,6 +19,8 @@ const ALL_PARTS = {
   range: true,
 };
 const source = archive ? archive.readText(usageFeature.findTarget(archive)) : "";
+// Since 0.1.14 the merge function is read from a chunk the Usage chunk imports.
+const readImport = archive ? importReader(archive) : () => null;
 
 test("every part is located and the self-test passes", skipWithoutApp, () => {
   const { plan } = usageFeature.build(source, { archive });
@@ -31,11 +33,13 @@ const hasUsageData =
   archive &&
   realDataBuilder({
     serverSource: serverSourceOf(archive),
-    contractVersion: planUsagePatch(source).contractVersion,
+    contractVersion: planUsagePatch(source, { readImport }).contractVersion,
   }) !== null;
 test(
   "on this machine's real usage data, accounts and joined ranges match T3 Code's own numbers",
-  hasUsageData ? skipWithoutApp : { skip: "no T3 Code usage data on this machine" },
+  hasUsageData
+    ? skipWithoutApp
+    : { skip: "no usage cache on this machine, or T3 Code's usage aggregator not found in this build" },
   () => {
     const { realData, rangesWithData, report } = usageFeature.build(source, { archive });
     assert.equal(realData, true, report.join("\n"));
@@ -46,15 +50,17 @@ test(
 test("a future build with every identifier renamed is still patched completely", skipWithoutApp, () => {
   const renamed = renameAll(source);
   assert.notEqual(renamed, source);
-  const { plan } = buildUsagePatch(renamed);
+  const { plan } = buildUsagePatch(renamed, { readImport });
   assert.deepEqual(plan.parts, ALL_PARTS, JSON.stringify(plan.skipped));
-  assert.notEqual(plan.mergeName, planUsagePatch(source).mergeName);
+  // A merge function in this chunk keeps its (renamed) name; a copied one always gets the wrapper's.
+  const original = planUsagePatch(source, { readImport }).mergeName;
+  if (original !== "__t3xImportedMerge") assert.notEqual(plan.mergeName, original);
 });
 
 test("a changed Breakdown section skips only the parts that need it", skipWithoutApp, () => {
   const changed = source.replace("{value:`time`,", "{value:`timeX`,");
   assert.notEqual(changed, source);
-  const { plan } = buildUsagePatch(changed);
+  const { plan } = buildUsagePatch(changed, { readImport });
   assert.equal(plan.parts.tab, false);
   assert.ok(plan.parts.core && plan.parts.chart && plan.parts.rows && plan.parts.range);
 });
@@ -62,7 +68,7 @@ test("a changed Breakdown section skips only the parts that need it", skipWithou
 test("a changed period state skips only the time ranges", skipWithoutApp, () => {
   const changed = source.replace(/\{days:([\w$]+),window:([\w$]+)\}=([\w$]+),/, "$1=$3.days,$2=$3.window,");
   assert.notEqual(changed, source);
-  const { plan, code } = buildUsagePatch(changed);
+  const { plan, code } = buildUsagePatch(changed, { readImport });
   assert.equal(plan.parts.range, false);
   assert.match(plan.skipped.range, /page window state/);
   assert.ok(plan.parts.core && plan.parts.tooltip && plan.parts.tab);
@@ -70,11 +76,15 @@ test("a changed period state skips only the time ranges", skipWithoutApp, () => 
 });
 
 test("without the merge function the patch refuses", skipWithoutApp, () => {
-  assert.throws(() => planUsagePatch(source.replaceAll("serverBehind", "serverOlder")), /merge function/);
+  const older = (code) => code?.replaceAll("serverBehind", "serverOlder") ?? null;
+  assert.throws(
+    () => planUsagePatch(older(source), { readImport: (specifier) => older(readImport(specifier)) }),
+    /merge function/,
+  );
 });
 
 test("the tooltip swatch goes right before the provider icon, once", skipWithoutApp, () => {
-  const { code } = buildUsagePatch(source);
+  const { code } = buildUsagePatch(source, { readImport });
   const at = code.indexOf(".TooltipSwatch,{seriesKey:");
   assert.ok(at > 0 && code.indexOf(".TooltipSwatch,", at + 1) === -1);
   assert.match(
@@ -84,11 +94,11 @@ test("the tooltip swatch goes right before the provider icon, once", skipWithout
 });
 
 test("a block-local variable named like the provider table is left alone", skipWithoutApp, () => {
-  const table = planUsagePatch(source).bindings.providerTable;
+  const table = planUsagePatch(source, { readImport }).bindings.providerTable;
   const local = `{const ${table}={codex:{label:"LOCAL"}};globalThis.__probe=${table}["codex"].label;}`;
   const lastImport = source.lastIndexOf("import{") >= 0 ? source.indexOf(";", source.lastIndexOf('from"./')) + 1 : 0;
   const changed = source.slice(0, lastImport) + local + source.slice(lastImport);
-  const { code } = buildUsagePatch(changed);
+  const { code } = buildUsagePatch(changed, { readImport });
   assert.ok(code.includes(local), "the local lookup is not rewritten");
 });
 
@@ -101,7 +111,7 @@ test(
       "unusedState=(()=>{let{days:$1,window:$2}=$3;return 0})(),",
     );
     assert.notEqual(moved, source);
-    const { plan, code } = buildUsagePatch(moved);
+    const { plan, code } = buildUsagePatch(moved, { readImport });
     assert.equal(plan.parts.range, false);
     assert.match(plan.skipped.range, /not at the top of the page component/);
     assert.ok(!code.includes(".useUsageWindow("));
@@ -109,10 +119,10 @@ test(
 );
 
 test("an early return before the window state skips the time ranges", skipWithoutApp, () => {
-  const plan = planUsagePatch(source);
+  const plan = planUsagePatch(source, { readImport });
   assert.ok(plan.parts.range);
   const early = source.replace(/(let [\w$]+=[\w$]+,\{days:)/, "if(globalThis.__never)return null;$1");
   assert.notEqual(early, source);
-  const { plan: changed } = buildUsagePatch(early);
+  const { plan: changed } = buildUsagePatch(early, { readImport });
   assert.equal(changed.parts.range, false);
 });

@@ -1,6 +1,8 @@
 // Finds the patch sites in T3 Code's Usage page chunk (see src/ast.mjs for the approach).
 //
-// planUsagePatch(source) -> { parts, skipped, bindings, edits, warnings, mergeName, contractVersion }
+// planUsagePatch(source, { readImport }) -> { parts, skipped, bindings, edits, warnings, mergeName, contractVersion }
+//   readImport(specifier) returns the source of a chunk this one imports (or null); since 0.1.14 the
+//   merge function lives in a shared chunk.
 //   parts.core     the page's merge function is wrapped to add per-account data (required)
 //   parts.meta     provider table lookups go through seriesMeta (labels/colors of account series)
 //   parts.rows     account rows under each provider row
@@ -24,12 +26,16 @@ import {
   isIdentifier,
   isMember,
   isMethodCall,
+  assignedValues,
   isModuleBinding,
+  isShadowed,
   jsxCall,
+  messagePieces,
   moduleBindings,
   parseModule,
   propertyKey,
   stringValue,
+  uiText,
   walk,
 } from "../../ast.mjs";
 
@@ -73,7 +79,26 @@ function pageProps(ancestors) {
   return null;
 }
 
-export function planUsagePatch(source) {
+// Settings fields the Usage page reads through the settings hook. Since 0.1.16 the hook is bundled
+// into a shared chunk instead of its own useSettings-*.js module, so it is also recognized by use:
+// an imported function called with a top-level selector `function f(e) { return e.<field> }`.
+const SETTINGS_FIELDS = ["timestampFormat", "providerInstances", "usagePriceOverrides", "usageModelAliases"];
+
+function isSettingsSelector(fn) {
+  const [param] = fn.params;
+  const [statement] = fn.body.body;
+  if (fn.params.length !== 1 || !isIdentifier(param) || fn.body.body.length !== 1) return false;
+  if (statement.type !== "ReturnStatement") return false;
+  let reads = false;
+  walk.simple(statement, {
+    MemberExpression(m) {
+      if (isIdentifier(m.object, param.name) && SETTINGS_FIELDS.some((field) => isMember(m, field))) reads = true;
+    },
+  });
+  return reads;
+}
+
+export function planUsagePatch(source, { readImport = () => null } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const edits = [];
@@ -94,15 +119,20 @@ export function planUsagePatch(source) {
   // ---- imports and top-level functions
   const moduleNames = moduleBindings(ast);
   const imports = new Map(); // local name -> module path
+  const importedNames = new Map(); // local name -> the name the other module exports
   const topFunctions = [];
   for (const node of ast.body) {
     if (node.type === "ImportDeclaration")
-      for (const s of node.specifiers) imports.set(s.local.name, node.source.value);
+      for (const s of node.specifiers) {
+        imports.set(s.local.name, node.source.value);
+        importedNames.set(s.local.name, s.imported?.name ?? "default");
+      }
     if (node.type === "FunctionDeclaration") topFunctions.push(node);
   }
   const settingsHooks = [...imports]
     .filter(([, from]) => /(^|\/)useSettings-[\w-]+\.js$/.test(from))
     .map(([local]) => local);
+  const settingsSelectors = new Set(topFunctions.filter(isSettingsSelector).map((f) => f.id.name));
 
   // ---- one pass collecting candidates
   const jsxNamespaces = new Tally();
@@ -111,6 +141,8 @@ export function planUsagePatch(source) {
   const tableLookups = new Tally(); // imported X used as X[key].color / .label / .driverKind
   const iconComponents = new Tally(); // J(Icon, { driverKind, displayName, iconClassName })
   const settingsCalls = new Tally();
+  const selectorCalls = new Tally(); // imported X called as X(settingsSelector)
+  const messages = []; // t({ $_tree: [...] }, { values }): translated messages with placeholders
   const tableReads = [];
   const templates = [];
   const timeOptions = [];
@@ -134,6 +166,21 @@ export function planUsagePatch(source) {
         const callsSettings =
           isIdentifier(node.callee) && settingsHooks.includes(node.callee.name) && node.arguments.length === 1;
         if (callsSettings && atModuleLevel(node.callee.name)) settingsCalls.add(node.callee.name);
+        const [argument] = node.arguments;
+        const callsWithSelector =
+          isIdentifier(node.callee) &&
+          imports.has(node.callee.name) &&
+          node.arguments.length === 1 &&
+          isIdentifier(argument) &&
+          settingsSelectors.has(argument.name);
+        if (callsWithSelector && atModuleLevel(node.callee.name) && atModuleLevel(argument.name))
+          selectorCalls.add(node.callee.name);
+        if (getProperty(node.arguments[0], "$_tree") && node.arguments[1]?.type === "ObjectExpression")
+          messages.push({
+            pieces: messagePieces(node.arguments[0]),
+            values: node.arguments[1],
+            ancestors: [...ancestors],
+          });
         break;
       }
       case "MemberExpression": {
@@ -160,15 +207,20 @@ export function planUsagePatch(source) {
       case "TemplateLiteral":
         templates.push({ node, ancestors: [...ancestors] });
         break;
-      case "ArrayExpression":
+      case "ArrayExpression": {
+        // [model, time]: the Breakdown options; since 0.1.14 each option is memoized in a local first
+        const isTimeOption = (option) =>
+          option?.type === "ObjectExpression" &&
+          stringValue(getProperty(option, "value")?.value) === "time" &&
+          getProperty(option, "label");
         for (const element of node.elements)
           if (
-            element?.type === "ObjectExpression" &&
-            stringValue(getProperty(element, "value")?.value) === "time" &&
-            getProperty(element, "label")
+            isTimeOption(element) ||
+            (isIdentifier(element) && assignedValues(element.name, ancestors).some(isTimeOption))
           )
             timeOptions.push(element);
         break;
+      }
       case "BinaryExpression":
         // `tab === "time" || tab === "model"`: which Breakdown tabs are valid
         if (comparedToString(node, "time") && parent?.type === "LogicalExpression" && parent.operator === "||") {
@@ -222,62 +274,97 @@ export function planUsagePatch(source) {
     )
       formatters.count ??= formatterAt(first, ancestors);
   }
+  // Translated builds (0.1.14+) pass the formatted numbers as message values instead, sometimes
+  // through a local: `a = format(n), t({ $_tree: [...] }, { formatted: a })`.
+  for (const { pieces, values, ancestors } of messages) {
+    const formatterOf = (key) => {
+      const value = getProperty(values, key)?.value;
+      if (!isIdentifier(value)) return formatterAt(value, ancestors);
+      const found = new Set(assignedValues(value.name, ancestors).map((v) => formatterAt(v, ancestors)));
+      return found.size === 1 ? [...found][0] : null;
+    };
+    if (pieces.includes(" of tokens · ")) {
+      formatters.percent ??= formatterOf("share");
+      formatters.cost ??= formatterOf("cost");
+    }
+    if (pieces.includes(" of cost · ")) formatters.tokens ??= formatterOf("tokens");
+    if (pieces.includes(" session") && pieces.includes(" sessions")) formatters.count ??= formatterOf("formatted");
+  }
   const bindings = {
     jsx: jsxName,
     jsxs: jsxsNamespaces.top() ?? jsxName,
     React: reactName,
-    useSettings: settingsCalls.top() ?? (settingsHooks.length === 1 ? settingsHooks[0] : null),
+    useSettings: settingsCalls.top() ?? (settingsHooks.length === 1 ? settingsHooks[0] : null) ?? selectorCalls.top(),
     providerTable: tableName,
     ProviderIcon: iconComponents.top(),
     format: formatters,
   };
   if (!bindings.useSettings)
-    warnings.push("useSettings not found: every folder of a provider counts as its default account");
+    warnings.push("settings hook not found: every folder of a provider counts as its default account");
   if (!tableName) warnings.push("provider table not found: providers use generic labels and colors");
   for (const [kind, name] of Object.entries(formatters))
     if (!name) warnings.push(`${kind} formatter not found: using built-in formatting`);
   const J = `(0,${jsxName}.jsx)`;
 
   // ---- core: the merge function (the innermost function holding "serverBehind" and contractMismatches)
-  // It must be a top-level declaration so it can be wrapped and self-tested; if a build inlines it,
-  // the patch refuses rather than guess.
+  // Up to 0.1.13 it is in this chunk; it must then be a top-level declaration so it can be wrapped
+  // and self-tested. Since 0.1.14 it is imported from a shared chunk: a copy goes into this chunk
+  // and the page's calls go to the wrapper. If neither fits, the patch refuses rather than guess.
   const holders = [];
   walk.full(ast, (node) => {
     if (isFunction(node) && text(node).includes("contractMismatches") && containsString(node, "serverBehind"))
       holders.push(node);
   });
   const innermost = holders.filter((h) => !holders.some((o) => o !== h && o.start >= h.start && o.end <= h.end));
-  if (innermost.length !== 1) throw new Error(`locate: expected 1 usage merge function, found ${innermost.length}`);
-  let merge = null;
-  for (const node of ast.body) {
-    if (node === innermost[0]) merge = { kind: "function", node };
-    else if (node.type === "VariableDeclaration")
-      for (const declarator of node.declarations)
-        if (declarator.init === innermost[0]) merge = { kind: "variable", node: declarator };
-  }
-  if (!merge)
-    throw new Error("locate: the usage merge function is not top-level in this build; the patch needs an update");
-  const mergeName = merge.node.id.name;
-  if (merge.kind === "function") {
-    add("core", merge.node.id.start, merge.node.id.end, "__t3xOriginalMerge");
-    const wrapper = `\nfunction ${mergeName}(...args){return ${CLIENT}.mergeWithAccounts(__t3xOriginalMerge,args)}`;
-    add("core", merge.node.end, merge.node.end, wrapper);
+  let mergeName;
+  let mergeCalls; // the page's calls to the merge function
+  if (innermost.length === 0) {
+    const imported = locateImportedMerge({ ast, imports, importedNames, readImport });
+    mergeName = "__t3xImportedMerge";
+    mergeCalls = imported.calls;
+    for (const call of mergeCalls) add("core", call.callee.start, call.callee.end, mergeName);
+    // The copy is evaluated on first use: it is self-contained (checked when copying).
+    const copy =
+      `\nfunction __t3xOriginalMerge(...args){__t3xOriginalMerge.merge??=(()=>{"use strict";${imported.code}` +
+      `\nreturn ${imported.name}})();return __t3xOriginalMerge.merge(...args)}` +
+      `\nfunction ${mergeName}(...args){return ${CLIENT}.mergeWithAccounts(__t3xOriginalMerge,args)}\n`;
+    add("core", source.length, source.length, copy);
   } else {
-    const wrapper = `((original)=>(...args)=>${CLIENT}.mergeWithAccounts(original,args))(`;
-    add("core", merge.node.init.start, merge.node.init.start, wrapper);
-    add("core", merge.node.init.end, merge.node.init.end, ")");
+    if (innermost.length !== 1) throw new Error(`locate: expected 1 usage merge function, found ${innermost.length}`);
+    let merge = null;
+    for (const node of ast.body) {
+      if (node === innermost[0]) merge = { kind: "function", node };
+      else if (node.type === "VariableDeclaration")
+        for (const declarator of node.declarations)
+          if (declarator.init === innermost[0]) merge = { kind: "variable", node: declarator };
+    }
+    if (!merge)
+      throw new Error("locate: the usage merge function is not top-level in this build; the patch needs an update");
+    mergeName = merge.node.id.name;
+    if (merge.kind === "function") {
+      add("core", merge.node.id.start, merge.node.id.end, "__t3xOriginalMerge");
+      const wrapper = `\nfunction ${mergeName}(...args){return ${CLIENT}.mergeWithAccounts(__t3xOriginalMerge,args)}`;
+      add("core", merge.node.end, merge.node.end, wrapper);
+    } else {
+      const wrapper = `((original)=>(...args)=>${CLIENT}.mergeWithAccounts(original,args))(`;
+      add("core", merge.node.init.start, merge.node.init.start, wrapper);
+      add("core", merge.node.init.end, merge.node.init.end, ")");
+    }
+    mergeCalls = [];
+    walk.simple(ast, {
+      CallExpression(call) {
+        if (isIdentifier(call.callee, mergeName)) mergeCalls.push(call);
+      },
+    });
   }
   parts.core = true;
-  // The summary contract version the page passes to the merge function: mergeName(x, <number>).
+  // The summary contract version the page passes to the merge function: merge(x, <number>).
   let contractVersion = null;
-  walk.simple(ast, {
-    CallExpression(call) {
-      const [, version] = call.arguments;
-      const isMergeCall = isIdentifier(call.callee, mergeName) && call.arguments.length === 2;
-      if (isMergeCall && version.type === "Literal" && typeof version.value === "number")
-        contractVersion ??= version.value;
-    },
-  });
+  for (const call of mergeCalls) {
+    const [, version] = call.arguments;
+    if (call.arguments.length === 2 && version.type === "Literal" && typeof version.value === "number")
+      contractVersion ??= version.value;
+  }
 
   // ---- meta: TABLE[key] -> seriesMeta(key) everywhere (the same object for providers it knows)
   if (tableName) {
@@ -606,11 +693,33 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
     edit(call.start, call.end, read);
   }
 
-  // (e) refresh: function f({ registry, server, environmentIds, input })
+  // (e) refresh: function f({ registry, server, environmentIds, input }). Since 0.1.14 it is
+  // imported from a shared chunk; then the page's calls to it are wrapped instead:
+  // `f({ server, environmentIds, input })` -> `refresh(f, { ... })`.
   const refreshes = topFunctions.filter(
     (f) => f.params[0]?.type === "ObjectPattern" && hasKeys(f.params[0], "server", "environmentIds", "input"),
   );
-  if (refreshes.length !== 1) missing.push(`usage refresh function found ${refreshes.length}x`);
+  const refreshCalls = [];
+  if (refreshes.length === 0)
+    walk.ancestor(ast, {
+      CallExpression(call, _state, ancestors) {
+        const name = call.callee.name;
+        const callsImport = isIdentifier(call.callee) && imports.has(name) && !isShadowed(name, ancestors);
+        if (
+          callsImport &&
+          call.arguments.length === 1 &&
+          hasKeys(call.arguments[0], "server", "environmentIds", "input")
+        )
+          refreshCalls.push(call);
+      },
+    });
+  const refreshImports = new Set(refreshCalls.map((call) => call.callee.name));
+  if (refreshes.length === 0 && refreshImports.size === 1)
+    for (const call of refreshCalls)
+      edit(call.callee.start, call.arguments[0].start, `${CLIENT}.refresh(${call.callee.name},`);
+  else if (refreshes.length === 0 && refreshImports.size > 1)
+    missing.push(`usage refresh function: ${refreshImports.size} imported candidates (need 1)`);
+  else if (refreshes.length !== 1) missing.push(`usage refresh function found ${refreshes.length}x`);
   else {
     const [refresh] = refreshes;
     edit(refresh.id.start, refresh.id.end, "__t3xOriginalRefresh");
@@ -631,7 +740,7 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
     ObjectExpression(o) {
       const onChange = getProperty(o, "onValueChange");
       const isPeriodControl =
-        stringValue(getProperty(o, "aria-label")?.value) === "Usage period" &&
+        uiText(getProperty(o, "aria-label")?.value) === "Usage period" &&
         stringValue(getProperty(o, "variant")?.value) === "segmented";
       if (onChange && isPeriodControl) {
         edit(onChange.value.start, onChange.value.start, `${CLIENT}.onPeriodChange(`);
@@ -644,14 +753,103 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
   return { edits, missing, warnings };
 }
 
-// The page root: the one J(Page, { label: "Usage", children: [...] }) call, or null.
+// The merge function imported from a shared chunk (0.1.14+): the one top-level function there that
+// holds "serverBehind" and contractMismatches, exported and imported by this chunk. Returns its
+// source with the top-level declarations it needs ({ name, code }) and the page's calls to it.
+function locateImportedMerge({ ast, imports, importedNames, readImport }) {
+  const found = [];
+  for (const specifier of new Set(imports.values())) {
+    const other = readImport(specifier);
+    if (!other?.includes("contractMismatches") || !other.includes("serverBehind")) continue;
+    const otherAst = parseModule(other);
+    const text = (node) => other.slice(node.start, node.end);
+    const declarations = new Map(); // name -> { node, code }
+    const exportedAs = new Map(); // local name -> exported names
+    const otherImports = new Set();
+    for (const node of otherAst.body) {
+      if (node.type === "ImportDeclaration") for (const s of node.specifiers) otherImports.add(s.local.name);
+      if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id)
+        declarations.set(node.id.name, { node, code: text(node) });
+      if (node.type === "VariableDeclaration")
+        for (const d of node.declarations)
+          if (isIdentifier(d.id)) declarations.set(d.id.name, { node: d, code: `${node.kind} ${text(d)};` });
+      if (node.type === "ExportNamedDeclaration" && !node.source)
+        for (const s of node.specifiers)
+          exportedAs.set(s.local.name, [...(exportedAs.get(s.local.name) ?? []), s.exported.name ?? s.exported.value]);
+    }
+    for (const [name, { node }] of declarations) {
+      const fn = node.type === "VariableDeclarator" ? node.init : node;
+      if (!isFunction(fn) || !text(fn).includes("contractMismatches") || !containsString(fn, "serverBehind")) continue;
+      const locals = [...imports].filter(
+        ([local, from]) => from === specifier && (exportedAs.get(name) ?? []).includes(importedNames.get(local)),
+      );
+      if (locals.length === 1) found.push({ name, local: locals[0][0], declarations, otherImports, otherAst });
+    }
+  }
+  if (found.length !== 1) throw new Error(`locate: expected 1 usage merge function, found ${found.length} imported`);
+  const { name, local, declarations, otherImports, otherAst } = found[0];
+
+  // The function and every top-level declaration it uses, in source order.
+  const needed = new Set();
+  const queue = [name];
+  while (queue.length) {
+    const next = queue.pop();
+    if (needed.has(next) || !declarations.has(next)) continue;
+    needed.add(next);
+    // Only names that refer to the declarations: minified locals often reuse their short names.
+    walk.ancestor(declarations.get(next).node, {
+      Identifier(n, _state, ancestors) {
+        const refersToDeclaration = declarations.has(n.name) && !isShadowed(n.name, [otherAst, ...ancestors]);
+        if (refersToDeclaration && !needed.has(n.name)) queue.push(n.name);
+      },
+    });
+  }
+  const code = [...needed]
+    .map((n) => declarations.get(n))
+    .sort((a, b) => a.node.start - b.node.start)
+    .map((d) => d.code)
+    .join("\n");
+  // It must run on its own. A name it reads from its chunk's imports would only fail when the page
+  // renders, so that is checked here; defining it catches anything else missing.
+  for (const n of needed)
+    walk.ancestor(declarations.get(n).node, {
+      Identifier(node, _state, ancestors) {
+        // ancestors start at the declaration; isShadowed expects the Program first
+        if (otherImports.has(node.name) && !isShadowed(node.name, [otherAst, ...ancestors]))
+          throw new Error(
+            `locate: the imported usage merge function can't be copied (it uses ${node.name}, an import)`,
+          );
+      },
+    });
+  try {
+    if (typeof new Function(`"use strict";${code}\nreturn ${name}`)() !== "function") throw new Error("not a function");
+  } catch (error) {
+    throw new Error(`locate: the imported usage merge function can't be copied (${error.message})`);
+  }
+
+  // The page's calls to the import, where the name is not shadowed by a local.
+  const calls = [];
+  walk.ancestor(ast, {
+    CallExpression(call, _state, ancestors) {
+      if (isIdentifier(call.callee, local) && !isShadowed(local, ancestors)) calls.push(call);
+    },
+  });
+  if (calls.length === 0) throw new Error("locate: the page never calls the imported usage merge function");
+  return { name, code, calls };
+}
+
+// The page root: the one J(Page, { label: "Usage", children: [...] }) call, or null. Since 0.1.14
+// the label is translated and may be kept in a local first: `l = t({ $_tree: "Usage" }) ... label: l`.
 function findPageRoot(ast) {
   const roots = [];
-  walk.simple(ast, {
-    CallExpression(call) {
+  walk.ancestor(ast, {
+    CallExpression(call, _state, ancestors) {
       const props = call.arguments[1];
-      const isRoot = stringValue(getProperty(props, "label")?.value) === "Usage";
-      if (jsxCall(call) && isRoot && getProperty(props, "children")?.value.type === "ArrayExpression") roots.push(call);
+      if (!jsxCall(call) || getProperty(props, "children")?.value.type !== "ArrayExpression") return;
+      const label = getProperty(props, "label")?.value;
+      const isUsage = (node) => uiText(node) === "Usage";
+      if (isUsage(label) || (isIdentifier(label) && assignedValues(label.name, ancestors).some(isUsage)))
+        roots.push(call);
     },
   });
   return roots.length === 1 ? roots[0] : null;

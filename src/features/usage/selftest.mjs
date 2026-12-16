@@ -160,6 +160,7 @@ export function syntheticSummary({
   home = "/Users/me",
   hourly = false,
   readAt = "2026-01-02T00:00:00.000Z",
+  physical = false, // give every source a physicalSourceId (T3 Code 0.1.11+), the same for every host
 }) {
   const accounts = [
     ["codex", `${home}/.codex/sessions`, ["gpt-a", "gpt-b"]],
@@ -224,7 +225,13 @@ export function syntheticSummary({
     costSource: "modelPriced",
   });
   const sources = accounts.map(([provider, folder], i) => ({
-    fingerprint: { hostId, provider, resolvedHomePath: folder, volumeId: "v1" },
+    fingerprint: {
+      hostId,
+      provider,
+      resolvedHomePath: folder,
+      volumeId: "v1",
+      ...(physical ? { physicalSourceId: `physical-${i}` } : {}),
+    },
     status: "ok",
     scannedFiles: 1,
     skippedFiles: 0,
@@ -834,10 +841,21 @@ export function selfTest(patchedSource, plan, { serverSource = null } = {}) {
         home: "/home/me",
         readAt: "2026-01-02T00:00:01.000Z",
       });
+      // The same home folder mounted on another Mac: other host and folder, same physical sources.
+      const mounted = syntheticSummary({
+        contractVersion,
+        hourly,
+        physical: true,
+        hostId: "host-c",
+        home: "/Volumes/me",
+        readAt: "2026-01-02T00:00:02.000Z",
+      });
+      const own = syntheticSummary({ contractVersion, hourly, physical: true });
       const cases = [
         [environment(a)],
         [environment(a), environment(b, "remote", "Remote")],
         [environment(a), environment(a, "copy", "Copy")],
+        [environment(own), environment(mounted, "mounted", "Mounted")],
       ];
       for (const environments of cases) {
         const label = `synthetic${hourly ? " hourly" : ""} x${environments.length}`;
@@ -901,6 +919,11 @@ export function selfTest(patchedSource, plan, { serverSource = null } = {}) {
         `time ranges on real data: ${result.withData} custom ranges joined exactly, all time since ${result.oldestDay ?? "-"}: ok`,
       );
     }
-  } else report.push("real data: not available (no T3 Code usage cache on this machine)");
+  } else
+    report.push(
+      serverSource
+        ? "real data: not available (no T3 Code usage cache on this machine, or T3 Code's usage aggregator not found)"
+        : "real data: not available (T3 Code's usage aggregator not found in this build)",
+    );
   return { report, realData: real !== null, rangesWithData };
 }

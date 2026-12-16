@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { afterImports, applyEdits, isShadowed, jsxCall, parseModule, walk } from "../../src/ast.mjs";
+import {
+  afterImports,
+  applyEdits,
+  assignedValues,
+  isShadowed,
+  jsxCall,
+  messagePieces,
+  parseModule,
+  uiText,
+  walk,
+} from "../../src/ast.mjs";
 
 // Ancestors of the first `name.map(...)` call in `source`.
 function ancestorsOfCall(source, name) {
@@ -92,3 +102,41 @@ test("code that must run first goes right after the imports", () => {
     "import a from './a.js';\nimport { b } from './b.js';",
   );
 });
+
+test("UI text is read from plain strings and translated messages (0.1.14+)", () => {
+  const [plain, descriptor, translated, withPlaceholders, other] = parseModule(
+    '["Usage", { $_hash: "a1", $_tree: "Usage" }, t({ $_hash: "a1", $_tree: `Usage` }), t({ $_tree: [["n"], " runs"] }), f(x)]',
+  ).body[0].expression.elements;
+  assert.equal(uiText(plain), "Usage");
+  assert.equal(uiText(descriptor), "Usage");
+  assert.equal(uiText(translated), "Usage");
+  assert.equal(uiText(withPlaceholders), undefined, "a message with placeholders is no plain text");
+  assert.equal(uiText(other), undefined);
+  assert.deepEqual(messagePieces(withPlaceholders.arguments[0]), ["n", " runs"]);
+});
+
+test("a memoized local's values are found in the function that assigns it, not in nested ones", () => {
+  const source = `function Page(t) {
+    let We, Ge;
+    t[1] === x ? (We = t[2]) : ((We = { value: "time" }), (t[2] = We));
+    const nested = () => { We = "not this one"; };
+    Ge = [We];
+  }`;
+  const values = assignedValues("We", ancestorsOfArray(source));
+  assert.deepEqual(
+    values.map((v) => source.slice(v.start, v.end)),
+    ["t[2]", '{ value: "time" }'],
+  );
+  assert.deepEqual(assignedValues("missing", ancestorsOfArray(source)), []);
+});
+
+// Ancestors of the first array literal in `source`.
+function ancestorsOfArray(source) {
+  let found = null;
+  walk.ancestor(parseModule(source), {
+    ArrayExpression(node, _state, ancestors) {
+      found ??= [...ancestors];
+    },
+  });
+  return found;
+}

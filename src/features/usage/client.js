@@ -93,26 +93,77 @@ export function createUsageClient(getPage, flags) {
     return folders?.length === 1 ? folders[0] : "";
   }
 
-  function addAccounts(originalMerge, [environments, ...rest], merged) {
-    if (!Array.isArray(environments) || environments.length === 0 || !merged?.providers?.length) return merged;
-
-    const accountKeys = new Map(); // key -> { provider, folder }
+  // The accounts in the summaries. Since 0.1.11 T3 Code counts sources that share a
+  // physicalSourceId as one source (only the owning environment's copy counts), even when their
+  // folders or hosts differ, e.g. a home folder mounted on two Macs. So folders that share a
+  // physicalSourceId are one account. It is named after one of them, chosen the same way whatever
+  // the order of the environments: a folder inside a home folder if there is one (only those match
+  // "~/..." instance paths in Settings), else the first in sort order.
+  //   accountKeys           key -> { provider, folder } for every account
+  //   keyOf(provider, folder)  the account key of a folder ("" stays the unattributed account)
+  //   foldersByEnvironment  environment -> provider -> its source folders (for bucketFolder)
+  function findAccounts(environments) {
+    const parent = new Map(); // union-find over folder and physical source nodes
+    const rootOf = (node) => {
+      const up = parent.get(node);
+      if (up === undefined) return node;
+      const root = rootOf(up);
+      parent.set(node, root);
+      return root;
+    };
+    const join = (a, b) => {
+      const [rootA, rootB] = [rootOf(a), rootOf(b)];
+      if (rootA !== rootB) parent.set(rootB, rootA);
+    };
+    const folderNode = (provider, folder) => `folder${SEPARATOR}${provider}${SEPARATOR}${folder}`;
+    const folders = new Map(); // folder node -> { provider, folder }, in the order first seen
+    const noteFolder = (provider, folder) => {
+      const node = folderNode(provider, folder);
+      if (!folders.has(node)) folders.set(node, { provider, folder });
+      return node;
+    };
     const foldersByEnvironment = new Map();
     for (const environment of environments) {
       const summary = environment?.summary;
       if (!summary) continue;
       const foldersByProvider = new Map();
       for (const source of summary.sources ?? []) {
-        const { provider, resolvedHomePath: folder } = source.fingerprint;
+        const { provider, resolvedHomePath: folder, physicalSourceId } = source.fingerprint;
         foldersByProvider.set(provider, [...(foldersByProvider.get(provider) ?? []), folder]);
-        accountKeys.set(provider + SEPARATOR + folder, { provider, folder });
+        const node = noteFolder(provider, folder);
+        if (physicalSourceId !== undefined) join(`source${SEPARATOR}${provider}${SEPARATOR}${physicalSourceId}`, node);
       }
-      for (const bucket of summary.buckets ?? []) {
-        const folder = bucketFolder(bucket, foldersByProvider);
-        accountKeys.set(bucket.provider + SEPARATOR + folder, { provider: bucket.provider, folder });
-      }
+      for (const bucket of summary.buckets ?? []) noteFolder(bucket.provider, bucketFolder(bucket, foldersByProvider));
       foldersByEnvironment.set(environment, foldersByProvider);
     }
+    const groupFolders = new Map(); // group root -> its folders
+    for (const [node, { folder }] of folders)
+      groupFolders.set(rootOf(node), [...(groupFolders.get(rootOf(node)) ?? []), folder]);
+    const preferred = (a, b) => (homeOf(a) === null) - (homeOf(b) === null) || (a < b ? -1 : a > b ? 1 : 0);
+    const groupName = new Map([...groupFolders].map(([root, list]) => [root, [...list].sort(preferred)[0]]));
+    const keyOf = (provider, folder) =>
+      provider + SEPARATOR + (folder === "" ? "" : (groupName.get(rootOf(folderNode(provider, folder))) ?? folder));
+    const accountKeys = new Map();
+    for (const { provider, folder } of folders.values()) {
+      const key = keyOf(provider, folder);
+      if (!accountKeys.has(key))
+        accountKeys.set(key, { provider, folder: key.slice(provider.length + SEPARATOR.length) });
+    }
+    return { accountKeys, keyOf, foldersByEnvironment };
+  }
+
+  function addAccounts(originalMerge, [environments, ...rest], merged) {
+    if (!Array.isArray(environments) || environments.length === 0 || !merged?.providers?.length) return merged;
+
+    const { accountKeys, keyOf, foldersByEnvironment } = findAccounts(environments);
+    // T3 Code decides which environment owns a source by object identity (0.1.11+): a source object
+    // shared by two environments must stay one object in every per-account input, so each source
+    // gets exactly one copy for the unattributed account.
+    const unattributedCopies = new WeakMap();
+    const unattributedCopy = (source) => {
+      if (!unattributedCopies.has(source)) unattributedCopies.set(source, { ...source, distinctSessions: 0 });
+      return unattributedCopies.get(source);
+    };
 
     const withShares = (values) => ({
       ...values,
@@ -139,11 +190,13 @@ export function createUsageClient(getPage, flags) {
         // provider (the page needs them for ownership) but no sessions: those belong to real accounts.
         const sources = (summary.sources ?? [])
           .filter(
-            (s) => s.fingerprint.provider === provider && (folder === "" || s.fingerprint.resolvedHomePath === folder),
+            (s) =>
+              s.fingerprint.provider === provider &&
+              (folder === "" || keyOf(provider, s.fingerprint.resolvedHomePath) === key),
           )
-          .map((s) => (folder === "" ? { ...s, distinctSessions: 0 } : s));
+          .map((s) => (folder === "" ? unattributedCopy(s) : s));
         const buckets = (summary.buckets ?? []).filter(
-          (b) => b.provider === provider && bucketFolder(b, foldersByProvider) === folder,
+          (b) => b.provider === provider && keyOf(provider, bucketFolder(b, foldersByProvider)) === key,
         );
         return { ...environment, summary: { ...summary, sources, buckets } };
       });
