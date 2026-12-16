@@ -115,8 +115,12 @@ const commands = {
   async install(options) {
     const apps = macos.findApps();
     if (apps.length === 0) throw new Error("T3 Code Nightly was not found in /Applications or ~/Applications");
+    // When updating, the running launch agent would re-apply its older copy as soon as this one
+    // writes the app (and notify the user); so it is stopped first, and the new copy put in place.
+    launchAgent.uninstall();
+    const script = installedScript();
     const code = await applyAll(apps, options);
-    const plist = launchAgent.install({ script: installedScript(), apps });
+    const plist = launchAgent.install({ script, apps });
     console.log(`Automatic re-apply after T3 Code updates is on (${plist}).`);
     return code;
   },

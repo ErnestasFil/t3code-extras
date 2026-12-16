@@ -1,0 +1,39 @@
+name: Release
+
+# Pushing a tag like v0.1.0 publishes a GitHub release: the zip users install from
+# (t3code-extras-v0.1.0.zip), and its parts for installing straight from the release (the bundle,
+# its checksum, install.sh and uninstall.sh).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: The tag matches package.json
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          [ "$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, package.json $version"; exit 1; }
+      - run: npm run build
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "dist/t3code-extras-$GITHUB_REF_NAME.zip" \
+            dist/t3code-extras.mjs dist/t3code-extras.mjs.sha256 install.sh uninstall.sh \
+            --title "T3 Code Extras $GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md \
+            --generate-notes

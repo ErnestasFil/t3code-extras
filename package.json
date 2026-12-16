@@ -11,9 +11,11 @@
   "scripts": {
     "test": "node --test \"test/unit/**/*.test.mjs\"",
     "lint": "prettier --check .",
-    "test:app": "node --test \"test/app/**/*.test.mjs\""
+    "test:app": "node --test \"test/app/**/*.test.mjs\"",
+    "build": "node scripts/build.mjs"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "prettier": "3.9.10"
   },
   "dependencies": {

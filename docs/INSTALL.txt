@@ -1,0 +1,37 @@
+T3 Code Extras: extra features for T3 Code Nightly on macOS
+=============================================================
+
+- Usage page: each account of a provider separately (rows, chart lines, an "Account" tab)
+- Usage page: "All time" and "Custom..." time ranges
+- Thread panel: Quick actions, saved prompts sent with one click
+
+You need T3 Code Nightly in your Applications folder. Nothing else.
+
+
+INSTALL (or update)
+
+1. Unzip this file (double-click it). You get a folder named t3code-extras.
+2. Open Terminal and run (if the folder is somewhere else than Downloads, change the path):
+
+     bash ~/Downloads/t3code-extras/install.sh
+
+3. Restart T3 Code.
+
+If it says "cannot write into the app ... App Management": open System Settings > Privacy &
+Security > App Management, switch on Terminal, and run the command in step 2 again.
+
+When T3 Code updates itself, the extras are applied again automatically. You get a notification
+asking you to restart T3 Code once more.
+
+To update T3 Code Extras, do the same with the newer zip.
+
+
+UNINSTALL
+
+     bash ~/Downloads/t3code-extras/uninstall.sh
+
+It puts back the original T3 Code and removes everything T3 Code Extras installed. Restart
+T3 Code afterwards. (The installed copy does the work, so any version's uninstall.sh will do.)
+
+
+Windows and Linux are planned. Not affiliated with or endorsed by T3 Tools.
