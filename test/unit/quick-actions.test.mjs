@@ -54,6 +54,13 @@ test("switched off in Settings, the block renders nothing", () => {
   assert.ok(client({ on: true }).Block({ environmentId: "e", threadId: "t" }));
 });
 
+test("the block is left out of the panel's height like Automations, so it can't shrink the panel's layout", () => {
+  for (const Section of [function Section() {}, null]) {
+    const block = client({ Section }).internals.QuickActions({ environmentId: "e", threadId: "t" });
+    assert.equal(block.props["data-thread-automations-panel"], true, Section ? "panel section" : "own section");
+  }
+});
+
 test("without the panel's section component the block still renders, as its own section", () => {
   const block = client({ Section: null }).internals.QuickActions({ environmentId: "e", threadId: "t" });
   assert.equal(block.type, "section");

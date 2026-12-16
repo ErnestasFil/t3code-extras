@@ -37,13 +37,15 @@ test("up to 0.1.13 (panel children array): the block is the next element after A
   assert.ok(patched.includes(`: null,t === "full"?${element}:null]`), patched);
 });
 
-test("since 0.1.14 (panel sections in a user-chosen order): the automations entry shows both", () => {
+test("since 0.1.14 (panel sections in a user-chosen order): the automations entry shows both, also when compact", () => {
   const source = chunk(
     `return { servers: null, automations: t === "full" && !e.draftId ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null, relationships: null };`,
   );
   const patched = applyEdits(source, planQuickActions(source).edits);
-  // The entry stays null outside the full layout, so T3 Code adds no empty section there.
-  const entry = `automations: t === "full"?(0,$.jsxs)($.Fragment,{children:[t === "full" && !e.draftId ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null,t === "full"?${element}:null]}):null, relationships: null`;
+  // Shown in the "full" and "compact" layouts; in "essential" the entry stays null, so T3 Code
+  // adds no empty section there.
+  const shown = "t!==`essential`";
+  const entry = `automations: ${shown}?(0,$.jsxs)($.Fragment,{children:[t === "full" && !e.draftId ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null,${shown}?${element}:null]}):null, relationships: null`;
   assert.ok(patched.includes(entry), patched);
 });
 

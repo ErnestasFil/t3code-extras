@@ -321,17 +321,23 @@ export function createQuickActionsClient(getPage, flags) {
         current.editing ? jsx(Editor, {}) : null,
       ],
     });
+    // T3 Code picks the panel's layout (full, compact, essential) from its measured height, leaving
+    // out the parts that may scroll, marked like the Automations section. Marked the same way, the
+    // block can't push a tight panel into its smallest layout (which would hide the block too).
+    const measuredLikeAutomations = { "data-thread-automations-panel": true };
     // The panel's own section component when it was found, so the block looks like its neighbours.
     if (Section)
       return jsx(Section, {
         headingId: "thread-details-quick-actions-heading",
         title: "Quick actions",
         "data-t3code-extras": "quick-actions",
+        ...measuredLikeAutomations,
         children: body,
       });
     return jsxs("section", {
       className: "border-t border-border/65 px-2 pt-2 pb-2.5",
       "data-t3code-extras": "quick-actions",
+      ...measuredLikeAutomations,
       children: [
         jsx("h3", { className: "mb-1 px-2.5 text-2xs font-medium text-muted-foreground", children: "Quick actions" }),
         body,

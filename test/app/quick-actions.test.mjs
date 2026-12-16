@@ -19,13 +19,13 @@ test(
 );
 
 test(
-  "the block goes right after Automations, for the full panel layout, with the thread's draft id",
+  "the block goes right after Automations, in the full and compact panel layouts, with the thread's draft id",
   skipWithoutApp,
   async () => {
     const { code } = await buildQuickActionsPatch(source);
     assert.match(
       code,
-      /:null,[\w$]+===`full`\?\(0,[\w$]+\.jsx\)\(__t3xQuickActions\.Block,\{environmentId:[\w$]+\.environmentId,threadId:[\w$]+\.threadId,draftId:[\w$]+\.draftId\}\):null/,
+      /:null,[\w$]+!==`essential`\?\(0,[\w$]+\.jsx\)\(__t3xQuickActions\.Block,\{environmentId:[\w$]+\.environmentId,threadId:[\w$]+\.threadId,draftId:[\w$]+\.draftId\}\):null/,
     );
   },
 );
@@ -41,7 +41,7 @@ test("without the Automations section the feature is refused", skipWithoutApp, (
 });
 
 test(
-  "without the panel's full-layout check at the render site, the block is refused (it would show in the compact layout)",
+  "without the panel's full-layout check at the render site, the block is refused (it would show in every layout)",
   skipWithoutApp,
   () => {
     const site = /[\w$]+===`full`(&&![\w$]+\.draftId&&[\w$]+\.automations\?)/;

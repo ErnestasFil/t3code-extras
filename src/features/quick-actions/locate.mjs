@@ -30,7 +30,8 @@ import {
 
 export const CLIENT = "__t3xQuickActions";
 
-// `x === "full"` inside the render site's condition: the panel's full layout, where the block shows.
+// `x === "full"` inside the render site's condition, the check for the panel's full layout:
+// { check: its source text, layout: the name holding the layout } or null.
 function fullLayoutCheck(condition, text) {
   let found = null;
   walk.simple(condition, {
@@ -41,7 +42,8 @@ function fullLayoutCheck(condition, text) {
           : node.right.type === "TemplateLiteral"
             ? node.right.quasis[0]?.value.cooked
             : null;
-      if (!found && node.operator === "===" && isIdentifier(node.left) && literal === "full") found = text(node);
+      if (!found && node.operator === "===" && isIdentifier(node.left) && literal === "full")
+        found = { check: text(node), layout: node.left.name };
     },
   });
   return found;
@@ -163,21 +165,26 @@ export function planQuickActions(source) {
       : null;
   if (!ancestors.some(isFunction)) fail("the render site is not inside a component");
 
-  // Without the layout check the block would also show in the panel's compact layout.
+  // Without the layout check the block would also show in the panel's compact layout (up to 0.1.13)
+  // or in its smallest one (0.1.14+).
   const full = fullLayoutCheck(condition.test, text);
   if (!full) fail("the panel's full-layout check was not found at the Automations render site");
+  // Since 0.1.14 T3 Code builds the panel in the densest layout that fits the screen: "full",
+  // "compact" or "essential". Automations shows only in "full", so a busy thread (branch, pull
+  // request, changes) or a short window would hide the block with it; it shows in "compact" too.
+  const shown = inSectionEntry ? `${full.layout}!==\`essential\`` : full.check;
   const ownerDraft = owner ? `,draftId:${owner}.draftId` : "";
   const element = `(0,${bindings.jsx}.jsx)(${CLIENT}.Block,{environmentId:${text(environmentId.value)},threadId:${text(threadId.value)}${ownerDraft}})`;
-  // Shown where the panel's full layout shows, also for new (draft) threads, unlike Automations.
-  const block = `${full}?${element}:null`;
-  // In the sections object the entry stays null where the full layout doesn't show: T3 Code keeps
-  // only non-null entries, so a fragment of two nulls would still get an (empty) section.
+  // Also shown for new (draft) threads, unlike Automations.
+  const block = `${shown}?${element}:null`;
+  // In the sections object the entry stays null where the block doesn't show: T3 Code keeps only
+  // non-null entries, so a fragment of two nulls would still get an (empty) section.
   const edits = inSectionEntry
     ? [
         {
           start: condition.start,
           end: condition.start,
-          text: `${full}?(0,${bindings.jsx}.jsxs)(${bindings.jsx}.Fragment,{children:[`,
+          text: `${shown}?(0,${bindings.jsx}.jsxs)(${bindings.jsx}.Fragment,{children:[`,
         },
         { start: condition.end, end: condition.end, text: `,${block}]}):null` },
       ]
