@@ -104,7 +104,7 @@ npm run build     # dist/t3code-extras.mjs, the release bundle
 
 `node bin/t3code-extras.mjs <command>` runs the tool from a checkout. `--app <path>` points it at another copy of the app, for example a test copy.
 
-Releases are published by pushing a `v*` tag that matches `package.json` (see `.github/workflows/release.yml`).
+Releases are published by the repository owner pressing **Run workflow** in Actions → Release, on `main`: bump `version` in `package.json` in a PR, merge it, then press the button. It tests, builds, tags `v<version>` and publishes the release (see `.github/workflows/release.yml`). Other people can only run it to a skipped run; keep collaborators at Read or Triage access, since anyone with Write access could create releases or tags directly.
 
 ## License
 
