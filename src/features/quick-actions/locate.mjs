@@ -1,8 +1,12 @@
 // Finds where the Quick actions block goes in T3 Code's chat chunk (see src/ast.mjs for the approach).
 //
 //   automations  the top-level component holding the "thread-details-automations-heading" string.
-//                Its render site `condition ? J(Automations, { environmentId, threadId }) : null`, an
-//                element of the panel's children array, gets a sibling right after it.
+//                Its render site is `condition ? J(Automations, { environmentId, threadId }) : null`:
+//                - up to 0.1.13 an element of the panel's children array; the block becomes the
+//                  next element;
+//                - since 0.1.14 the `automations` entry of an object of panel sections, which T3
+//                  shows in an order the user picks; the entry becomes a fragment of both, so the
+//                  block always follows Automations.
 //   section      the panel's section component (JSX props headingId + title + children), reused so
 //                the block looks like the other sections
 //   store        the composer draft store: X.getState().setPrompt(...), or `s = X.getState(); s.setPrompt(...)`
@@ -20,6 +24,7 @@ import {
   jsxCall,
   moduleBindings,
   parseModule,
+  propertyKey,
   walk,
 } from "../../ast.mjs";
 
@@ -80,14 +85,17 @@ export function planQuickActions(source) {
         const isSection =
           getProperty(props, "headingId") && getProperty(props, "title") && getProperty(props, "children");
         if (isSection && isIdentifier(type) && atModuleLevel(type.name)) sections.add(type.name);
-        const [parent, array] = [ancestors.at(-2), ancestors.at(-3)];
+        const [parent, holder] = [ancestors.at(-2), ancestors.at(-3)];
+        const inArray = holder?.type === "ArrayExpression";
+        const inSectionEntry =
+          holder?.type === "Property" && holder.value === parent && propertyKey(holder) === "automations";
         if (
           isIdentifier(type, automationsName) &&
           parent?.type === "ConditionalExpression" &&
           parent.consequent === node &&
-          array?.type === "ArrayExpression"
+          (inArray || inSectionEntry)
         )
-          sites.push({ call: node, condition: parent, ancestors: [...ancestors] });
+          sites.push({ call: node, condition: parent, inSectionEntry, ancestors: [...ancestors] });
       }
       // X.getState().setPrompt(...) / X.getState().getComposerDraft(...)
       const callee = node.callee;
@@ -143,7 +151,7 @@ export function planQuickActions(source) {
   if (!storeReads.has(bindings.store)) fail("the draft store found is never read with getComposerDraft");
   if (sites.length !== 1) fail(`Automations render site found ${sites.length}x (need 1)`);
 
-  const { call, condition, ancestors } = sites[0];
+  const { call, condition, inSectionEntry, ancestors } = sites[0];
   const props = call.arguments[1];
   const environmentId = getProperty(props, "environmentId");
   const threadId = getProperty(props, "threadId");
@@ -161,7 +169,19 @@ export function planQuickActions(source) {
   const ownerDraft = owner ? `,draftId:${owner}.draftId` : "";
   const element = `(0,${bindings.jsx}.jsx)(${CLIENT}.Block,{environmentId:${text(environmentId.value)},threadId:${text(threadId.value)}${ownerDraft}})`;
   // Shown where the panel's full layout shows, also for new (draft) threads, unlike Automations.
-  const edits = [{ start: condition.end, end: condition.end, text: `,${full}?${element}:null` }];
+  const block = `${full}?${element}:null`;
+  // In the sections object the entry stays null where the full layout doesn't show: T3 Code keeps
+  // only non-null entries, so a fragment of two nulls would still get an (empty) section.
+  const edits = inSectionEntry
+    ? [
+        {
+          start: condition.start,
+          end: condition.start,
+          text: `${full}?(0,${bindings.jsx}.jsxs)(${bindings.jsx}.Fragment,{children:[`,
+        },
+        { start: condition.end, end: condition.end, text: `,${block}]}):null` },
+      ]
+    : [{ start: condition.end, end: condition.end, text: `,${block}` }];
   return { edits, bindings, automations: automationsName };
 }
 
