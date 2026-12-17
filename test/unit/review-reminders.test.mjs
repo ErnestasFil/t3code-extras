@@ -1390,11 +1390,14 @@ test("locate: T3's onSettled is copied only when it uses nothing but its paramet
   }
 });
 
-test("client: a checkout that never settles frees its folder after the limit", () =>
+test("client: a checkout that never settles frees its folder after the limit", (t) =>
   withPage(async () => {
     const client = makeClient(newT3());
     const { serially } = client.internals;
     const order = [];
+    // The lane's timer is unref'd (it must never keep T3 alive), so hold the loop open here.
+    const keepAlive = setInterval(() => {}, 5);
+    t.after(() => clearInterval(keepAlive));
     void serially("local|/work/storefront", () => new Promise(() => order.push("stuck")), 20);
     const second = serially("local|/work/storefront", async () => order.push("next"));
     const other = serially("local|/work/billing", async () => order.push("other folder"));
