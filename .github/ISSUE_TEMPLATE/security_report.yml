@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Don't paste anything private (tokens, account names, prompts, file paths with your name).
+        Thanks for reporting. Describe the impact; a working exploit isn't needed. Don't paste anything private (tokens, account names, prompts, file paths with your name).
   - type: textarea
     id: problem
     attributes:
