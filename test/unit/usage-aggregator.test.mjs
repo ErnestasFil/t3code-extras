@@ -148,6 +148,14 @@ test("an imported constant must be data all the way down, and may be exported ei
   assert.equal(aggregate(code)[0].totals.outputTokens, 5);
 });
 
+test("a bundle that defines its own Map is refused (its `new Map()` would run that code)", () => {
+  const ownMap = rolldownServer.replace(
+    "var UsageAggregator",
+    "function Map() { globalThis.ran = 1; }\nvar UsageAggregator",
+  );
+  assert.throws(() => copyAggregator(ownMap, readModule), /Map is redefined by the bundle/);
+});
+
 test("a missing part of the API is reported by name", () => {
   const renamed = esbuildServer.replaceAll("resolveModelAliases", "resolveAliases");
   assert.throws(() => copyAggregator(renamed, readModule), /^Error: resolveModelAliases not found$/);

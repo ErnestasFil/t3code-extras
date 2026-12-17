@@ -104,6 +104,9 @@ export function copyAggregator(source, readModule) {
           imported: s.type === "ImportSpecifier" ? (s.imported.name ?? stringValue(s.imported)) : null,
         });
 
+  // `new Map()` and the like are only inert while those names are the built-ins.
+  const shadowed = [...INERT_CONSTRUCTORS].filter((name) => declarations.has(name) || imports.has(name));
+  if (shadowed.length) throw new Error(`${shadowed.join(", ")} is redefined by the bundle`);
   const missing = AGGREGATOR_EXPORTS.filter((name) => !declarations.has(name));
   if (missing.length) throw new Error(`${missing.join(", ")} not found`);
   const closure = declarationClosure(ast, declarations, AGGREGATOR_EXPORTS, new Set(imports.keys()));
