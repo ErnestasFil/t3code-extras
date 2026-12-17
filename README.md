@@ -50,6 +50,18 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
       <img src="docs/images/update-notice-dialog.png" alt="Update t3code-extras dialog with Cancel and Update">
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <b>Your choice of extras</b><br>
+      Don't want one of them? <b>Settings → Labs → T3 Code Extras</b> has a switch for each feature (Labs asks
+      you to confirm once before it opens). A change applies right away, in every window. A feature this T3 Code
+      version couldn't get shows as unavailable. The same section can let T3 Code restart by itself to load new
+      extras (see below).
+    </td>
+    <td valign="top">
+      <img src="docs/images/extras-settings.png" alt="T3 Code Extras section in Settings, Labs, with a switch per feature">
+    </td>
+  </tr>
 </table>
 
 ## Install
@@ -96,6 +108,15 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   skipped and T3 Code keeps working without it.
 - T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch
   agent) re-applies the extras and shows a notification: restart T3 Code to load them.
+- **Restart T3 Code automatically** (Settings → Labs → T3 Code Extras, off by default) does that restart for
+  you, after a re-apply and after an update from the sidebar. The background job checks every two minutes and
+  restarts only when T3 Code is idle: no agent run is live in its own records (read only), no command is
+  running in one of its terminals, and you aren't using it (no input for 3 minutes, or another app in front).
+  It asks T3 Code's main process to quit, the same as the Quit menu (T3 closes its terminals and server
+  itself), waits for it to exit and opens the app again; it never forces anything. Shells left idle at their
+  prompt in T3's terminals are closed by the restart. If T3 Code stays busy for an hour, or it can't tell, it
+  doesn't restart and asks you to instead. The setting is kept in `~/.t3code-extras/config.json`, because the
+  background job runs outside T3 Code.
 
 ## Safety and privacy
 
@@ -105,26 +126,30 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   releases from GitHub: the install and uninstall scripts, the update check and the download when you click
   Update. The check runs only while T3 Code is open, about every six hours (hourly after a failure), and stays
   quiet when GitHub can't be reached. If GitHub's public API doesn't answer with a release (rate limited, or
-  none it can see), it may ask the GitHub CLI, if installed, and then also download the update with it. There is no switch for it in Settings yet; uninstalling turns it off.
+  none it can see), it may ask the GitHub CLI, if installed, and then also download the update with it. Turn
+  **Update notice** off in Settings → Labs → T3 Code Extras and no check is made at all.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
-  agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions are saved in T3 Code's own
-  settings storage.
+  agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions and the feature switches
+  are saved in T3 Code's own settings storage, the restart setting in `~/.t3code-extras/config.json`. Before a
+  restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
 
 ## Troubleshooting
 
 <details>
 <summary><b>T3 Code updated and the extras are gone</b></summary>
 
-They are re-applied automatically within a couple of minutes, and you get a notification. Restart T3 Code.
+They are re-applied automatically within a couple of minutes, and you get a notification. Restart T3 Code, or
+turn on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras to have it done for you.
 
 </details>
 
 <details>
 <summary><b>A feature is missing</b></summary>
 
-Check the status (below). If the feature isn't listed under `features`, run `plan`: a feature marked
-`skipped` means that T3 Code build changed something it relies on, and a new T3 Code Extras release is needed.
-T3 Code itself is unaffected.
+First look in Settings → Labs → T3 Code Extras: its switch may be off. If it says it was not added to this T3
+Code version, or the section isn't there at all, check the status (below). If the feature isn't listed under
+`features`, run `plan`: a feature marked `skipped` means that T3 Code build changed something it relies on,
+and a new T3 Code Extras release is needed. T3 Code itself is unaffected.
 
 </details>
 

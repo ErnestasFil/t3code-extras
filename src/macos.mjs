@@ -97,25 +97,40 @@ export function stageIntegrityHash(plistPath, hash) {
 }
 
 // ---- processes
-// T3 Code processes, without this tool itself: it may run on T3 Code's own Electron binary.
-// `ps` instead of `pgrep`: pgrep skips its own ancestors, and this tool often runs inside T3 Code.
-export function runningProcesses(app) {
-  const result = spawnSync("ps", ["-axo", "pid=,lstart=,command="], {
+// Every process: [{ pid, ppid, startedAt, command }]. `ps` instead of `pgrep`: pgrep skips its own
+// ancestors, and this tool often runs inside T3 Code.
+export function processTable() {
+  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,tpgid=,lstart=,command="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
   });
-  return result.status === 0 ? appProcesses(result.stdout, app, process.pid) : [];
+  return result.status === 0 ? parseProcessTable(result.stdout) : [];
 }
 
-// `ps -axo pid=,lstart=,command=` output -> the processes of `app`, except `selfPid` and anything
-// running this tool.
-export function appProcesses(psOutput, app, selfPid) {
-  const prefix = `${app.path}/Contents/`;
-  return psOutput
+// `ps -axo pid=,ppid=,pgid=,tpgid=,lstart=,command=` output
+// -> [{ pid, ppid, pgid, tpgid, startedAt, command }]. tpgid is the foreground process group of the
+// process's terminal (0 without one): it tells a shell running a command from one at its prompt.
+export const parseProcessTable = (psOutput) =>
+  psOutput
     .split("\n")
-    .map((line) => line.trim().match(/^(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/))
-    .filter((m) => m && m[3].startsWith(prefix) && Number(m[1]) !== selfPid && !m[3].includes("t3code-extras"))
-    .map((m) => ({ pid: Number(m[1]), startedAt: Date.parse(m[2]) }));
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/))
+    .filter(Boolean)
+    .map((m) => ({
+      pid: Number(m[1]),
+      ppid: Number(m[2]),
+      pgid: Number(m[3]),
+      tpgid: Number(m[4]),
+      startedAt: Date.parse(m[5]),
+      command: m[6],
+    }));
+
+// T3 Code processes, without this tool itself: it may run on T3 Code's own Electron binary.
+export const runningProcesses = (app, table = processTable()) => appProcesses(table, app, process.pid);
+
+// The processes of `app` in a process table, except `selfPid` and anything running this tool.
+export function appProcesses(table, app, selfPid) {
+  const prefix = `${app.path}/Contents/`;
+  return table.filter((p) => p.command.startsWith(prefix) && p.pid !== selfPid && !p.command.includes("t3code-extras"));
 }
 
 // Can this process create files inside the app bundle? macOS "App Management" privacy settings

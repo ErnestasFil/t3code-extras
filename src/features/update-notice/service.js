@@ -10,9 +10,12 @@
 //
 // This function runs inside T3 Code's main process (its source is injected with
 // Function.prototype.toString), so it must be self-contained: everything comes in through
-// `require` (Node's), `config` ({ repository, version, route }) and `host` (globalThis: fetch,
-// process, timers).
-export function createUpdateService(require, config, host) {
+// `require` (Node's), `config` ({ repository, version, route }), `host` (globalThis: fetch,
+// process, timers) and `createToolConfig` (src/tool-config.js, the tool's own settings file).
+//
+// It also serves those settings to the Labs page (src/features/settings): the launch agent, which
+// runs outside T3 Code, reads them from that file.
+export function createUpdateService(require, config, host, createToolConfig) {
   const childProcess = require("node:child_process");
   const crypto = require("node:crypto");
   const fs = require("node:fs");
@@ -35,6 +38,19 @@ export function createUpdateService(require, config, host) {
 
   const home = () => host.process.env.T3CODE_EXTRAS_HOME || path.join(os.homedir(), ".t3code-extras");
   const cacheFile = () => path.join(home(), "update-check.json");
+  const toolConfig = () => createToolConfig(fs, path.join(home(), "config.json"));
+  // The launch agent does the automatic restart; without it the setting does nothing.
+  // (Tests point T3CODE_EXTRAS_LAUNCH_AGENTS_DIR at a temp folder, as for src/launch-agent.mjs.)
+  const launchAgentFile = () =>
+    path.join(
+      host.process.env.T3CODE_EXTRAS_LAUNCH_AGENTS_DIR || path.join(os.homedir(), "Library/LaunchAgents"),
+      "dev.t3code-extras.apply.plist",
+    );
+  const settings = (values) => ({
+    t3codeExtrasSettings: 1,
+    ...values,
+    launchAgent: fs.existsSync(launchAgentFile()),
+  });
 
   // "1.2.3" > "1.2.0"? Both are checked against VERSION first.
   function isNewer(candidate, current) {
@@ -385,6 +401,12 @@ export function createUpdateService(require, config, host) {
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
     if (action === "status" && request.method === "GET") return check().then(snapshot, snapshot).then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
+    if (action === "settings" && request.method === "GET") return Promise.resolve(json(settings(toolConfig().read())));
+    if (action === "settings" && request.method === "POST")
+      return request
+        .json()
+        .then((changes) => json(settings(toolConfig().write(changes))))
+        .catch((error) => json({ error: String(error?.message ?? error) }, 400));
     return Promise.resolve(json({ error: "not found" }, 404));
   }
 
@@ -402,6 +424,6 @@ export function createUpdateService(require, config, host) {
       };
     },
     handle,
-    internals: { isNewer, parseRelease, check, snapshot, startInstall, installedVersion },
+    internals: { isNewer, parseRelease, check, snapshot, startInstall, installedVersion, toolConfig },
   };
 }

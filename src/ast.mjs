@@ -122,6 +122,19 @@ export function assignedValues(name, ancestors) {
   return [];
 }
 
+// The JSX calls an expression can stand for: itself, the branches of a conditional, or (for a local
+// name) the values assigned to it in the enclosing component.
+export function jsxValues(node, ancestors) {
+  if (!node) return [];
+  if (node.type === "ConditionalExpression")
+    return [...jsxValues(node.consequent, ancestors), ...jsxValues(node.alternate, ancestors)];
+  if (node.type === "LogicalExpression") return jsxValues(node.right, ancestors);
+  if (node.type === "SequenceExpression") return jsxValues(node.expressions.at(-1), ancestors);
+  if (isIdentifier(node))
+    return assignedValues(node.name, ancestors).flatMap((value) => (isIdentifier(value) ? [] : jsxValues(value, [])));
+  return jsxCall(node) ? [node] : [];
+}
+
 // Counts how often each key occurs and returns the most frequent one.
 export class Tally {
   #counts = new Map();

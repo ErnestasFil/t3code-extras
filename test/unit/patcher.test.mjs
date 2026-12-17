@@ -92,6 +92,19 @@ test("a feature that can't be located or fails its self-test is skipped; the res
   assert.equal(readText(app.asar, "assets/two.js"), files["assets/two.js"]);
 });
 
+test("each feature is told which features were built before it (skipped ones are not)", async () => {
+  const app = createFakeApp(tempDir(), { files });
+  let seen = null;
+  const last = fakeFeature("last", "three");
+  const build = last.build;
+  last.build = (source, context) => {
+    seen = context.built;
+    return build(source);
+  };
+  await apply(app, [fakeFeature("one", "ONE"), fakeFeature("missing", "NOT THERE"), last], quiet);
+  assert.deepEqual(seen, ["one"]);
+});
+
 test("nothing applicable: the app is left untouched and the error is recorded", async () => {
   const app = createFakeApp(tempDir(), { files });
   const before = snapshot(app);

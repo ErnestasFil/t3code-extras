@@ -15,6 +15,7 @@
 //   - Nothing is written when the app changed since the run started (e.g. an update landing).
 //
 // A feature is { id, title, findTarget(archive) -> relPath, build(source, context) -> { code, report } }
+// (context: { archive, relPath, built: ids of the features built before it, ... }).
 // (see src/features/). A patched file ends with a marker naming its features and the code hash.
 import fs from "./fs.mjs";
 import path from "node:path";
@@ -70,7 +71,13 @@ export async function buildFeatures(archivePath, features, context = {}) {
       if (!previous && MARKER_PATTERN.test(source)) throw new Error(`${relPath} is already patched`);
       const featureIds = [...(previous?.features ?? []), feature.id];
       if (markerFor(featureIds).length > MAX_MARKER_LENGTH) throw new Error(`too many features patch ${relPath}`);
-      const result = await feature.build(source, { ...context, archive, relPath });
+      // `built`: the features applied so far, for a feature that depends on them (settings).
+      const result = await feature.build(source, {
+        ...context,
+        archive,
+        relPath,
+        built: built.map((b) => b.feature.id),
+      });
       outputs.set(relPath, { code: result.code, features: featureIds });
       built.push({ feature, relPath, report: result.report ?? [] });
     } catch (error) {

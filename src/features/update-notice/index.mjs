@@ -11,6 +11,7 @@ import { findClientChunk } from "../assets.mjs";
 import { createUpdateNoticeClient } from "./client.js";
 import { ROUTE, clientPrelude, planUpdateNotice, planUpdateService, servicePrelude } from "./locate.mjs";
 import { createUpdateService } from "./service.js";
+import { createToolConfig } from "../../tool-config.js";
 import { selfTestNotice, selfTestService } from "./selftest.mjs";
 
 // The main web chunk: the one with the sidebar's update widget.
@@ -35,6 +36,7 @@ export async function buildUpdateServicePatch(source, { version = build.version 
   const plan = planUpdateService(source);
   const prelude = servicePrelude({
     serviceSource: createUpdateService.toString(),
+    toolConfigSource: createToolConfig.toString(),
     config: { repository: REPOSITORY, version, route: ROUTE },
   });
   const code = applyEdits(source, [...plan.edits, { start: plan.at, end: plan.at, text: prelude }]);

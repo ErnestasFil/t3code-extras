@@ -22,13 +22,13 @@
 // Throws "locate: ..." when something can't be found; the feature is then skipped.
 import {
   Tally,
-  assignedValues,
   getProperty,
   isFunction,
   isIdentifier,
   isMember,
   isModuleBinding,
   jsxCall,
+  jsxValues,
   moduleBindings,
   parseModule,
   stringValue,
@@ -51,19 +51,6 @@ const DIALOG_SLOTS = {
 const fail = (message) => {
   throw new Error(`locate: ${message}`);
 };
-
-// The JSX calls an expression can stand for: itself, the branches of a conditional, or (for a local
-// name) the values assigned to it in the enclosing component.
-function jsxValues(node, ancestors) {
-  if (!node) return [];
-  if (node.type === "ConditionalExpression")
-    return [...jsxValues(node.consequent, ancestors), ...jsxValues(node.alternate, ancestors)];
-  if (node.type === "LogicalExpression") return jsxValues(node.right, ancestors);
-  if (node.type === "SequenceExpression") return jsxValues(node.expressions.at(-1), ancestors);
-  if (isIdentifier(node))
-    return assignedValues(node.name, ancestors).flatMap((value) => (isIdentifier(value) ? [] : jsxValues(value, [])));
-  return jsxCall(node) ? [node] : [];
-}
 
 const propsOf = (call) => call.arguments[1];
 const hasProps = (call, ...keys) => keys.every((key) => getProperty(propsOf(call), key));
@@ -236,9 +223,9 @@ export function planUpdateService(source) {
 
 // The service, created first thing in main.cjs. If creating it fails, T3 Code's handler is used as
 // it is: the patch must never keep the app from starting.
-export function servicePrelude({ serviceSource, config }) {
+export function servicePrelude({ serviceSource, toolConfigSource, config }) {
   return (
-    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis)}` +
+    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${toolConfigSource}))}` +
     `catch(error){console.warn("[t3code-extras update service]",error);return{protocolHandler:(handler)=>handler}}})();\n`
   );
 }

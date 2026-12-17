@@ -1,0 +1,69 @@
+// Feature "settings": a "T3 Code Extras" section in T3 Code's Settings > Labs with a switch per
+// feature (the switches of src/client/feature-flags.js, which every feature already honours).
+import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
+import { createFeatureFlags } from "../../client/feature-flags.js";
+import { findClientChunk } from "../assets.mjs";
+import { createSettingsClient } from "./client.js";
+import { clientPrelude, planSettings } from "./locate.mjs";
+import { selfTest } from "./selftest.mjs";
+import { ROUTE } from "../update-notice/locate.mjs";
+
+// One switch per feature flag. `needs` are the patches (feature ids) it takes effect through: when
+// one of them was skipped for this T3 Code build, the switch shows as unavailable.
+export const SWITCHES = [
+  {
+    id: "usage-accounts",
+    title: "Usage per account",
+    description: "A row, a chart line and a Breakdown tab for each provider account on the Usage page.",
+    needs: ["usage"],
+  },
+  {
+    id: "usage-ranges",
+    title: "Custom time ranges",
+    description: "All time and Custom… (dates and hours) next to T3 Code's own periods on the Usage page.",
+    needs: ["usage"],
+  },
+  {
+    id: "quick-actions",
+    title: "Quick actions",
+    description: "Saved prompts in the thread panel that one click sends to the current thread.",
+    needs: ["quick-actions"],
+  },
+  {
+    id: "update-notice",
+    title: "Update notice",
+    description: "A button in the sidebar when a new t3code-extras release is out. While off, no update check is made.",
+    needs: ["update-notice", "update-service"],
+  },
+];
+
+// The Labs page chunk: its warning dialog is labelled by this id.
+const isLabsChunk = (source) => source.includes("labs-warning-title");
+
+// `built`: ids of the features already built for this archive (this one is built last).
+export async function buildSettingsPatch(source, { built = [] } = {}) {
+  const plan = planSettings(source);
+  const switches = SWITCHES.map(({ needs, ...item }) => ({
+    ...item,
+    available: needs.every((id) => built.includes(id)),
+  }));
+  const restartAvailable = built.includes("update-service");
+  const prelude = clientPrelude(plan.bindings, {
+    clientSource: createSettingsClient.toString(),
+    featureFlagsSource: createFeatureFlags.toString(),
+    // The restart setting is kept by the update service in T3's main process.
+    config: { switches, restart: { route: ROUTE, available: restartAvailable } },
+  });
+  const at = afterImports(parseModule(source));
+  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
+  parseModule(code); // throws on a syntax error
+  const report = await selfTest(code, plan, switches, { restartAvailable });
+  return { code, plan, report };
+}
+
+export const settingsFeature = {
+  id: "settings",
+  title: "T3 Code Extras switches in Settings > Labs",
+  findTarget: (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk),
+  build: (source, { built }) => buildSettingsPatch(source, { built }),
+};
