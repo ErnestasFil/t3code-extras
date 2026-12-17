@@ -39,6 +39,18 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const home = () => host.process.env.T3CODE_EXTRAS_HOME || path.join(os.homedir(), ".t3code-extras");
   const cacheFile = () => path.join(home(), "update-check.json");
   const toolConfig = () => createToolConfig(fs, path.join(home(), "config.json"));
+  // The launch agent does the automatic restart; without it the setting does nothing.
+  // (Tests point T3CODE_EXTRAS_LAUNCH_AGENTS_DIR at a temp folder, as for src/launch-agent.mjs.)
+  const launchAgentFile = () =>
+    path.join(
+      host.process.env.T3CODE_EXTRAS_LAUNCH_AGENTS_DIR || path.join(os.homedir(), "Library/LaunchAgents"),
+      "dev.t3code-extras.apply.plist",
+    );
+  const settings = (values) => ({
+    t3codeExtrasSettings: 1,
+    ...values,
+    launchAgent: fs.existsSync(launchAgentFile()),
+  });
 
   // "1.2.3" > "1.2.0"? Both are checked against VERSION first.
   function isNewer(candidate, current) {
@@ -389,12 +401,11 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
     if (action === "status" && request.method === "GET") return check().then(snapshot, snapshot).then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
-    if (action === "settings" && request.method === "GET")
-      return Promise.resolve(json({ t3codeExtrasSettings: 1, ...toolConfig().read() }));
+    if (action === "settings" && request.method === "GET") return Promise.resolve(json(settings(toolConfig().read())));
     if (action === "settings" && request.method === "POST")
       return request
         .json()
-        .then((changes) => json({ t3codeExtrasSettings: 1, ...toolConfig().write(changes) }))
+        .then((changes) => json(settings(toolConfig().write(changes))))
         .catch((error) => json({ error: String(error?.message ?? error) }, 400));
     return Promise.resolve(json({ error: "not found" }, 404));
   }

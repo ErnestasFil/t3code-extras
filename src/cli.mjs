@@ -7,7 +7,7 @@ import { features } from "./features/index.mjs";
 import * as launchAgent from "./launch-agent.mjs";
 import * as macos from "./macos.mjs";
 import { apply, buildFeatures, inspect, integrityProblem, revert } from "./patcher.mjs";
-import { afterApply, readToolConfig } from "./restart.mjs";
+import { afterApply } from "./restart.mjs";
 import { appStore, homeDir, knownApps } from "./state.mjs";
 
 const USAGE = `Usage: t3code-extras <command> [--app <path>]
@@ -99,21 +99,20 @@ function applyAll(apps, { auto }) {
           macos.notify("T3 Code Extras", `${app.name} ${result.version}: not applied. ${result.error}`.slice(0, 200));
         return false;
       }
+      // The launch agent restarts T3 Code when the user asked for it (Settings > Labs); see restart.mjs.
+      const restart = auto ? await afterApply(app, result, { log }) : "none";
       if (result.status === "applied") {
         log(`${app.name} ${result.version}: applied ${result.built.map((b) => b.feature.id).join(", ")}`);
-        if (result.running) log(`${app.name} is running: restart it to load the changes.`);
-        if (auto && (result.updated || result.skipped.length))
+        if (result.running && restart !== "restart") log(`${app.name} is running: restart it to load the changes.`);
+        // A restart or a give-up has notified already.
+        if (auto && (result.updated || result.skipped.length) && (restart === "none" || restart === "wait"))
           macos.notify(
             "T3 Code Extras",
             `${app.name} ${result.version}: re-applied. ${
-              readToolConfig().autoRestart
-                ? "T3 Code restarts by itself once no thread is running."
-                : "Restart T3 Code to load it."
+              restart === "wait" ? "T3 Code restarts by itself once it is idle." : "Restart T3 Code to load it."
             }`,
           );
       } else if (!auto) log(`${app.name}${result.version ? ` ${result.version}` : ""}: already up to date.`);
-      // The launch agent restarts T3 Code when the user asked for it (Settings > Labs); see restart.mjs.
-      if (auto) await afterApply(app, result, { log });
       return true;
     },
     log,

@@ -15,7 +15,8 @@ export function createToolConfig(fs, file) {
   function clean(value) {
     const out = { ...DEFAULTS };
     if (value && typeof value === "object" && !Array.isArray(value))
-      for (const key of Object.keys(DEFAULTS)) if (typeof value[key] === typeof DEFAULTS[key]) out[key] = value[key];
+      for (const key of Object.keys(DEFAULTS))
+        if (Object.hasOwn(value, key) && typeof value[key] === typeof DEFAULTS[key]) out[key] = value[key];
     return out;
   }
 
@@ -32,7 +33,9 @@ export function createToolConfig(fs, file) {
     if (!changes || typeof changes !== "object" || Array.isArray(changes))
       throw new Error("settings must be an object");
     for (const [key, value] of Object.entries(changes))
-      if (!(key in DEFAULTS) || typeof value !== typeof DEFAULTS[key]) throw new Error(`invalid setting: ${key}`);
+      // hasOwn, not `in`: keys like __proto__ or toString must not pass.
+      if (!Object.hasOwn(DEFAULTS, key) || typeof value !== typeof DEFAULTS[key])
+        throw new Error(`invalid setting: ${key}`);
     const next = { ...read(), ...changes };
     const dir = file.slice(0, file.lastIndexOf("/"));
     fs.mkdirSync(dir, { recursive: true });

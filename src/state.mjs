@@ -83,7 +83,7 @@ export function appStore(appPath) {
       fs.mkdirSync(lock);
       fs.writeFileSync(ownerFile, JSON.stringify(me));
     };
-    const busy = () => new Error(`another run is in progress (${lock})`);
+    const busy = () => Object.assign(new Error(`another run is in progress (${lock})`), { code: "LOCKED" });
     const abandoned = () => {
       const owner = readOwner();
       // No owner file yet: another run created the folder a moment ago and is about to write it.

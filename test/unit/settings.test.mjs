@@ -192,6 +192,7 @@ test("the restart row: off and disabled without the update service, in a browser
     const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
     assert.equal(switchOf(client.RestartRow()).props.checked, true, "reads the saved setting");
+    assert.equal(client.RestartRow().props.status, null);
     const offline = async () => {
       throw new TypeError("fetch failed");
     };
@@ -199,5 +200,17 @@ test("the restart row: off and disabled without the update service, in a browser
     const row = client.RestartRow();
     assert.equal(switchOf(row).props.checked, true, "back to what is saved");
     assert.match(row.props.status, /Could not save: fetch failed/);
+  });
+});
+
+test("the restart row warns when it is on but the background job that restarts T3 Code isn't installed", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const service = fakeSettingsService({ autoRestart: true, launchAgent: false });
+  await withFetch(service.fetch, async () => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+    await client.loadTool();
+    assert.match(client.RestartRow().props.status, /background job .* isn't installed/);
+    await client.saveAutoRestart(false);
+    assert.equal(client.RestartRow().props.status, null, "nothing to warn about while off");
   });
 });

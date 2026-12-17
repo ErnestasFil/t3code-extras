@@ -25,8 +25,9 @@ export function createSettingsClient(getPage, flags, config) {
   const snapshot = () => config.switches.map((item) => (flags.isEnabled(item.id) ? "1" : "0")).join("");
 
   // ---------------------------------------------------------------- the restart setting
-  // { loaded, autoRestart, unreachable, error }: from the main process, replaced on every change.
-  let tool = { loaded: false, autoRestart: false, unreachable: false, error: null };
+  // { loaded, autoRestart, launchAgent, unreachable, error }: from the main process, replaced on
+  // every change. launchAgent: whether the background job that restarts T3 Code is installed.
+  let tool = { loaded: false, autoRestart: false, launchAgent: true, unreachable: false, error: null };
   const toolListeners = new Set();
   const setTool = (next) => {
     tool = next;
@@ -54,9 +55,15 @@ export function createSettingsClient(getPage, flags, config) {
   async function loadTool() {
     try {
       const answer = await request("GET");
-      setTool({ loaded: true, autoRestart: answer?.autoRestart === true, unreachable: !answer, error: null });
+      setTool({
+        loaded: true,
+        autoRestart: answer?.autoRestart === true,
+        launchAgent: answer?.launchAgent !== false,
+        unreachable: !answer,
+        error: null,
+      });
     } catch {
-      setTool({ loaded: true, autoRestart: false, unreachable: true, error: null });
+      setTool({ loaded: true, autoRestart: false, launchAgent: true, unreachable: true, error: null });
     }
   }
 
@@ -66,7 +73,12 @@ export function createSettingsClient(getPage, flags, config) {
     try {
       const answer = await request("POST", { autoRestart: on });
       if (!answer) throw new Error("no answer from T3 Code");
-      setTool({ ...before, autoRestart: answer.autoRestart === true, error: null });
+      setTool({
+        ...before,
+        autoRestart: answer.autoRestart === true,
+        launchAgent: answer.launchAgent !== false,
+        error: null,
+      });
     } catch (error) {
       setTool({ ...before, error: `Could not save: ${error?.message ?? error}` });
     }
@@ -108,11 +120,14 @@ export function createSettingsClient(getPage, flags, config) {
       ? "Not added to this T3 Code version. Its status command says why."
       : t.unreachable
         ? "Only in the T3 Code desktop app."
-        : t.error;
+        : (t.error ??
+          (t.autoRestart && !t.launchAgent
+            ? "The background job that restarts T3 Code isn't installed. Run the install command again."
+            : null));
     return jsx(Row, {
       title: RESTART_TITLE,
       description:
-        "After t3code-extras is applied again (a T3 Code update) or updated from the sidebar, T3 Code quits and reopens by itself once no thread is running, checked every two minutes. If threads keep running for an hour, it asks you to restart instead.",
+        "Quits and reopens T3 Code after the extras are re-applied, once no thread or terminal command is running and you're idle. Checked every two minutes; gives up after an hour.",
       status: status || null,
       control: jsx(Switch, {
         ...(scopedSwitch ? { settingKeys: [] } : {}),

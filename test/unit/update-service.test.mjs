@@ -379,6 +379,8 @@ test("without a content-length, a too large download is given up while reading",
 
 test("the tool's settings are read and written through the app protocol, validated, only by the app's pages", async () => {
   const { handle, fake } = service();
+  const agents = path.join(home, "LaunchAgents");
+  fake.host.process.env.T3CODE_EXTRAS_LAUNCH_AGENTS_DIR = agents;
   const settings = async (body, headers) => {
     const request = new Request(`t3code://app${ROUTE}settings`, {
       method: body === undefined ? "GET" : "POST",
@@ -388,8 +390,18 @@ test("the tool's settings are read and written through the app protocol, validat
     const response = await handle(request);
     return { status: response.status, body: await response.json() };
   };
-  assert.deepEqual((await settings()).body, { t3codeExtrasSettings: 1, autoRestart: false }, "off by default");
-  assert.deepEqual((await settings({ autoRestart: true })).body, { t3codeExtrasSettings: 1, autoRestart: true });
+  assert.deepEqual(
+    (await settings()).body,
+    { t3codeExtrasSettings: 1, autoRestart: false, launchAgent: false },
+    "off by default; no launch agent installed",
+  );
+  fs.mkdirSync(agents);
+  fs.writeFileSync(path.join(agents, "dev.t3code-extras.apply.plist"), "");
+  assert.deepEqual((await settings({ autoRestart: true })).body, {
+    t3codeExtrasSettings: 1,
+    autoRestart: true,
+    launchAgent: true,
+  });
   const file = path.join(home, "config.json");
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { autoRestart: true }, "saved for the launch agent");
   for (const bad of [{ autoRestart: "yes" }, { other: true }, [true], "not json"])
