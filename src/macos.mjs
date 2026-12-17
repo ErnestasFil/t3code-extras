@@ -115,7 +115,7 @@ export function appProcesses(psOutput, app, selfPid) {
     .split("\n")
     .map((line) => line.trim().match(/^(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/))
     .filter((m) => m && m[3].startsWith(prefix) && Number(m[1]) !== selfPid && !m[3].includes("t3code-extras"))
-    .map((m) => ({ pid: Number(m[1]), startedAt: Date.parse(m[2]) }));
+    .map((m) => ({ pid: Number(m[1]), startedAt: Date.parse(m[2]), command: m[3] }));
 }
 
 // Can this process create files inside the app bundle? macOS "App Management" privacy settings

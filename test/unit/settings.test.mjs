@@ -1,0 +1,203 @@
+// The "T3 Code Extras" section in Settings > Labs, on a small stand-in for T3 Code's Labs chunk (the
+// real chunk is covered by test/app/settings.test.mjs when the app is installed).
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createFeatureFlags } from "../../src/client/feature-flags.js";
+import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
+import { SWITCHES, buildSettingsPatch } from "../../src/features/settings/index.mjs";
+import { CLIENT, planSettings } from "../../src/features/settings/locate.mjs";
+import {
+  fakeSettingsService,
+  pageStubs,
+  switchOf,
+  withFetch,
+  withStorage,
+} from "../../src/features/settings/selftest.mjs";
+
+const ALL = ["usage", "quick-actions", "update-service", "update-notice"];
+
+// T3's Labs page in miniature: its section (R), row (B), plain switch (W) and scoped switch (F),
+// one row rendering each, and the page (L) around the Beta section. `page` replaces the page.
+const chunk = ({
+  page = "return (0, K.jsx)(L, { children: (0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [(0, K.jsx)(A, {}), (0, K.jsx)(S, {})] }) });",
+  plainSwitch = true,
+  scopedSwitch = true,
+  row = true,
+} = {}) => `
+import { j as K, r as G } from "./react.js";
+import { R, B, L } from "./settingsLayout.js";
+import { W } from "./main.js";
+import { F } from "./ScopedSwitch.js";
+function A() {
+  const [on, set] = (0, G.useState)(false);
+  const control = ${plainSwitch ? "(0, K.jsx)(W, { checked: on, onCheckedChange: set })" : "null"};
+  return ${row ? "(0, K.jsx)(B, { title: `A`, description: `About A`, control })" : "null"};
+}
+function S() {
+  const u = ${scopedSwitch ? "(0, K.jsx)(F, { settingKeys: [`s`], checked: true, onCheckedChange: () => {} })" : "null"};
+  return ${row ? "(0, K.jsx)(B, { title: `S`, description: `About S`, control: u })" : "null"};
+}
+function Page() {
+  ${page}
+}
+`;
+
+afterEach(() => delete globalThis.window);
+
+test("the section goes right after T3's Beta section, inside the Labs page", () => {
+  const { edits, bindings, page } = planSettings(chunk());
+  assert.deepEqual(bindings, { jsx: "K", React: "G", Section: "R", Row: "B", Switch: "W", scopedSwitch: false });
+  assert.equal(page, "L");
+  const source = chunk();
+  const patched = [...edits].reverse().reduce((s, e) => s.slice(0, e.start) + e.text + s.slice(e.end), source);
+  assert.ok(
+    patched.includes(
+      "(0, K.jsx)(L, { children: (0,K.jsxs)(K.Fragment,{children:[(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [(0, K.jsx)(A, {}), (0, K.jsx)(S, {})] }),(0,K.jsx)(__t3xSettings.Section,{})]}) })",
+    ),
+    patched,
+  );
+});
+
+test("a section kept in a local first (memoized) is found too", () => {
+  const page =
+    "let v = (0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] }); return (0, K.jsx)(L, { children: v });";
+  const { edits } = planSettings(chunk({ page }));
+  assert.equal(edits[0].start, chunk({ page }).indexOf("children: v") + "children: ".length);
+});
+
+test("without T3's plain switch its scoped switch is used, with no settings of its own", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk({ plainSwitch: false }), { built: ALL });
+  assert.equal(plan.bindings.Switch, "F");
+  assert.equal(plan.bindings.scopedSwitch, true);
+  withStorage(() => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const row = client.internals.Extras().props.children[0];
+    assert.deepEqual(switchOf(row).props.settingKeys, []);
+  });
+});
+
+test("refused when T3's settings parts or the page can't be found", () => {
+  assert.throws(() => planSettings(chunk({ row: false })), /locate: the settings row component/);
+  assert.throws(
+    () => planSettings(chunk({ plainSwitch: false, scopedSwitch: false })),
+    /locate: the switch of the settings rows/,
+  );
+  assert.throws(
+    () => planSettings(chunk({ page: "return (0, K.jsx)(`div`, { id: `x`, title: `y`, children: null });" })),
+    /locate: the settings section component/,
+  );
+  // The section exists elsewhere, but no page holds it.
+  const loose = "return [(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })];";
+  assert.throws(() => planSettings(chunk({ page: loose })), /Labs page around its settings section found 0x/);
+  // Two pages: which one is Labs is unclear, so nothing is patched.
+  const section = "(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })";
+  const twice = `return [(0, K.jsx)(L, { children: ${section} }), (0, K.jsx)(L, { children: ${section} })];`;
+  assert.throws(() => planSettings(chunk({ page: twice })), /found 2x/);
+});
+
+test("a row per feature; a feature not applied to this build is off, disabled and says so", async () => {
+  const { plan, code, report } = await buildSettingsPatch(chunk(), {
+    built: ["quick-actions", "update-service", "update-notice"],
+  });
+  assert.ok(report.includes("switching: ok"), report.join("\n"));
+  withStorage(() => {
+    const rows = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals.Extras().props.children.slice(0, -1);
+    const byId = Object.fromEntries(rows.map((row) => [row.key, row]));
+    for (const id of ["usage-accounts", "usage-ranges"]) {
+      assert.equal(switchOf(byId[id]).props.checked, false);
+      assert.equal(switchOf(byId[id]).props.disabled, true);
+      assert.match(byId[id].props.status, /Not added to this T3 Code version/);
+    }
+    assert.equal(switchOf(byId["quick-actions"]).props.checked, true);
+    assert.equal(byId["quick-actions"].props.status, null);
+  });
+  // The update notice needs both of its patches.
+  const { code: half } = await buildSettingsPatch(chunk(), { built: ["usage", "quick-actions", "update-notice"] });
+  withStorage(() => {
+    const rows = evaluatePrelude(half, CLIENT, pageStubs(plan.bindings)).internals.Extras().props.children.slice(0, -1);
+    assert.equal(switchOf(rows.find((row) => row.key === "update-notice")).props.disabled, true);
+  });
+});
+
+test("a switch reaches the features in other chunks right away, and follows changes made elsewhere", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  // One window shared by the chunks, as in the app.
+  const listeners = new Map();
+  globalThis.window = {
+    addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) ?? []), fn]),
+    dispatchEvent: (event) => (listeners.get(event.type) ?? []).forEach((fn) => fn(event)),
+  };
+  withStorage(() => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const quickActionsChunk = createFeatureFlags();
+    let notified = 0;
+    quickActionsChunk.subscribe(() => notified++);
+    const row = () => client.internals.Extras().props.children.find((r) => r.key === "quick-actions");
+
+    switchOf(row()).props.onCheckedChange(false);
+    assert.equal(quickActionsChunk.isEnabled("quick-actions"), false, "the feature's chunk sees it");
+    assert.equal(notified, 1, "and re-renders");
+
+    quickActionsChunk.setEnabled("quick-actions", true);
+    assert.equal(switchOf(row()).props.checked, true, "the section follows");
+  });
+});
+
+test("every switch is a flag its feature reads, and every feature flag has a switch", () => {
+  const sources = ["usage", "quick-actions", "update-notice"].map((dir) =>
+    fs.readFileSync(new URL(`../../src/features/${dir}/client.js`, import.meta.url), "utf8"),
+  );
+  // The constants the clients pass to flags.isEnabled / useFlag / whenEnabled, and their values.
+  const flagIds = sources.flatMap((source) =>
+    [...source.matchAll(/(?:isEnabled|useFlag|whenEnabled)\(([A-Z]+)\b/g)].map(
+      ([, name]) => source.match(new RegExp(`const ${name} = "([a-z-]+)";`))[1],
+    ),
+  );
+  assert.deepEqual(SWITCHES.map((s) => s.id).sort(), [...new Set(flagIds)].sort());
+});
+
+test("an error in the section hides only the section", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage(() => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const element = client.Section({});
+    assert.equal(element.props.component, client.internals.Extras);
+    const Boundary = element.type;
+    assert.deepEqual(Boundary.getDerivedStateFromError(new Error("x")), { failed: true });
+    const boundary = new Boundary(element.props);
+    boundary.state = { failed: true };
+    assert.equal(boundary.render(), null);
+  });
+});
+
+test("the restart row: off and disabled without the update service, in a browser, and shows a failed save", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ["usage", "quick-actions", "update-notice"] });
+  const without = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+  assert.equal(switchOf(without.RestartRow()).props.disabled, true);
+  assert.match(without.RestartRow().props.status, /Not added to this T3 Code version/);
+
+  const { code: full } = await buildSettingsPatch(chunk(), { built: ALL });
+  // T3's own handler answers an unknown path with its index page: no service there.
+  const page = async () => new Response("<html>", { headers: { "content-type": "text/html" } });
+  await withFetch(page, async () => {
+    const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
+    await client.loadTool();
+    assert.equal(switchOf(client.RestartRow()).props.disabled, true);
+    assert.match(client.RestartRow().props.status, /Only in the T3 Code desktop app/);
+  });
+
+  const service = fakeSettingsService({ autoRestart: true });
+  await withFetch(service.fetch, async () => {
+    const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
+    await client.loadTool();
+    assert.equal(switchOf(client.RestartRow()).props.checked, true, "reads the saved setting");
+    const offline = async () => {
+      throw new TypeError("fetch failed");
+    };
+    await withFetch(offline, () => client.saveAutoRestart(false));
+    const row = client.RestartRow();
+    assert.equal(switchOf(row).props.checked, true, "back to what is saved");
+    assert.match(row.props.status, /Could not save: fetch failed/);
+  });
+});
