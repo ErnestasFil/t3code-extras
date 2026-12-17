@@ -41,13 +41,28 @@ export const readToolConfig = () => createToolConfig(fs, path.join(homeDir(), "c
 export const t3StateDatabase = (env = process.env) =>
   path.join(env.T3CODE_HOME || path.join(os.homedir(), ".t3"), "userdata", "statev2.sqlite");
 
+// Node prints "SQLite is an experimental feature" when node:sqlite loads; the launch agent runs
+// every two minutes, so that warning alone would fill its log. Only that warning is dropped.
+async function quietly(load) {
+  const emit = process.emitWarning;
+  process.emitWarning = (warning, ...rest) =>
+    /SQLite is an experimental feature/.test(String(warning?.message ?? warning))
+      ? undefined
+      : emit.call(process, warning, ...rest);
+  try {
+    return await load();
+  } finally {
+    process.emitWarning = emit;
+  }
+}
+
 // "idle", "busy" or "unknown": are any agent runs live? Read only; "unknown" when the database, its
 // runs table or Node's SQLite module is missing, or the database is busy right now.
 export async function threadActivity(dbPath, { loadSqlite = () => import("node:sqlite") } = {}) {
   let db = null;
   try {
     if (!fs.existsSync(dbPath)) return "unknown";
-    const { DatabaseSync } = await loadSqlite();
+    const { DatabaseSync } = await quietly(loadSqlite);
     db = new DatabaseSync(dbPath, { readOnly: true });
     const columns = db
       .prepare("SELECT name FROM pragma_table_info('orchestration_v2_projection_runs')")
@@ -72,15 +87,17 @@ export const mainProcess = (app, table) =>
   table.find((p) => app.executable && p.command === app.executable && p.ppid === 1) ?? null;
 
 // How many of T3 Code's terminals are running a command: T3's server (a child of the main process
-// running apps/server/dist/bin.mjs) starts a shell per terminal; a shell at its prompt has no
-// children, one running a command (or a project's setup script) has. Agent CLIs (claude, codex)
-// and other helpers the server starts are not shells and are covered by the runs in the database.
+// running apps/server/dist/bin.mjs) starts a shell per terminal. A shell at its prompt owns its
+// terminal's foreground (tpgid === its pgid); a command it runs takes the foreground. Counting
+// children instead would call a prompt with a background helper (e.g. a prompt theme's git
+// daemon) busy forever. Agent CLIs (claude, codex) and other helpers the server starts are not
+// shells and are covered by the runs in the database.
 export function busyTerminals(table, main) {
   const server = table.find((p) => p.ppid === main.pid && p.command.includes("apps/server/dist/bin.mjs"));
   if (!server) return 0;
   const isShell = (p) => SHELLS.has(path.basename(p.command.split(" ")[0]).replace(/^-/, ""));
   const shells = table.filter((p) => p.ppid === server.pid && isShell(p));
-  return shells.filter((shell) => table.some((p) => p.ppid === shell.pid)).length;
+  return shells.filter((shell) => shell.tpgid > 0 && shell.tpgid !== shell.pgid).length;
 }
 
 // Milliseconds since the last keyboard or mouse input (`ioreg`, no permission needed), or null.
@@ -96,14 +113,20 @@ export function userIdleMs() {
   return result.status === 0 ? parseHidIdleMs(result.stdout) : null;
 }
 
+// `lsappinfo info -only pid <ASN>` output -> the pid, or null. macOS prints `pid = 770`; older
+// versions quoted the key.
+export const parseFrontPid = (output) => {
+  const pid = String(output ?? "").match(/"?\bpid"?\s*=\s*(\d+)/)?.[1];
+  return pid ? Number(pid) : null;
+};
+
 // The pid of the app in front (`lsappinfo`, no permission needed), or null.
 export function frontmostPid() {
   const front = spawnSync("/usr/bin/lsappinfo", ["front"], { encoding: "utf8" });
   const asn = front.status === 0 ? front.stdout.trim() : "";
   if (!asn) return null;
   const info = spawnSync("/usr/bin/lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" });
-  const pid = info.stdout?.match(/"pid"\s*=\s*(\d+)/)?.[1];
-  return pid ? Number(pid) : null;
+  return info.status === 0 ? parseFrontPid(info.stdout) : null;
 }
 
 // Why T3 Code can't be restarted now, or null when it can.

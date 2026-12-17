@@ -100,20 +100,29 @@ export function stageIntegrityHash(plistPath, hash) {
 // Every process: [{ pid, ppid, startedAt, command }]. `ps` instead of `pgrep`: pgrep skips its own
 // ancestors, and this tool often runs inside T3 Code.
 export function processTable() {
-  const result = spawnSync("ps", ["-axo", "pid=,ppid=,lstart=,command="], {
+  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,tpgid=,lstart=,command="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
   });
   return result.status === 0 ? parseProcessTable(result.stdout) : [];
 }
 
-// `ps -axo pid=,ppid=,lstart=,command=` output -> [{ pid, ppid, startedAt, command }].
+// `ps -axo pid=,ppid=,pgid=,tpgid=,lstart=,command=` output
+// -> [{ pid, ppid, pgid, tpgid, startedAt, command }]. tpgid is the foreground process group of the
+// process's terminal (0 without one): it tells a shell running a command from one at its prompt.
 export const parseProcessTable = (psOutput) =>
   psOutput
     .split("\n")
-    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/))
+    .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3}\s+\d+ [\d:]+ \d{4})\s+(.*)$/))
     .filter(Boolean)
-    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), startedAt: Date.parse(m[3]), command: m[4] }));
+    .map((m) => ({
+      pid: Number(m[1]),
+      ppid: Number(m[2]),
+      pgid: Number(m[3]),
+      tpgid: Number(m[4]),
+      startedAt: Date.parse(m[5]),
+      command: m[6],
+    }));
 
 // T3 Code processes, without this tool itself: it may run on T3 Code's own Electron binary.
 export const runningProcesses = (app, table = processTable()) => appProcesses(table, app, process.pid);

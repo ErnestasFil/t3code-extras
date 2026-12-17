@@ -13,6 +13,7 @@ import {
   busyReason,
   busyTerminals,
   mainProcess,
+  parseFrontPid,
   parseHidIdleMs,
   restartApp,
   restartDecision,
@@ -131,17 +132,36 @@ test("T3 Code's main process is its executable started by launchd, not its serve
 });
 
 test("a terminal counts as busy only while its shell runs a command", () => {
-  const shell = (pid, command = "/bin/zsh -l") => ({ pid, ppid: SERVER.pid, startedAt: OLD, command });
+  // A shell at its prompt owns its terminal's foreground group; a command it runs takes it.
+  const shell = (pid, command = "/bin/zsh -l", tpgid = pid) => ({
+    pid,
+    ppid: SERVER.pid,
+    pgid: pid,
+    tpgid,
+    startedAt: OLD,
+    command,
+  });
   const agent = { pid: 30, ppid: SERVER.pid, startedAt: OLD, command: "/usr/local/bin/claude --output-format json" };
   const idleShell = shell(20);
   const loginShell = shell(21, "-zsh");
-  assert.equal(busyTerminals([...TABLE, idleShell, loginShell, agent], MAIN), 0, "shells at their prompt");
-  const build = { pid: 40, ppid: 21, startedAt: OLD, command: "npm run build" };
-  assert.equal(busyTerminals([...TABLE, idleShell, loginShell, build], MAIN), 1);
+  // A prompt theme's helper runs in the background for the shell's whole life.
+  const daemon = { pid: 22, ppid: 20, pgid: 22, tpgid: 20, startedAt: OLD, command: "gitstatusd" };
+  assert.equal(busyTerminals([...TABLE, idleShell, loginShell, agent, daemon], MAIN), 0, "shells at their prompt");
+  const building = shell(21, "-zsh", 40);
+  const build = { pid: 40, ppid: 21, pgid: 40, tpgid: 40, startedAt: OLD, command: "npm run build" };
+  assert.equal(busyTerminals([...TABLE, idleShell, building, build], MAIN), 1);
   // An agent CLI's own children are not terminals (its runs are in the database).
   const tool = { pid: 41, ppid: 30, startedAt: OLD, command: "/bin/sh -c ls" };
   assert.equal(busyTerminals([...TABLE, agent, tool], MAIN), 0);
   assert.equal(busyTerminals([MAIN], MAIN), 0, "no server");
+});
+
+test("the app in front is read from lsappinfo, quoted or not", () => {
+  const real = "[ NULL ]  [ NULL ]  \n    bundleID=[ NULL ] \n    pid = 770 !cgsConnection !signalled type=[ NULL ]\n";
+  assert.equal(parseFrontPid(real), 770);
+  assert.equal(parseFrontPid('"pid"=770'), 770);
+  assert.equal(parseFrontPid("nothing"), null);
+  assert.equal(parseFrontPid(undefined), null);
 });
 
 test("the user's idle time is read from ioreg", () => {
@@ -159,8 +179,8 @@ test("busy while the user is at T3 Code, a terminal runs a command or threads ru
   assert.equal(await at({ front: () => MAIN.pid, idleMs: () => null }), "you are using T3 Code");
   assert.equal(await at({ threads: async () => "busy" }), "threads are running");
   assert.equal(await at({ threads: async () => "unknown" }), "it can't tell whether threads are running");
-  const shell = { pid: 20, ppid: SERVER.pid, startedAt: OLD, command: "/bin/bash" };
-  const command = { pid: 21, ppid: 20, startedAt: OLD, command: "sleep 100" };
+  const shell = { pid: 20, ppid: SERVER.pid, pgid: 20, tpgid: 21, startedAt: OLD, command: "/bin/bash" };
+  const command = { pid: 21, ppid: 20, pgid: 21, tpgid: 21, startedAt: OLD, command: "sleep 100" };
   assert.match(
     await busyReason(MAIN, [...TABLE, shell, command], {
       threads: async () => "idle",

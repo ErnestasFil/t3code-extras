@@ -5,11 +5,11 @@ import { appProcesses, parseProcessTable } from "../../src/macos.mjs";
 test("running T3 Code processes: the app and its helpers, not this tool running on its Electron", () => {
   const app = { path: "/Applications/T3 Code (Nightly).app" };
   const ps = [
-    "  101     1 Wed Nov 11 09:07:22 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)",
-    "  102   101 Wed Nov 11 09:07:23 2026 /Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper.app/Contents/MacOS/T3 Code (Nightly) Helper --type=renderer",
-    "  103   500 Wed Nov 11 10:00:00 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) /Users/me/.t3code-extras/t3code-extras.mjs apply --auto",
-    "  104   500 Wed Nov 11 10:00:01 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) something",
-    "  105     1 Wed Nov 11 09:00:00 2026 /Applications/T3 Code (Alpha).app/Contents/MacOS/T3 Code (Alpha)",
+    "  101  1  101     0 Wed Nov 11 09:07:22 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)",
+    "  102  101  102     0 Wed Nov 11 09:07:23 2026 /Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper.app/Contents/MacOS/T3 Code (Nightly) Helper --type=renderer",
+    "  103  500  103     0 Wed Nov 11 10:00:00 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) /Users/me/.t3code-extras/t3code-extras.mjs apply --auto",
+    "  104  500  104     0 Wed Nov 11 10:00:01 2026 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly) something",
+    "  105  1  105     0 Wed Nov 11 09:00:00 2026 /Applications/T3 Code (Alpha).app/Contents/MacOS/T3 Code (Alpha)",
     "garbage line",
   ].join("\n");
   const found = appProcesses(parseProcessTable(ps), app, 104);
