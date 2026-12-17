@@ -242,6 +242,48 @@ export function moduleBindings(ast) {
 // True when `name`, used at the given place, refers to a module-level binding.
 export const isModuleBinding = (name, ancestors, bindings) => bindings.has(name) && !isShadowed(name, ancestors);
 
+// A module's top-level declarations by name: name -> { node, code }. `code` declares only that
+// name: minifiers merge declarations (`var a = 1, b = f()`), and a copy must be able to take `a`
+// without `b`. Exported declarations count too (without the `export`).
+export function topLevelDeclarations(ast, source) {
+  const text = (node) => source.slice(node.start, node.end);
+  const declarations = new Map();
+  for (const statement of ast.body) {
+    const node = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if ((node?.type === "FunctionDeclaration" || node?.type === "ClassDeclaration") && node.id)
+      declarations.set(node.id.name, { node, code: text(node) });
+    if (node?.type === "VariableDeclaration")
+      for (const d of node.declarations)
+        if (isIdentifier(d.id)) declarations.set(d.id.name, { node: d, code: `${node.kind} ${text(d)};` });
+  }
+  return declarations;
+}
+
+// `roots` and every top-level declaration they use, directly or not: { names } in source order (so
+// constants come before the code reading them at load time), and `imports`: the names of `imports`
+// (a module's imported names) they use, which a copy would not have.
+export function declarationClosure(ast, declarations, roots, imports = new Set()) {
+  const needed = new Set();
+  const usedImports = new Set();
+  const queue = [...roots];
+  while (queue.length) {
+    const next = queue.pop();
+    if (needed.has(next) || !declarations.has(next)) continue;
+    needed.add(next);
+    // Only names that refer to module-level bindings: minified locals often reuse their short names.
+    walk.ancestor(declarations.get(next).node, {
+      Identifier(node, _state, ancestors) {
+        // ancestors start at the declaration; isShadowed expects the Program first
+        if (isShadowed(node.name, [ast, ...ancestors])) return;
+        if (declarations.has(node.name)) queue.push(node.name);
+        else if (imports.has(node.name)) usedImports.add(node.name);
+      },
+    });
+  }
+  const names = [...needed].sort((a, b) => declarations.get(a).node.start - declarations.get(b).node.start);
+  return { names, imports: usedImports };
+}
+
 // Applies non-overlapping edits. Edits at the same position keep their order.
 export function applyEdits(source, edits) {
   const sorted = edits

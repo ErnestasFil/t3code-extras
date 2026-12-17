@@ -264,9 +264,13 @@ export const SYNTHETIC_INSTANCES = {
   },
 };
 
-// Real summaries through T3 Code's own UsageAggregator (from its server bundle) and its usage scan
-// cache in ~/.t3/userdata. Returns null when either can't be used.
-export function realDataBuilder({ serverSource, userdata = path.join(os.homedir(), ".t3/userdata"), contractVersion }) {
+// Real summaries through T3 Code's own UsageAggregator (copied from its server bundle, see
+// aggregator.mjs) and its usage scan cache in ~/.t3/userdata. Returns null when either can't be used.
+export function realDataBuilder({
+  aggregatorCode,
+  userdata = path.join(os.homedir(), ".t3/userdata"),
+  contractVersion,
+}) {
   try {
     const cacheName = fs
       .readdirSync(userdata)
@@ -278,20 +282,8 @@ export function realDataBuilder({ serverSource, userdata = path.join(os.homedir(
     const cache = read(cacheName);
     const rates = read("usage-model-rates.json");
     const settings = read("settings.json");
-    const start = serverSource.indexOf("// src/usage/usagePricing.ts");
-    const end = serverSource.indexOf("const STREAMING_THRESHOLD_BYTES", start);
-    if (start < 0 || end < 0) return null;
-    const EMPTY_TOTALS = {
-      uncachedInputTokens: 0,
-      cachedInputTokens: 0,
-      cacheCreationTokens: 0,
-      outputTokens: 0,
-      reasoningTokens: 0,
-    };
-    const server = new Function(
-      "EMPTY_TOTALS",
-      `${serverSource.slice(start, end)}\nreturn { UsageAggregator, parseRateTable, createOverrideRateTable, resolveModelAliases };`,
-    )(EMPTY_TOTALS);
+    if (!aggregatorCode) return null;
+    const server = new Function(aggregatorCode)();
 
     const decodeFile = (entry) => {
       const records = [];
@@ -811,8 +803,11 @@ export function checkRangePlumbing(client, label) {
 }
 
 // Runs every check; throws on the first failure. Returns { report, realData }.
-export function selfTest(patchedSource, plan, { serverSource = null } = {}) {
-  const real = serverSource ? realDataBuilder({ serverSource, contractVersion: plan.contractVersion }) : null;
+// `aggregator`: T3 Code's usage aggregator, { code, problem } from aggregatorOf (aggregator.mjs).
+export function selfTest(patchedSource, plan, { aggregator = { code: null, problem: null } } = {}) {
+  const real = aggregator.code
+    ? realDataBuilder({ aggregatorCode: aggregator.code, contractVersion: plan.contractVersion })
+    : null;
   const contractVersion = plan.contractVersion ?? 6;
   const report = [];
   let rangesWithData = 0;
@@ -921,9 +916,9 @@ export function selfTest(patchedSource, plan, { serverSource = null } = {}) {
     }
   } else
     report.push(
-      serverSource
-        ? "real data: not available (no T3 Code usage cache on this machine, or T3 Code's usage aggregator not found)"
-        : "real data: not available (T3 Code's usage aggregator not found in this build)",
+      aggregator.code
+        ? "real data: not available (no T3 Code usage cache on this machine, or T3 Code's usage aggregator works differently now)"
+        : `real data: not available (T3 Code's usage aggregator could not be copied: ${aggregator.problem ?? "no server bundle"})`,
     );
   return { report, realData: real !== null, rangesWithData };
 }

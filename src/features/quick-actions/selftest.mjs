@@ -1,6 +1,8 @@
 // Self-test of a patched chat chunk with the Quick actions block. `apply` writes nothing unless it
 // passes. It runs the emitted client with stand-ins for React, the composer's draft store and the
 // page, and checks the actions, saving, the block and sending (including when T3 refuses a message).
+// Sending runs on a virtual clock: `apply --auto` runs as a background process, where macOS may
+// delay timers by far more than the few milliseconds these checks are about.
 import assert from "node:assert/strict";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
 import { CLIENT } from "./locate.mjs";
@@ -34,20 +36,56 @@ export function fakeDraftStore(initial = {}) {
   return { drafts, key, listen: (fn) => listeners.add(fn), getState: () => api };
 }
 
+// Virtual time: timers run in order of their due time (then of scheduling), each one once the code
+// before it has settled, however long that takes in real time.
+//   setTimer(fn, ms)  schedules like setTimeout
+//   run(promise)      fires timers until `promise` settles, and returns it
+export function virtualClock() {
+  let now = 0;
+  let scheduled = 0;
+  const timers = [];
+  const setTimer = (fn, ms = 0) => {
+    timers.push({ at: now + Math.max(0, ms), order: scheduled++, fn });
+  };
+  async function run(promise) {
+    let settled = false;
+    promise.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    for (;;) {
+      // setImmediate runs after every pending promise reaction: the code has done all it can.
+      await new Promise((resolve) => setImmediate(resolve));
+      if (settled) return promise;
+      if (timers.length === 0) throw new Error("self-test: sending waits for something that never happens");
+      timers.sort((a, b) => a.at - b.at || a.order - b.order);
+      const next = timers.shift();
+      now = next.at;
+      next.fn();
+    }
+  }
+  return { setTimer, run };
+}
+
 // A composer form that behaves like T3's: its text box shows the store's prompt only after a render
 // (`renderDelay`), and the send handler submits a copy of the prompt that is updated `refLag` after
 // that render (T3 keeps it in a ref updated by an effect). `submitted` records what was sent.
-// accept: T3 takes the message and clears the composer; visible: the composer is on screen.
-export function fakeComposer(store, target, { accept = true, visible = true, renderDelay = 20, refLag = 10 } = {}) {
+// accept: T3 takes the message and clears the composer; visible: the composer is on screen;
+// setTimer: the clock its delays run on.
+export function fakeComposer(
+  store,
+  target,
+  { accept = true, visible = true, renderDelay = 20, refLag = 10, setTimer = setTimeout } = {},
+) {
   const key = store.key(target);
   let shown = store.drafts[key]?.prompt ?? "";
   let submittedCopy = shown;
   store.listen((changed) => {
     if (changed !== key) return;
     const value = store.drafts[key]?.prompt ?? "";
-    setTimeout(() => {
+    setTimer(() => {
       shown = value;
-      setTimeout(() => (submittedCopy = value), refLag);
+      setTimer(() => (submittedCopy = value), refLag);
     }, renderDelay);
   });
   const listeners = [];
@@ -156,55 +194,92 @@ export async function selfTest(patchedSource, plan) {
     // sending
     const target = { environmentId: "env", threadId: "t1" };
     const sendWith = async (initial, options = {}) => {
+      const clock = virtualClock();
       const draftStore = fakeDraftStore(initial);
-      const composer = fakeComposer(draftStore, target, options);
+      const composer = fakeComposer(draftStore, target, { ...options, setTimer: clock.setTimer });
       const sender = loadClient(patchedSource, plan, draftStore);
-      const result = await sender.internals.send(target, "hello world", {
-        doc: composer.doc,
-        win: composer.win,
-        showTimeout: 400,
-        sendTimeout: 300,
-      });
+      const result = await clock.run(
+        sender.internals.send(target, "hello world", {
+          doc: composer.doc,
+          win: composer.win,
+          showTimeout: 400,
+          sendTimeout: 300,
+          setTimer: clock.setTimer,
+        }),
+      );
       return { result, composer, draftStore };
     };
     // T3's copy of the text lags the screen by more than two looks (50 ms each): submitting as soon as the
     // composer shows the prompt would send the old, empty text.
+    // Each message is shown as the reason the feature was skipped, so it says what would go wrong.
     let run = await sendWith({}, { refLag: 120 });
-    assert.deepEqual(run.result, { sent: true });
-    assert.deepEqual(run.composer.form.submitted, ["hello world"], "the prompt, not the text from before T3 caught up");
-    assert.equal(run.composer.form.reloadPrevented, true, "the browser's own form submission is blocked");
+    assert.deepEqual(run.result, { sent: true }, "self-test: a quick action was not sent");
+    assert.deepEqual(
+      run.composer.form.submitted,
+      ["hello world"],
+      "self-test: a quick action would send the composer's old text instead of its prompt (it submits before T3 has taken the prompt in)",
+    );
+    assert.equal(
+      run.composer.form.reloadPrevented,
+      true,
+      "self-test: sending a quick action would reload the page (the form's own submission is not blocked)",
+    );
 
     run = await sendWith({ "env/t1": "my private notes" });
-    assert.equal(run.result.sent, false);
-    assert.deepEqual(run.composer.form.submitted, [], "a draft in the composer is never sent along");
-    assert.equal(run.draftStore.drafts["env/t1"].prompt, "my private notes", "and left as it was");
+    const draftSentAlong = "self-test: a quick action would send the user's unsent draft along with its prompt";
+    assert.equal(run.result.sent, false, draftSentAlong);
+    assert.deepEqual(run.composer.form.submitted, [], draftSentAlong);
+    assert.equal(
+      run.draftStore.drafts["env/t1"].prompt,
+      "my private notes",
+      "self-test: a quick action would change the user's unsent draft",
+    );
 
     run = await sendWith({ "env/t1": { prompt: "", images: [{ id: "screenshot" }] } });
-    assert.equal(run.result.sent, false, "pasted images count as a draft too");
-    assert.deepEqual(run.composer.form.submitted, []);
+    const imagesSentAlong =
+      "self-test: a quick action would send images pasted into the composer along with its prompt";
+    assert.equal(run.result.sent, false, imagesSentAlong);
+    assert.deepEqual(run.composer.form.submitted, [], imagesSentAlong);
 
     run = await sendWith({}, { accept: false });
-    assert.deepEqual(run.result, { sent: false, unconfirmed: true });
-    assert.equal(run.composer.form.submitted.length, 1, "submitted once, never again");
+    assert.deepEqual(
+      run.result,
+      { sent: false, unconfirmed: true },
+      "self-test: a quick action T3 did not accept would be reported as sent",
+    );
+    assert.equal(
+      run.composer.form.submitted.length,
+      1,
+      "self-test: a quick action T3 did not accept would be submitted again",
+    );
     assert.equal(
       run.draftStore.drafts["env/t1"].prompt,
       "hello world",
-      "an unconfirmed send leaves the composer alone",
+      "self-test: a quick action T3 did not accept would be taken out of the composer (it may still be sent)",
     );
 
     run = await sendWith({}, { visible: false });
-    assert.equal(run.result.sent, false);
-    assert.deepEqual(run.composer.form.submitted, [], "no composer on screen: nothing is submitted");
-    assert.equal(run.draftStore.drafts["env/t1"].prompt, "", "and the prompt is taken out again");
+    const offScreen = "self-test: a quick action would be submitted with no composer on screen";
+    assert.equal(run.result.sent, false, offScreen);
+    assert.deepEqual(run.composer.form.submitted, [], offScreen);
+    assert.equal(
+      run.draftStore.drafts["env/t1"].prompt,
+      "",
+      "self-test: a quick action that could not be sent would leave its prompt in the composer",
+    );
 
+    const clock = virtualClock();
     const draftStore = fakeDraftStore();
-    const composer = fakeComposer(draftStore, "draft-1");
-    const result = await loadClient(patchedSource, plan, draftStore).internals.send("draft-1", "x y z", {
-      doc: composer.doc,
-      win: composer.win,
-      sendTimeout: 300,
-    });
-    assert.equal(result.sent, true, "a new (draft) thread");
+    const composer = fakeComposer(draftStore, "draft-1", { setTimer: clock.setTimer });
+    const result = await clock.run(
+      loadClient(patchedSource, plan, draftStore).internals.send("draft-1", "x y z", {
+        doc: composer.doc,
+        win: composer.win,
+        sendTimeout: 300,
+        setTimer: clock.setTimer,
+      }),
+    );
+    assert.equal(result.sent, true, "self-test: a quick action would not be sent in a new (draft) thread");
     report.push("sending: ok");
   });
   return report;
