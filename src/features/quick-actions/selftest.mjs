@@ -4,8 +4,9 @@
 // Sending runs on a virtual clock: `apply --auto` runs as a background process, where macOS may
 // delay timers by far more than the few milliseconds these checks are about.
 import assert from "node:assert/strict";
+import { applyEdits, getProperty, parseModule, walk } from "../../ast.mjs";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
-import { CLIENT } from "./locate.mjs";
+import { CLIENT, SECTION_ID, SECTION_LABEL } from "./locate.mjs";
 
 const jsx = (type, props, key) => ({ type, props, key });
 const fakeReact = {
@@ -153,9 +154,30 @@ export function loadClient(patchedSource, plan, store) {
   return evaluatePrelude(patchedSource, CLIENT, stubs);
 }
 
+// With its own section: the panel's sections object has a SECTION_ID entry (next to automations)
+// that shows the block, so T3 Code's sortable list gives it a grip like the others.
+function checkOwnSection(patchedSource) {
+  const entries = [];
+  walk.simple(parseModule(patchedSource), {
+    ObjectExpression(node) {
+      const entry = getProperty(node, SECTION_ID);
+      if (entry && getProperty(node, "automations")) entries.push(entry);
+    },
+  });
+  assert.equal(
+    entries.length,
+    1,
+    `self-test: the panel's sections have ${entries.length} Quick actions entries (need 1)`,
+  );
+  const shown = patchedSource.slice(entries[0].value.start, entries[0].value.end);
+  assert.ok(shown.includes(`${CLIENT}.Block`), "self-test: the Quick actions section would not show the block");
+  return "section: Quick actions has its own entry in the panel's sortable sections: ok";
+}
+
 export async function selfTest(patchedSource, plan) {
   const report = [];
   report.push(`emitted code: ${checkInsertedProps(patchedSource, CLIENT)} inserted block wired correctly`);
+  if (plan.ownSection) report.push(checkOwnSection(patchedSource));
   await withStorage(async (storage) => {
     let store = fakeDraftStore();
     let client = loadClient(patchedSource, plan, store);
@@ -283,4 +305,82 @@ export async function selfTest(patchedSource, plan) {
     report.push("sending: ok");
   });
   return report;
+}
+
+// Runs T3 Code's patched list of thread panel sections (a module: its imports are replaced by a
+// stand-in) and returns its { sections, normalize, move } (see planSectionList).
+export function loadSectionList(patchedSource, plan) {
+  const ast = parseModule(patchedSource);
+  const imported = [];
+  const edits = [];
+  for (const node of ast.body) {
+    if (node.type === "ImportDeclaration") {
+      imported.push(...node.specifiers.map((s) => s.local.name));
+      edits.push({ start: node.start, end: node.end, text: "" });
+    } else if (node.type === "ExportNamedDeclaration" && !node.declaration)
+      edits.push({ start: node.start, end: node.end, text: "" });
+    else if (node.type.startsWith("Export")) throw new Error(`self-test: unexpected ${node.type} in the section list`);
+  }
+  const body = applyEdits(patchedSource, edits);
+  // What the chunk imports: T3's message helper (a string, or an object used as a template tag)
+  // and arrayMove(list, from, to).
+  const stub = (value, from, to) => {
+    if (Array.isArray(value) && Number.isInteger(from) && Number.isInteger(to)) {
+      const moved = [...value];
+      moved.splice(to, 0, ...moved.splice(from, 1));
+      return moved;
+    }
+    return value !== null && typeof value === "object" ? (strings) => strings.join("") : value;
+  };
+  return new Function(
+    ...imported,
+    `${body}\nreturn { sections: ${plan.sections}, normalize: ${plan.normalize}, move: ${plan.move} };`,
+  )(...imported.map(() => stub));
+}
+
+// Self-test of the patched section list: Quick actions is a section T3 Code can move and remembers.
+export function selfTestSectionList(patchedSource, plan) {
+  const { sections, normalize, move } = loadSectionList(patchedSource, plan);
+  const ids = sections.map((s) => s.id);
+  const others = ids.filter((id) => id !== SECTION_ID);
+  const entry = sections.find((s) => s.id === SECTION_ID);
+  assert.ok(entry, "self-test: Quick actions is not in the list of panel sections");
+  assert.equal(entry.group, null, "self-test: Quick actions would not be a section of its own (no grip of its own)");
+  assert.equal(entry.label, SECTION_LABEL, "self-test: Quick actions would be named wrongly by its grip");
+  assert.equal(new Set(ids).size, ids.length, "self-test: a panel section would be listed twice");
+  const after = (order, id) => order[order.indexOf(id) + 1];
+  const settings = (threadDetailsOrder) => ({
+    threadDetailsItems: {},
+    threadDetailsOrder,
+    threadDetailsUsageEnabled: false,
+  });
+
+  // No saved order yet: right after Automations, where it was before it could be moved.
+  assert.equal(
+    after(normalize(settings([])), "automations"),
+    SECTION_ID,
+    "self-test: Quick actions would move by default",
+  );
+  // An order saved before (without Quick actions): every section stays where the user put it.
+  const saved = [others.at(-1), ...others.slice(0, -1)];
+  const shown = normalize(settings(saved));
+  assert.deepEqual(
+    shown.filter((id) => id !== SECTION_ID),
+    saved,
+    "self-test: the order of the other sections saved before would be changed",
+  );
+  assert.equal(after(shown, "automations"), SECTION_ID);
+  // Dragged to the top: saved like any section and read back the same (after a restart).
+  const dragged = move(shown, SECTION_ID, shown[0]);
+  assert.equal(dragged[0], SECTION_ID, "self-test: dragging Quick actions would not move it");
+  assert.deepEqual(normalize(settings(dragged)), dragged, "self-test: the moved Quick actions would not be remembered");
+  // Another section dragged: Quick actions keeps its place relative to the rest.
+  const draggedOther = move(dragged, others[0], others.at(-1));
+  assert.equal(draggedOther[0], SECTION_ID, "self-test: moving another section would move Quick actions");
+  // Without t3code-extras (T3 reads an order with an id it doesn't know): the others are unchanged.
+  assert.deepEqual(
+    dragged.filter((id) => id !== SECTION_ID),
+    normalize(settings(dragged)).filter((id) => id !== SECTION_ID),
+  );
+  return [`section list: Quick actions is a movable section (${ids.length} sections), its place is saved: ok`];
 }

@@ -4,9 +4,13 @@
 //                Its render site is `condition ? J(Automations, { environmentId, threadId }) : null`:
 //                - up to 0.1.13 an element of the panel's children array; the block becomes the
 //                  next element;
-//                - since 0.1.14 the `automations` entry of an object of panel sections, which T3
-//                  shows in an order the user picks; the entry becomes a fragment of both, so the
-//                  block always follows Automations.
+//                - since 0.1.14 the `automations` entry of an object of panel sections (`blocks`),
+//                  which T3 shows in an order the user picks by dragging each section's grip. The
+//                  block gets its own entry, SECTION_ID, next to it: a section of its own that T3
+//                  makes draggable like the others, once the feature "quick-actions-section" has
+//                  added SECTION_ID to T3's list of sections (see planSectionList). Without that the
+//                  entry would never show, so the automations entry becomes a fragment of both
+//                  instead and the block follows Automations (moving with its grip).
 //   section      the panel's section component (JSX props headingId + title + children), reused so
 //                the block looks like the other sections
 //   store        the composer draft store: X.getState().setPrompt(...), or `s = X.getState(); s.setPrompt(...)`
@@ -20,15 +24,23 @@ import {
   isFunction,
   isIdentifier,
   isMember,
+  isMethodCall,
   isModuleBinding,
   jsxCall,
   moduleBindings,
   parseModule,
   propertyKey,
+  stringValue,
   walk,
 } from "../../ast.mjs";
 
 export const CLIENT = "__t3xQuickActions";
+// The block's id among T3 Code's thread panel sections: the key of its `blocks` entry, its entry in
+// the list of sections, and what T3 saves in the threadDetailsOrder setting. Prefixed so it can't
+// collide with a section T3 adds later.
+export const SECTION_ID = "t3codeExtrasQuickActions";
+// Its name where T3 names sections: the grip's "Move Quick actions", the order menus.
+export const SECTION_LABEL = "Quick actions";
 
 // `x === "full"` inside the render site's condition, the check for the panel's full layout:
 // { check: its source text, layout: the name holding the layout } or null.
@@ -49,7 +61,29 @@ function fullLayoutCheck(condition, text) {
   return found;
 }
 
-export function planQuickActions(source) {
+// Is the sections object at `ancestors` (from the automations entry's call) handed to T3's sortable
+// list, i.e. `blocks = { ..., automations: ... }` and then J(List, { order, blocks, ... }) in the same
+// component? Only then does an entry of its own become a section that can be dragged.
+function reachesSortableList(ancestors) {
+  const object = ancestors.at(-4);
+  const declarator = ancestors.at(-5);
+  if (object?.type !== "ObjectExpression" || declarator?.type !== "VariableDeclarator") return false;
+  if (declarator.init !== object || !isIdentifier(declarator.id)) return false;
+  const component = ancestors.findLast(isFunction);
+  let found = false;
+  walk.simple(component, {
+    CallExpression(node) {
+      const props = jsxCall(node) ? node.arguments[1] : null;
+      if (isIdentifier(getProperty(props, "blocks")?.value, declarator.id.name) && getProperty(props, "order"))
+        found = true;
+    },
+  });
+  return found;
+}
+
+// `ownSection`: give the block its own entry in the panel's sections (only when T3's list of
+// sections has SECTION_ID, see the header).
+export function planQuickActions(source, { ownSection = false } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const fail = (message) => {
@@ -179,17 +213,23 @@ export function planQuickActions(source) {
   const block = `${shown}?${element}:null`;
   // In the sections object the entry stays null where the block doesn't show: T3 Code keeps only
   // non-null entries, so a fragment of two nulls would still get an (empty) section.
-  const edits = inSectionEntry
-    ? [
-        {
-          start: condition.start,
-          end: condition.start,
-          text: `${shown}?(0,${bindings.jsx}.jsxs)(${bindings.jsx}.Fragment,{children:[`,
-        },
-        { start: condition.end, end: condition.end, text: `,${block}]}):null` },
-      ]
-    : [{ start: condition.end, end: condition.end, text: `,${block}` }];
-  return { edits, bindings, automations: automationsName };
+  const sortable = inSectionEntry && reachesSortableList(ancestors);
+  if (ownSection && !sortable) fail("the panel's sections don't reach T3 Code's sortable list");
+  const holder = ancestors.at(-3);
+  if (ownSection && getProperty(ancestors.at(-4), SECTION_ID)) fail(`the panel already has a ${SECTION_ID} entry`);
+  const edits = ownSection
+    ? [{ start: holder.end, end: holder.end, text: `,${SECTION_ID}:${block}` }]
+    : inSectionEntry
+      ? [
+          {
+            start: condition.start,
+            end: condition.start,
+            text: `${shown}?(0,${bindings.jsx}.jsxs)(${bindings.jsx}.Fragment,{children:[`,
+          },
+          { start: condition.end, end: condition.end, text: `,${block}]}):null` },
+        ]
+      : [{ start: condition.end, end: condition.end, text: `,${block}` }];
+  return { edits, bindings, automations: automationsName, sortable, ownSection };
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
@@ -204,4 +244,83 @@ export function clientPrelude(bindings, { quickActionsClientSource, featureFlags
     getter("ReactDOM", bindings.ReactDOM),
   ].join(",");
   return `\nvar ${CLIENT}=(${quickActionsClientSource})(()=>({${page}}),(${featureFlagsSource})());\n`;
+}
+
+// T3 Code's list of thread panel sections (since 0.1.14, in its own small chunk), the one place
+// that makes a section movable:
+//   sections   [{ id, group, label }, ...]: the sections in their default order. T3's sortable
+//              list renders `blocks[id]` for each, with a grip (group null: a section of its own)
+//   ids        sections.map(e => e.id)
+//   normalize  (settings) => the order to show: the saved threadDetailsOrder, unknown ids dropped,
+//              missing ones put after the section before them in the default order
+//   move       (order, from, to) => the order to save after a drag ([] when it is the default one)
+// The edit adds SECTION_ID right after Automations, so the saved order (threadDetailsOrder, kept by
+// T3 with its other settings) holds it like any other section, and an order saved before keeps
+// every section where the user put it, with Quick actions after Automations.
+export function planSectionList(source) {
+  const ast = parseModule(source);
+  const fail = (message) => {
+    throw new Error(`locate: ${message}`);
+  };
+  const declarators = ast.body
+    .filter((n) => n.type === "VariableDeclaration")
+    .flatMap((n) => n.declarations)
+    .filter((d) => isIdentifier(d.id));
+  const isSectionEntry = (e) =>
+    e?.type === "ObjectExpression" && ["id", "group", "label"].every((key) => getProperty(e, key));
+  const lists = declarators.filter(
+    (d) =>
+      d.init?.type === "ArrayExpression" &&
+      d.init.elements.length > 0 &&
+      d.init.elements.every(isSectionEntry) &&
+      d.init.elements.some((e) => stringValue(getProperty(e, "id").value) === "automations"),
+  );
+  if (lists.length !== 1) fail(`the list of panel sections found ${lists.length}x (need 1)`);
+  const list = lists[0];
+  const entries = list.init.elements;
+  const idOf = (e) => stringValue(getProperty(e, "id").value);
+  if (entries.some((e) => idOf(e) === SECTION_ID)) fail(`the list of panel sections already has ${SECTION_ID}`);
+  const automations = entries.find((e) => idOf(e) === "automations");
+  if (
+    getProperty(automations, "group").value.type !== "Literal" ||
+    getProperty(automations, "group").value.value !== null
+  )
+    fail("Automations is not a section of its own in the list of panel sections");
+
+  // ids = sections.map(...)
+  const idLists = declarators.filter(
+    (d) => isMethodCall(d.init, "map") && isIdentifier(d.init.callee.object, list.id.name),
+  );
+  if (idLists.length !== 1) fail(`the panel section ids found ${idLists.length}x (need 1)`);
+  const ids = idLists[0].id.name;
+  const functions = ast.body.filter((n) => n.type === "FunctionDeclaration");
+  const uses = (fn, test) => {
+    let found = false;
+    walk.simple(fn.body, { Identifier: (n) => (found ||= test(n)), MemberExpression: (n) => (found ||= test(n)) });
+    return found;
+  };
+  const normalizers = functions.filter(
+    (fn) => uses(fn, (n) => isMember(n, "threadDetailsOrder")) && uses(fn, (n) => isIdentifier(n, ids)),
+  );
+  if (normalizers.length !== 1) fail(`the saved order's reader found ${normalizers.length}x (need 1)`);
+  // move(order, from, to): looks up both ids in `order` with indexOf.
+  const movers = functions.filter((fn) => {
+    const [order] = fn.params;
+    if (fn.params.length !== 3 || !isIdentifier(order)) return false;
+    let lookups = 0;
+    walk.simple(fn.body, {
+      CallExpression(n) {
+        if (isMethodCall(n, "indexOf") && isIdentifier(n.callee.object, order.name)) lookups++;
+      },
+    });
+    return lookups === 2;
+  });
+  if (movers.length !== 1) fail(`the order's move after a drag found ${movers.length}x (need 1)`);
+  const text = `,{id:\`${SECTION_ID}\`,group:null,label:\`${SECTION_LABEL}\`}`;
+  return {
+    edits: [{ start: automations.end, end: automations.end, text }],
+    sections: list.id.name,
+    normalize: normalizers[0].id.name,
+    move: movers[0].id.name,
+  };
 }
