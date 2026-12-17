@@ -338,6 +338,36 @@ export function servicePrelude({ serviceSource, rulesSource, config }) {
   );
 }
 
+// The names an expression-bodied arrow function uses from outside: every identifier read in its
+// body that isn't one of its parameters. Null when it declares anything (a nested function, a
+// variable) or has a block body: too much to tell apart, so it's not copied.
+function freeNames(arrow) {
+  if (arrow.body.type === "BlockStatement") return null;
+  const params = new Set();
+  const bind = (pattern) => {
+    if (!pattern) return;
+    if (pattern.type === "Identifier") params.add(pattern.name);
+    else if (pattern.type === "ObjectPattern")
+      for (const p of pattern.properties) bind(p.type === "RestElement" ? p.argument : p.value);
+    else if (pattern.type === "ArrayPattern") pattern.elements.forEach(bind);
+    else if (pattern.type === "AssignmentPattern") bind(pattern.left);
+    else if (pattern.type === "RestElement") bind(pattern.argument);
+  };
+  arrow.params.forEach(bind);
+  const used = new Set();
+  let declares = false;
+  walk.fullAncestor(arrow.body, (node, _state, ancestors) => {
+    if (isFunction(node) || node.type === "VariableDeclaration" || node.type === "ClassExpression") declares = true;
+    if (node.type !== "Identifier") return;
+    const parent = ancestors.at(-2);
+    // Not a read: a property name (o.x, { x: ... }).
+    if (parent?.type === "MemberExpression" && parent.property === node && !parent.computed) return;
+    if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand) return;
+    if (!params.has(node.name)) used.add(node.name);
+  });
+  return declares ? null : used;
+}
+
 // T3's own options for its "prepare pull request thread" mutation, in the chunk that makes it:
 //   F(R, { label, tag: T.gitPreparePullRequestThread, scheduler: S, concurrency: C,
 //          onSettled: ({ environmentId, input }, result) => O(result, { environmentId, cwd: input.cwd }) })
@@ -367,6 +397,9 @@ export function planCheckoutOptions(archive, mainSource) {
         const body = settled?.type === "ArrowFunctionExpression" ? settled.body : null;
         if (!isIdentifier(scheduler) || !isIdentifier(concurrency) || body?.type !== "CallExpression") return;
         if (!isIdentifier(body.callee)) return;
+        // It is copied into another chunk: it may use nothing but its parameters and the callee.
+        const free = freeNames(settled);
+        if (free === null || free.size !== 1 || !free.has(body.callee.name)) return;
         const names = [scheduler.name, concurrency.name, body.callee.name].map((n) => imports.get(n));
         if (names.some((n) => !n) || new Set(names.map((n) => n.from)).size !== 1) return;
         const onSettled =

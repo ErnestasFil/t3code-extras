@@ -545,12 +545,24 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
   }
   // One checkout at a time per folder (T3's own concurrency does the same when it was found; this
-  // also covers builds where it wasn't): a chain of promises per environment + folder.
+  // also covers builds where it wasn't): a chain of promises per environment + folder. A checkout
+  // that never settles holds its folder for `limitMs` at most (T3's call is left running).
+  const LANE_MS = 3 * MINUTE;
   const lanes = new Map();
-  function serially(key, run) {
-    const next = (lanes.get(key) ?? Promise.resolve()).catch(() => {}).then(run);
-    lanes.set(key, next);
-    void next.finally(() => lanes.get(key) === next && lanes.delete(key)).catch(() => {});
+  function serially(key, run, limitMs = LANE_MS) {
+    const next = (lanes.get(key) ?? Promise.resolve()).then(run);
+    let timeout;
+    const held = Promise.race([
+      next.catch(() => {}),
+      new Promise((resolve) => {
+        timeout = globalThis.setTimeout(resolve, limitMs);
+        timeout?.unref?.();
+      }),
+    ]).finally(() => {
+      globalThis.clearTimeout(timeout);
+      if (lanes.get(key) === held) lanes.delete(key);
+    });
+    lanes.set(key, held);
     return next;
   }
 
@@ -1501,6 +1513,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       refresh,
       checkBody,
       focusReason,
+      serially,
       setState,
       getState,
       getLocal,

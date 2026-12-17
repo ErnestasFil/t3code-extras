@@ -56,7 +56,7 @@ export function createReviewSettings() {
   const cleanProjects = (value) => {
     const out = {};
     if (!value || typeof value !== "object") return out;
-    for (const [key, entry] of Object.entries(value).slice(0, 200)) {
+    for (const [key, entry] of Object.entries(value).slice(0, 2000)) {
       const repo = /^([\w.-]+\/[\w.-]+)(?:\|\/.*)?$/.exec(key)?.[1];
       if (!repo || !entry || typeof entry !== "object") continue;
       const own = { seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : Date.now() };
@@ -69,7 +69,9 @@ export function createReviewSettings() {
       if (same) delete out[same];
       out[repo] = own;
     }
-    return out;
+    // At most 200 repositories (merged first, so old per-folder entries count once): the newest.
+    const kept = Object.entries(out).sort((a, b) => b[1].seenAt - a[1].seenAt);
+    return kept.length > 200 ? Object.fromEntries(kept.slice(0, 200)) : out;
   };
   const listeners = new Set();
   let cached = null;

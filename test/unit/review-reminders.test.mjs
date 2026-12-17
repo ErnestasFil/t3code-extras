@@ -1374,3 +1374,55 @@ test("service + client: switching windows often doesn't ask GitHub more often", 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("locate: T3's onSettled is copied only when it uses nothing but its parameters and the call", async () => {
+  const withExtra = CHECKOUT_CHUNK.replace("cwd:t.cwd})", "cwd:t.cwd,scope:W})").replace("var U=", "var W=1;var U=");
+  for (const chunk of [withExtra, CHECKOUT_CHUNK.replace("cwd:t.cwd})", "cwd:(() => t.cwd)()})")]) {
+    const archive = fakeArchive({ "apps/server/dist/client/assets/usePullRequestActions.js": chunk });
+    const built = await buildReviewRemindersPatch(CHUNK, { archive });
+    assert.ok(
+      built.report.some((line) =>
+        /^checkout: serialised here \(locate: T3's pull request checkout options found 0x/.test(line),
+      ),
+      built.report.join("\n"),
+    );
+    assert.doesNotMatch(built.code, /__t3xRrSettled/);
+  }
+});
+
+test("client: a checkout that never settles frees its folder after the limit", () =>
+  withPage(async () => {
+    const client = makeClient(newT3());
+    const { serially } = client.internals;
+    const order = [];
+    void serially("local|/work/storefront", () => new Promise(() => order.push("stuck")), 20);
+    const second = serially("local|/work/storefront", async () => order.push("next"));
+    const other = serially("local|/work/billing", async () => order.push("other folder"));
+    await other;
+    assert.deepEqual(order, ["stuck", "other folder"], "the folder waits; others don't");
+    await second;
+    assert.deepEqual(order, ["stuck", "other folder", "next"], "freed after the limit");
+  }));
+
+test("settings: old per-folder entries are merged per repository before the 200 cap", () =>
+  withPage((storage) => {
+    const projects = {};
+    // 150 repositories, each saved for two folders: 300 keys, 150 repositories.
+    for (let i = 0; i < 150; i++) {
+      projects[`acme/r${i}|/work/r${i}`] = { enabled: false, seenAt: 1000 + i };
+      projects[`acme/r${i}|/work/.t3/worktrees/r${i}/x`] = { intervalMinutes: 9, seenAt: 2000 + i };
+    }
+    // ...and the newest one written last.
+    projects["acme/last|/work/last"] = { mine: false, seenAt: 9999 };
+    storage.set("t3code-extras:reviews:settings:v1", JSON.stringify({ projects }));
+    const kept = createReviewSettings().get().projects;
+    assert.equal(Object.keys(kept).length, 151, "every repository kept");
+    assert.deepEqual(kept["acme/r7"], { intervalMinutes: 9, seenAt: 2007 }, "the newest entry of a repository");
+    assert.deepEqual(kept["acme/last"], { mine: false, seenAt: 9999 });
+    // Past 200 repositories: the 200 seen last.
+    const many = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`acme/m${i}`, { mine: false, seenAt: i }]));
+    storage.set("t3code-extras:reviews:settings:v1", JSON.stringify({ projects: many }));
+    const capped = createReviewSettings().get().projects;
+    assert.equal(Object.keys(capped).length, 200);
+    assert.ok(capped["acme/m249"] && !capped["acme/m49"]);
+  }));
