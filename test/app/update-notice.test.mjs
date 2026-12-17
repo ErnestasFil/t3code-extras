@@ -1,0 +1,47 @@
+// The update notice against the real T3 Code Nightly sidebar chunk and desktop main process
+// (skipped without the app).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildUpdateNoticePatch,
+  buildUpdateServicePatch,
+  updateNoticeFeature,
+  updateServiceFeature,
+} from "../../src/features/update-notice/index.mjs";
+import { planUpdateNotice } from "../../src/features/update-notice/locate.mjs";
+import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
+import { renameAll } from "../helpers/rename.mjs";
+
+const sidebar = archive ? archive.readText(updateNoticeFeature.findTarget(archive)) : "";
+const mainProcess = archive ? archive.readText(updateServiceFeature.findTarget(archive)) : "";
+
+test(
+  "T3's update item, icon, tooltip, alert dialog and button are found; the self-test passes",
+  skipWithoutApp,
+  async () => {
+    const { plan, report } = await buildUpdateNoticePatch(sidebar);
+    assert.ok(plan.bindings.Tooltip, "T3's tooltip is reused");
+    assert.equal(Object.keys(plan.bindings.Dialog).length, 7);
+    assert.ok(report.includes("indicator and dialog: ok"), report.join("\n"));
+  },
+);
+
+test("the indicator is the child right after T3's own update item", skipWithoutApp, async () => {
+  const { code } = await buildUpdateNoticePatch(sidebar);
+  assert.match(
+    code,
+    /\.Fragment,\{children:\[[\w$]+,[\w$]+,\(0,[\w$]+\.jsx\)\(__t3xUpdateNotice\.Indicator,\{\}\),[\w$]+\]\}/,
+  );
+});
+
+test("the main process's app protocol handler is wrapped; the self-test passes", skipWithoutApp, async () => {
+  assert.equal(updateServiceFeature.findTarget(archive), "apps/desktop/dist-electron/main.cjs");
+  const { report } = await buildUpdateServicePatch(mainProcess, { version: "1.0.0" });
+  assert.ok(report.includes("T3 Code's app protocol: ok"), report.join("\n"));
+});
+
+test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
+  const renamed = renameAll(sidebar);
+  const { plan } = await buildUpdateNoticePatch(renamed);
+  assert.notEqual(plan.bindings.Icon, planUpdateNotice(sidebar).bindings.Icon);
+});

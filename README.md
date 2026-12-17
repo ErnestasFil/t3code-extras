@@ -1,6 +1,6 @@
 # T3 Code Extras
 
-**Per-account usage, custom time ranges and one-click prompts for the [T3 Code](https://t3.codes) desktop app.**
+**Per-account usage, custom time ranges, one-click prompts and in-app updates for the [T3 Code](https://t3.codes) desktop app.**
 
 macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
 
@@ -39,6 +39,17 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
       <img src="docs/images/quick-actions.png" width="240" alt="Quick actions block in the thread panel">
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <b>Update notice</b><br>
+      When a new T3 Code Extras release is out, an update button appears at the bottom of the sidebar, next to
+      T3 Code's own. Click it, then <b>Update</b>: the release is downloaded, its checksum checked and it is
+      installed. Restart T3 Code to load it. Nothing is installed until you click.
+    </td>
+    <td valign="top">
+      <img src="docs/images/update-notice-dialog.png" alt="Update t3code-extras dialog with Cancel and Update">
+    </td>
+  </tr>
 </table>
 
 ## Install
@@ -50,7 +61,8 @@ curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download
   | bash
 ```
 
-Then **restart T3 Code**. To update, run the same command again.
+Then **restart T3 Code**. Updates show up as a button in T3 Code's sidebar; running the same command again
+works too.
 
 <sub>While the repository is private, `curl` can't reach it: with the [GitHub CLI](https://cli.github.com) signed
 in, use `gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash`.</sub>
@@ -92,8 +104,9 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
 
 - **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
   puts it back.
-- **Nothing leaves your Mac.** No telemetry, no accounts. The only network requests are the install and
-  uninstall scripts fetching releases from GitHub.
+- **Nothing about you leaves your Mac.** No telemetry, no accounts. The only network requests are fetching
+  releases from GitHub: the install and uninstall scripts, the update check (at most every six hours, quiet
+  when GitHub can't be reached) and the download when you click Update.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
   agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions are saved in T3 Code's own
   settings storage.
