@@ -27,6 +27,7 @@ permissions:
 
 jobs:
   release:
+    name: Publish release
     # Anyone else (or another branch) gets a skipped run, not a release. A re-run keeps the original
     # github.actor, so whoever pressed re-run (triggering_actor) must be the owner too. This guards
     # against mistakes; what keeps releases owner-only is that nobody else has write access.
