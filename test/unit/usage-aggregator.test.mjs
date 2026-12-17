@@ -25,7 +25,7 @@ var UsageAggregator = class {
 };
 `;
 
-// Up to 0.1.17-nightly 6360: esbuild, region comments, the zero totals declared in the same file.
+// Older builds: esbuild, region comments, the zero totals declared in the same file.
 const esbuildServer = `
 // src/contracts/usage.ts
 var EMPTY_TOTALS = { uncachedInputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0, reasoningTokens: 0 };
@@ -35,7 +35,7 @@ var STREAMING_THRESHOLD_BYTES = 1048576;
 export { UsageAggregator };
 `;
 
-// Since 6373: rolldown, no comments, merged declarations, the zero totals imported from a shared
+// Newer builds (0.1.17-nightly 6360 already): rolldown, no comments, merged declarations, the zero totals imported from a shared
 // chunk under a minified name, and minified locals reusing import names.
 const rolldownServer = server({
   totals: "Hr",
@@ -107,6 +107,45 @@ test("a top-level value that isn't a plain definition is refused (copying it wou
     "this.day = makeDayFormatter(lK);",
   );
   assert.throws(() => copyAggregator(callsAtLoad, readModule), /lK is not a plain definition/);
+});
+
+test("a class that would run code when it is defined is refused", () => {
+  const classes = [
+    ["a static block", "var UsageAggregator = class {\n  static { globalThis.ran = 1; }"],
+    ["a static field value", "var UsageAggregator = class {\n  static cache = makeDayFormatter();"],
+    ["a computed method name", "var UsageAggregator = class {\n  [makeDayFormatter()]() {}"],
+    ["extends", "var UsageAggregator = class extends Object {"],
+  ];
+  for (const [what, head] of classes) {
+    const changed = rolldownServer.replace("var UsageAggregator = class {", head);
+    assert.notEqual(changed, rolldownServer, what);
+    assert.throws(() => copyAggregator(changed, readModule), /UsageAggregator is not a plain definition/, what);
+  }
+  // The same as a class declaration, which isn't a variable with an initializer.
+  const declared = rolldownServer.replace(
+    "var UsageAggregator = class {",
+    "class UsageAggregator {\n  static { globalThis.ran = 1; }",
+  );
+  assert.throws(() => copyAggregator(declared, readModule), /UsageAggregator is not a plain definition/);
+  // Instance fields and plain static values only run or exist without calling anything.
+  const fine = rolldownServer.replace(
+    "var UsageAggregator = class {",
+    "var UsageAggregator = class {\n  static limit = 5;",
+  );
+  assert.equal(aggregate(copyAggregator(fine, readModule))[0].totals.outputTokens, 5);
+  assert.equal(globalThis.ran, undefined, "nothing ran");
+});
+
+test("an imported constant must be data all the way down, and may be exported either way", () => {
+  const withFunction = {
+    "./runtimeLayer.mjs": runtimeLayer.replace("reasoningTokens: 0 }", "reasoningTokens: 0, f: () => 1 }"),
+  };
+  assert.throws(() => copyAggregator(rolldownServer, (sp) => withFunction[sp] ?? null), /Hr .* is not plain data/);
+  const exportedConst = {
+    "./runtimeLayer.mjs": `export const it = { uncachedInputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0, reasoningTokens: 0 };`,
+  };
+  const code = copyAggregator(rolldownServer, (sp) => exportedConst[sp] ?? null);
+  assert.equal(aggregate(code)[0].totals.outputTokens, 5);
 });
 
 test("a missing part of the API is reported by name", () => {
