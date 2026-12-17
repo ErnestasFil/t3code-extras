@@ -76,10 +76,11 @@ export function createReviewRules() {
       try {
         if (typeof workingHours !== "object" || Array.isArray(workingHours))
           throw new Error("worky.reviews.workingHours must be an object with one entry per day");
-        // A day that isn't named keeps its default.
-        days = DAYS.map((day) =>
-          parseRanges(Object.hasOwn(workingHours, day) ? workingHours[day] : DEFAULT_HOURS[day]),
-        );
+        const unknown = Object.keys(workingHours).filter((key) => !DAYS.includes(key));
+        if (unknown.length) throw new Error(`"${unknown[0]}" is not a day (use monday … sunday)`);
+        // As in Worky, a day that isn't named is a day off.
+        days = DAYS.map((day) => parseRanges(Object.hasOwn(workingHours, day) ? workingHours[day] : ""));
+        if (days.every((ranges) => ranges.length === 0)) throw new Error("there are no working hours on any day");
         from = source;
       } catch (e) {
         error = `worky.reviews.workingHours: ${e.message}`;
@@ -95,6 +96,7 @@ export function createReviewRules() {
     }
     const result = { days, timeZone: zone, source: from, error };
     result.text = describe(result);
+    result.key = result.text;
     result.dayMinutes = dayMinutes(result);
     return result;
   }
@@ -181,47 +183,126 @@ export function createReviewRules() {
     return time;
   }
 
-  // The working intervals [start, end] (ms) of the zone's calendar day that `time` falls on, and of
-  // the days after it, one day per call of next().
-  function* workingIntervals(s, from) {
-    const p = partsAt(from, s.timeZone);
-    for (let i = 0; i < MAX_DAYS; i++) {
-      const date = new Date(Date.UTC(p.year, p.month - 1, p.day + i));
-      const [y, m, d] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
-      for (const range of s.days[date.getUTCDay()]) {
-        const start = zonedTime(y, m, d, range.start, s.timeZone);
-        const end = zonedTime(y, m, d, range.end, s.timeZone);
-        if (end > start) yield [start, end];
-      }
+  // The calendar is walked day by day only at the ends: in between, a whole week (local Monday
+  // midnight to the next) has the schedule's week length, unless a DST change falls inside it (the
+  // zone's offset differs at its two ends), and then that week is walked too. Week boundaries are
+  // cached per zone, so a pull request requested years ago costs about one lookup per week.
+  const DAY = 24 * 60 * MINUTE;
+  const WEEK = 7 * DAY;
+  const MAX_WEEKS = Math.ceil(MAX_DAYS / 7) + 1;
+  const weekMinutes = (s) => s.days.reduce((sum, ranges) => sum + ranges.reduce((t, r) => t + r.end - r.start, 0), 0);
+
+  // The instant of local midnight for a wall-clock date (ms of Date.UTC(y, m, d)), and the zone's
+  // offset there. Cached: the same weeks come up for every pull request and on every render.
+  const boundaries = new Map();
+  function midnight(zone, wall) {
+    const key = `${zone}|${wall}`;
+    let hit = boundaries.get(key);
+    if (!hit) {
+      const date = new Date(wall);
+      const time = zonedTime(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), 0, zone);
+      hit = { time, offset: wall - time };
+      if (boundaries.size > 20000) boundaries.clear();
+      boundaries.set(key, hit);
     }
+    return hit;
   }
 
-  const weekMinutes = (s) => s.days.reduce((sum, ranges) => sum + ranges.reduce((t, r) => t + r.end - r.start, 0), 0);
+  // The working intervals [[start, end]] (ms) of one local day. Cached per schedule: finding an
+  // instant on the local clock is the slow part, and the same days come up on every render.
+  const days = new Map();
+  function dayIntervals(s, wall) {
+    const key = `${s.key ?? describe(s)}|${wall}`;
+    let hit = days.get(key);
+    if (hit) return hit;
+    const date = new Date(wall);
+    const [y, m, d] = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate()];
+    hit = [];
+    for (const range of s.days[date.getUTCDay()]) {
+      const start = zonedTime(y, m, d, range.start, s.timeZone);
+      const end = zonedTime(y, m, d, range.end, s.timeZone);
+      if (end > start) hit.push([start, end]);
+    }
+    if (days.size > 20000) days.clear();
+    days.set(key, hit);
+    return hit;
+  }
+
+  // From the local day `from` falls on: single days up to the next Monday ({ day: wall }), then
+  // whole weeks ({ week: wall, start, end, minutes }; minutes null when a DST change is inside).
+  function* segments(s, from) {
+    const p = partsAt(from, s.timeZone);
+    let wall = Date.UTC(p.year, p.month - 1, p.day);
+    do {
+      yield { day: wall };
+      wall += DAY;
+    } while (new Date(wall).getUTCDay() !== 1);
+    const length = weekMinutes(s) * MINUTE;
+    for (let i = 0; i < MAX_WEEKS; i++, wall += WEEK) {
+      const a = midnight(s.timeZone, wall);
+      const b = midnight(s.timeZone, wall + WEEK);
+      yield { week: wall, start: a.time, end: b.time, minutes: a.offset === b.offset ? length : null };
+    }
+  }
+  function* daysOf(segment) {
+    if (segment.day !== undefined) yield segment.day;
+    else for (let i = 0; i < 7; i++) yield segment.week + i * DAY;
+  }
 
   // Working minutes between two instants (0 when `to` is not after `from`).
   function workingMinutes(s, from, to) {
     if (!(to > from) || weekMinutes(s) === 0) return 0;
-    // Working ranges never cross midnight, so the zone's calendar day of `from` is where they begin.
     let total = 0;
-    for (const [start, end] of workingIntervals(s, from)) {
-      if (start >= to) break;
-      const overlap = Math.min(end, to) - Math.max(start, from);
-      if (overlap > 0) total += overlap;
+    for (const segment of segments(s, from)) {
+      if (segment.start !== undefined && segment.start >= to) break;
+      if (segment.minutes !== undefined && segment.minutes !== null && segment.start >= from && segment.end <= to) {
+        total += segment.minutes;
+        continue;
+      }
+      // Working ranges never cross midnight, so each local day holds its own.
+      for (const wall of daysOf(segment))
+        for (const [start, end] of dayIntervals(s, wall)) {
+          if (start >= to) return total / MINUTE;
+          const overlap = Math.min(end, to) - Math.max(start, from);
+          if (overlap > 0) total += overlap;
+        }
     }
     return total / MINUTE;
   }
 
   // The instant `minutes` of working time after `from`, or null when the schedule has none.
+  // Memoised: the same due times are asked for on every render.
+  const dues = new Map();
   function addWorkingMinutes(s, from, minutes) {
     if (weekMinutes(s) === 0) return null;
+    const key = `${s.key ?? describe(s)}|${from}|${minutes}`;
+    if (dues.has(key)) return dues.get(key);
     let left = minutes * MINUTE;
-    for (const [start, end] of workingIntervals(s, from)) {
-      const begin = Math.max(start, from);
-      if (begin >= end) continue;
-      if (left <= end - begin) return begin + left;
-      left -= end - begin;
+    let due = null;
+    search: for (const segment of segments(s, from)) {
+      if (
+        segment.minutes !== undefined &&
+        segment.minutes !== null &&
+        segment.start >= from &&
+        left > segment.minutes
+      ) {
+        left -= segment.minutes;
+        continue;
+      }
+      for (const wall of daysOf(segment))
+        for (const [start, end] of dayIntervals(s, wall)) {
+          const begin = Math.max(start, from);
+          if (begin >= end) continue;
+          if (left <= end - begin) {
+            due = begin + left;
+            break search;
+          }
+          left -= end - begin;
+        }
     }
-    return null;
+    if (dues.size > 5000) dues.clear();
+    dues.set(key, due);
+    return due;
   }
 
   // ---------------------------------------------------------------- limits and the countdown
@@ -249,7 +330,10 @@ export function createReviewRules() {
   // pull request spells it) that set the limit, or null when the default applies.
   function limitFor(config, labels = []) {
     let best = { hours: config.reviewTimeHours, label: null };
-    const byName = new Map(Object.entries(config.reviewTimeLabels ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+    // Keys that differ only by case: the shortest limit of them.
+    const byName = new Map();
+    for (const [k, v] of Object.entries(config.reviewTimeLabels ?? {}))
+      byName.set(k.toLowerCase(), Math.min(v, byName.get(k.toLowerCase()) ?? Infinity));
     for (const name of labels) {
       const hours = byName.get(String(name).toLowerCase());
       if (hours !== undefined && (best.label === null || hours < best.hours)) best = { hours, label: name };
@@ -259,6 +343,7 @@ export function createReviewRules() {
 
   const sameLogin = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
   const timeOf = (iso) => {
+    if (typeof iso === "number") return Number.isFinite(iso) ? iso : null;
     const t = Date.parse(iso ?? "");
     return Number.isFinite(t) ? t : null;
   };
@@ -343,25 +428,44 @@ export function createReviewRules() {
   // ---------------------------------------------------------------- a pull request waiting for review
   // A review request as the list shows it. `pr`: a normalized pull request (src/features/review-
   // reminders/service.js); `config`: its project's review settings.
+  // A project without review time (config null): no countdown, only how long ago it was requested.
   function review(pr, { config, viewer, schedule: s, now, warnMinutes, team = false }) {
-    const limit = limitFor(config, pr.labels);
-    if (team) return { kind: "team", limit, urgency: "team", countdown: null };
+    if (team)
+      return { kind: "team", limit: config ? limitFor(config, pr.labels) : null, urgency: "team", countdown: null };
     const start = requestStart(pr, viewer);
+    if (!config)
+      return {
+        kind: "untimed",
+        limit: null,
+        urgency: "none",
+        countdown: null,
+        start,
+        ageMinutes: (now - start) / MINUTE,
+      };
+    const limit = limitFor(config, pr.labels);
     const c = countdown(s, start, limit.hours, now);
     return { kind: "review", limit, urgency: urgency(c, warnMinutes), countdown: c };
   }
 
-  // Sort key: overdue longest first, then least time left; team requests last.
+  // Sort key: overdue longest first, then least time left; without review time, the oldest
+  // request first, after them; team requests last.
+  const UNTIMED = 1e12;
   const urgencyKey = (item) =>
     item.kind === "team"
       ? Number.MAX_SAFE_INTEGER
-      : item.countdown.overdueMinutes > 0
-        ? -item.countdown.overdueMinutes
-        : item.countdown.leftMinutes;
+      : item.kind === "untimed"
+        ? UNTIMED - item.ageMinutes
+        : item.countdown.overdueMinutes > 0
+          ? -item.countdown.overdueMinutes
+          : item.countdown.leftMinutes;
 
   // The timer text of the Stripe/Pill styles and the words for hover and pop-ups.
   function timerText(item, s) {
     if (item.kind === "team") return { short: "team", long: "Team request", clock: "team" };
+    if (item.kind === "untimed") {
+      const age = ago(item.start, item.start + item.ageMinutes * MINUTE);
+      return { short: age, long: `Requested ${age}`, clock: age };
+    }
     const c = item.countdown;
     if (c.due === null) return { short: "—", long: "No working hours set", clock: "—" };
     if (c.overdueMinutes > 0)
@@ -431,7 +535,9 @@ export function createReviewRules() {
       };
     if (changes.length) {
       const latest = changes.sort((a, b) => (timeOf(b.at) ?? 0) - (timeOf(a.at) ?? 0))[0];
-      const count = (pr.comments ?? []).filter((c) => sameLogin(c.author, latest.author) && c.review).length;
+      // The open review threads (as polled), else that reviewer's review comments.
+      const count =
+        pr.openThreads || (pr.comments ?? []).filter((c) => sameLogin(c.author, latest.author) && c.review).length;
       return {
         ...base,
         status: "changes",

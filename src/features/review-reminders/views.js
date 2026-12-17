@@ -17,7 +17,7 @@ export function createReviewViews() {
   const CSS = `
 .t3x-rr{--t3x-ok:var(--success);--t3x-warn:var(--warning);--t3x-late:var(--destructive);--t3x-info:var(--info);--t3x-muted:var(--sidebar-muted-foreground,var(--muted-foreground));color:var(--sidebar-foreground,var(--foreground));font-size:13px;line-height:1.35}
 .t3x-rr-sidebar{padding:2px 8px 6px}
-.t3x-rr-ok{--c:var(--t3x-ok)}.t3x-rr-warn{--c:var(--t3x-warn)}.t3x-rr-late{--c:var(--t3x-late)}.t3x-rr-info{--c:var(--t3x-info)}.t3x-rr-team,.t3x-rr-wait{--c:var(--t3x-muted)}
+.t3x-rr-ok{--c:var(--t3x-ok)}.t3x-rr-warn{--c:var(--t3x-warn)}.t3x-rr-late{--c:var(--t3x-late)}.t3x-rr-info{--c:var(--t3x-info)}.t3x-rr-team,.t3x-rr-wait,.t3x-rr-none{--c:var(--t3x-muted)}
 .t3x-rr-sec{display:flex;align-items:center;gap:6px;width:100%;padding:4px 8px;font:inherit;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3x-muted);background:none;border:0;border-radius:7px;cursor:pointer;user-select:none;text-align:left}
 .t3x-rr-sec:hover{background:var(--sidebar-row-hover,var(--secondary))}
 .t3x-rr-sec-collapsed{background:var(--sidebar-row-hover,var(--secondary))}
@@ -33,6 +33,8 @@ export function createReviewViews() {
 .t3x-rr-stripe{border-left:3px solid var(--c);border-radius:0 7px 7px 0;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 10%,transparent),transparent 60%)}
 .t3x-rr-stripe.t3x-rr-team{border-left-style:dashed;background:none}
 .t3x-rr-team .t3x-rr-t{color:var(--t3x-muted)}
+.t3x-rr-stripe.t3x-rr-none{background:none}
+.t3x-rr-none .t3x-rr-num{color:var(--t3x-muted);font-weight:400}
 .t3x-rr-line{display:flex;align-items:center;gap:8px;min-width:0}
 .t3x-rr-top{align-items:flex-start}
 .t3x-rr-t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -84,12 +86,22 @@ export function createReviewViews() {
 .t3x-rr-hours-foot .t3x-rr-err{color:var(--destructive)}
 .t3x-rr-btn{border:1px solid var(--border);background:var(--secondary);color:inherit;font:inherit;font-size:12px;border-radius:6px;padding:3px 10px;cursor:pointer;flex:none}
 .t3x-rr-btn:disabled{opacity:.5;cursor:default}
+.t3x-rr-plist{display:flex;flex-direction:column;gap:2px;padding:6px 0 2px}
+.t3x-rr-prow{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border)}
+.t3x-rr-pname{display:flex;flex-direction:column;min-width:0;flex:1}
+.t3x-rr-pname b{font-weight:600;font-size:13px}
+.t3x-rr-pname .t3x-rr-sub{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t3x-rr-pctl{display:flex;align-items:center;gap:12px;flex:none}
+.t3x-rr-min{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted-foreground)}
+.t3x-rr-min .t3x-rr-sel{width:7.5em;color:var(--foreground);font-family:var(--font-mono)}
+.t3x-rr-min .t3x-rr-err{color:var(--destructive)}
+.t3x-rr-mins{display:flex;flex-wrap:wrap;gap:8px 24px;padding:6px 0 2px;font-size:12.5px}
 .t3x-rr-head{padding:12px 0 2px;font-weight:600;font-size:14px}
 .t3x-rr-sub{color:var(--muted-foreground);font-size:12.5px;margin-bottom:4px}
 `;
 
   // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
-  //   { tone: ok|warn|late|team|info|wait, number, title, timer: { short, clock }, label, author,
+  //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, author,
   //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge? }
   // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
   function row(h, m, style, handlers = {}) {
@@ -138,6 +150,8 @@ export function createReviewViews() {
         meta([m.detail, threadMark]),
       ]);
     }
+    // A project without review time: always a plain grey stripe with the request's age.
+    if (m.tone === "none") style = "stripe";
     if (style === "deadline") {
       return button("", [
         jsxs("div", {

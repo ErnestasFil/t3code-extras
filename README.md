@@ -55,8 +55,8 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
   <tr>
     <td colspan="2" valign="top">
       <b>Review reminders</b><br>
-      For projects that use <a href="https://github.com/Luksys3/worky">Worky</a>'s review time: <b>Reviews</b> at
-      the top of the sidebar lists the pull requests waiting for your review, with a countdown in working hours,
+      <b>Reviews</b> at the top of the sidebar lists the pull requests waiting for your review, with a countdown
+      in working hours for projects that use <a href="https://github.com/Luksys3/worky">Worky</a>'s review time,
       and <b>My PRs</b> shows how your own ones stand. See <a href="#review-reminders">Review reminders</a>.
     </td>
   </tr>
@@ -137,14 +137,19 @@ review a pull request) and, optionally, `reviewTimeLabels` (`{ "label": hours }`
 the shortest limit wins; case is ignored). If the checked-out branch's `worky.json` is missing or has no
 `reviewTimeHours`, the one on the team's base branch is used: `origin/<baseBranch>` when that file names a
 `baseBranch`, otherwise the remote's default branch (`origin/HEAD`), read with `git show` from what was last
-fetched (nothing is fetched). Labs shows which one each project uses. The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time):
+fetched (nothing is fetched). Labs shows which one each project uses.
+
+Projects on GitHub without review time are shown too (turn **Include projects without worky.json** off in
+Labs to leave them out): their requests have a grey stripe and how long ago they were asked, never amber or
+overdue, and only the "review requested" pop-up. They come after the projects with review time. The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time):
 
 - Only pull requests that request **your** review count; drafts don't, and team-only requests are shown
   without a timer (Folded by default).
 - The clock starts at the latest request for you, or when the pull request was marked ready if that was later.
 - It counts working hours only. They are taken from the first of these that is set: the hours you set in
   Labs (a time zone and a range per day), Worky's own `worky.reviews.workingHours` and `worky.reviews.timeZone`
-  in VS Code's user settings, or Monday to Friday 09:00–17:00 in your Mac's time zone.
+  in the user settings of VS Code (or VS Code Insiders, or Cursor), or Monday to Friday 09:00–17:00 in your
+  Mac's time zone. In Worky's settings a day that isn't named is a day off.
   Daylight saving time is handled; public holidays are not skipped.
 
 Click a row to open its thread (a thread whose worktree or branch is the pull request's head branch). Without
@@ -154,11 +159,17 @@ notification while T3 Code is in the background) comes once when a review is req
 and when it's overdue. **My PRs** marks changes requested, new comments, approvals and failing CI; its menu can
 put the reviewers' comments into the thread's composer as a draft (never sent for you).
 
-It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`): one GraphQL query
-for all projects, every 5 minutes by default (1, 2 or 5 in Labs), when T3 Code's window comes back to the
-front and on ⟳. After a rate-limited answer it waits for GitHub's reset time. A broken `worky.json` or a `gh`
-failure only shows as a note in the section. Its options (timer style, team requests, warn earlier, pop-ups,
-check interval) are under **Settings → Labs → T3 Code Extras → Review reminders**.
+It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`). Projects with review
+time are checked every 5 minutes by default, the others every 15 (whole minutes, 1 to 120, in Labs), and each
+project can have its own interval, be switched off, or have My PRs off. Checks run only while a T3 Code window
+is in front and the sidebar shows; in the background at most every 15 minutes; and when a window comes back to
+the front or on ⟳. Every check is one `gh api graphql` call for all the repositories that are due (and those
+due soon, so the intervals line up), never more than one a minute; the countdowns are redrawn every minute
+from what was fetched. Review comments are fetched in full only when you send them to a thread. Close to
+GitHub's rate limit (under a fifth left) or after a rate-limited answer it waits for GitHub's reset time. A
+broken `worky.json` or a `gh` failure only shows as a note in the section. Its options (projects, intervals,
+timer style, team requests, warn earlier, pop-ups, working hours) are under **Settings → Labs → T3 Code
+Extras → Review reminders**.
 
 ## Safety and privacy
 
@@ -171,8 +182,8 @@ check interval) are under **Settings → Labs → T3 Code Extras → Review remi
   doesn't answer with a release (rate limited, or none it can see), it may ask the GitHub CLI, if installed,
   and then also download the update with it. Turn **Update notice** off in Settings → Labs → T3 Code Extras
   and no check is made at all.
-  **Review reminders** asks GitHub through your GitHub CLI login, only for repositories of your T3 projects that
-  have a `worky.json` with `reviewTimeHours`; with none, or with the switch off, `gh` is never run.
+  **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
+  projects that are switched on in Labs; with none, or with the feature off, `gh` is never run.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
   agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions and the feature switches
   are saved in T3 Code's own settings storage, the restart setting in `~/.t3code-extras/config.json`. Before a

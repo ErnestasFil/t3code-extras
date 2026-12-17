@@ -172,10 +172,13 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     if (prefs.hours) return { source: "labs", ...prefs.hours };
     const vscode = status.hours?.found ? status.hours : null;
     const s = reviewRules.schedule(vscode ? { workingHours: vscode.workingHours, timeZone: vscode.timeZone } : {});
-    // Worky's settings as written; a day they don't name keeps the default (as the countdown does).
-    const written = vscode?.workingHours && typeof vscode.workingHours === "object" ? vscode.workingHours : {};
+    // Worky's settings as written; a day they don't name is a day off (as the countdown has it).
+    const written = vscode?.workingHours && typeof vscode.workingHours === "object" ? vscode.workingHours : null;
     const workingHours = Object.fromEntries(
-      WEEKDAYS.map((day) => [day, typeof written[day] === "string" ? written[day] : reviewRules.DEFAULT_HOURS[day]]),
+      WEEKDAYS.map((day) => [
+        day,
+        written ? (typeof written[day] === "string" ? written[day] : "") : reviewRules.DEFAULT_HOURS[day],
+      ]),
     );
     return { source: s.source === "vscode" ? "vscode" : "default", timeZone: s.timeZone, workingHours };
   }
@@ -344,6 +347,134 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
+  // ---- the check intervals and the projects
+  // Typed minutes: { [field]: { text, error } } while a field holds something not saved.
+  let minuteDrafts = {};
+  const minuteListeners = new Set();
+  const subscribeMinutes = (listener) => {
+    minuteListeners.add(listener);
+    return () => minuteListeners.delete(listener);
+  };
+  const getMinuteDrafts = () => minuteDrafts;
+  function setMinuteDraft(field, draft) {
+    minuteDrafts = { ...minuteDrafts };
+    if (draft) minuteDrafts[field] = draft;
+    else delete minuteDrafts[field];
+    for (const listener of [...minuteListeners]) listener();
+  }
+  // Saves `text` when it is a valid number of minutes (an empty project field: back to the default).
+  function editMinutes(field, text, save, { optional = false } = {}) {
+    const parsed = reviewSettings.parseMinutes(text);
+    if (parsed.error || (parsed.value === null && !optional)) {
+      setMinuteDraft(field, { text, error: parsed.error ?? "From 1 to 120 minutes" });
+      return false;
+    }
+    setMinuteDraft(field, null);
+    save(parsed.value);
+    return true;
+  }
+
+  function MinutesField({ field, value, placeholder, label, save, optional }) {
+    const { React, jsx, jsxs } = bindings();
+    const drafts = React.useSyncExternalStore(subscribeMinutes, getMinuteDrafts, getMinuteDrafts);
+    const draft = drafts[field];
+    return jsxs("label", {
+      className: `t3x-rr-min${draft?.error ? " t3x-rr-hours-bad" : ""}`,
+      children: [
+        jsx("input", {
+          className: "t3x-rr-sel",
+          type: "text",
+          inputMode: "numeric",
+          size: 4,
+          placeholder: placeholder ?? "",
+          value: draft ? draft.text : value === null || value === undefined ? "" : String(value),
+          "aria-label": label,
+          "aria-invalid": Boolean(draft?.error),
+          onChange: (e) => editMinutes(field, e.target.value, save, { optional }),
+        }),
+        jsx("span", { children: "min" }),
+        draft?.error ? jsx("span", { className: "t3x-rr-err", role: "alert", children: draft.error }) : null,
+      ],
+    });
+  }
+
+  const projectKeyOf = (p) => `${p.repo}|${p.root}`;
+  const initialsOf = (name) =>
+    String(name ?? "")
+      .split(/[/\s_-]+/)
+      .filter(Boolean)
+      .slice(-2)
+      .map((w) => w[0].toUpperCase())
+      .join("")
+      .slice(0, 2);
+  const sourceText = (p) =>
+    p.config
+      ? `worky.json · ${p.config.reviewTimeHours}h${p.source && p.source !== "working tree" ? ` from ${p.source}` : ""}`
+      : "no review time";
+
+  // A project's effective settings: its own from Labs, else its group's defaults.
+  function projectEffective(p, prefs) {
+    const own = prefs.projects?.[projectKeyOf(p)] ?? {};
+    const groupMinutes = p.config ? prefs.intervalMinutes : prefs.otherIntervalMinutes;
+    return {
+      own,
+      enabled: typeof own.enabled === "boolean" ? own.enabled : Boolean(p.config) || prefs.others,
+      groupMinutes,
+      intervalMinutes: own.intervalMinutes ?? groupMinutes,
+      mine: typeof own.mine === "boolean" ? own.mine : prefs.mine,
+    };
+  }
+
+  function ProjectRow({ project: p, prefs }) {
+    const { jsx, jsxs, Switch, scopedSwitch } = bindings();
+    const e = projectEffective(p, prefs);
+    const key = projectKeyOf(p);
+    const name = p.title || p.root.split("/").at(-1);
+    const sw = (checked, label, onChange, disabled = false) =>
+      jsx(Switch, {
+        ...(scopedSwitch ? { settingKeys: [] } : {}),
+        checked,
+        disabled,
+        onCheckedChange: onChange,
+        "aria-label": label,
+      });
+    return jsxs("div", {
+      className: "t3x-rr-prow",
+      "data-t3code-extras-review-project": key,
+      children: [
+        jsx("span", { className: "t3x-rr-ic", children: initialsOf(p.repo.split("/").at(-1)) }),
+        jsxs("div", {
+          className: "t3x-rr-pname",
+          children: [
+            jsx("b", { children: name }),
+            jsx("span", { className: "t3x-rr-sub", children: `${p.repo} · ${sourceText(p)}` }),
+          ],
+        }),
+        jsxs("div", {
+          className: "t3x-rr-pctl",
+          children: [
+            jsx(MinutesField, {
+              field: `project:${key}`,
+              value: e.own.intervalMinutes ?? null,
+              placeholder: `Default (${e.groupMinutes})`,
+              label: `Check ${name} every`,
+              optional: true,
+              save: (minutes) => reviewSettings.setProject(key, { intervalMinutes: minutes ?? undefined }),
+            }),
+            jsxs("label", {
+              className: "t3x-rr-min",
+              children: [
+                jsx("span", { children: "My PRs" }),
+                sw(e.mine, `My PRs for ${name}`, (on) => reviewSettings.setProject(key, { mine: on }), !e.enabled),
+              ],
+            }),
+            sw(e.enabled, `Include ${name}`, (on) => reviewSettings.setProject(key, { enabled: on })),
+          ],
+        }),
+      ],
+    });
+  }
+
   function ReviewOptions() {
     const { React, jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
     const on = React.useSyncExternalStore(
@@ -353,8 +484,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     );
     const prefs = React.useSyncExternalStore(reviewSettings.subscribe, reviewSettings.get, reviewSettings.get);
     const status = React.useSyncExternalStore(subscribeReviews, getReviewStatus, getReviewStatus);
+    // Loaded on open and every 30 s while open, so a project added in T3 shows up.
     React.useEffect(() => {
-      if (!getReviewStatus().loaded) void loadReviewStatus();
+      void loadReviewStatus();
+      const again = globalThis.setInterval(() => void loadReviewStatus(), 30 * 1000);
+      return () => globalThis.clearInterval(again);
     }, []);
     if (!on) return null;
     const set = (key) => (value) => reviewSettings.set({ [key]: value });
@@ -386,18 +520,18 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         },
         key,
       );
-    const found = status.projects
-      .filter((p) => !p.error)
-      .map(
-        (p) =>
-          `${p.repo ?? p.root.split("/").at(-1)} (${p.source && p.source !== "working tree" ? `worky.json from ${p.source}` : "worky.json"})`,
-      );
+    const usable = status.projects.filter((p) => !p.error && p.repo);
+    const timed = usable.filter((p) => p.config);
+    const others = usable.filter((p) => !p.config);
     const broken = status.projects.filter((p) => p.error);
+    const names = (list) => list.map((p) => p.repo).join(", ") || "none";
     const projectsText = !status.loaded
       ? "Looking for projects…"
       : status.unreachable
         ? "Only in the T3 Code desktop app."
-        : `${found.length ? `${found.length} project${found.length === 1 ? "" : "s"} found: ${found.join(", ")}` : "No project has a worky.json with reviewTimeHours yet."}${broken.length ? ` · ${broken.length} with a worky.json error` : ""}${status.gh ? "" : " · the GitHub CLI (gh) isn't installed"}`;
+        : usable.length === 0
+          ? "No T3 project with a GitHub repository yet."
+          : `With review time: ${names(timed)}. Other: ${names(others)}.${broken.length ? ` ${broken.length} with a worky.json error.` : ""}${status.gh ? "" : " The GitHub CLI (gh) isn't installed."}`;
     const h = { jsx, jsxs };
     const previews = jsx("div", {
       className: "t3x-rr t3x-rr-styles",
@@ -450,8 +584,25 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         jsx("style", { children: reviewViews.CSS }, "css"),
         jsx(
           Row,
-          { title: "Projects", description: projectsText, "data-t3code-extras-review-option": "projects" },
+          {
+            title: "Projects",
+            description: `${projectsText} Each can be switched off, checked on its own interval and have My PRs or not.`,
+            children: usable.length
+              ? jsx("div", {
+                  className: "t3x-rr t3x-rr-plist",
+                  children: [...timed, ...others].map((project) =>
+                    jsx(ProjectRow, { project, prefs }, `${project.repo}|${project.root}`),
+                  ),
+                })
+              : null,
+            "data-t3code-extras-review-option": "projects",
+          },
           "projects",
+        ),
+        toggle(
+          "others",
+          "Include projects without worky.json",
+          "Their review requests show without a countdown: how long ago they were asked, in grey.",
         ),
         jsx(
           Row,
@@ -494,11 +645,42 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           },
           "hours",
         ),
-        choice(
+        jsx(
+          Row,
+          {
+            title: "Check GitHub every",
+            description:
+              "Whole minutes, 1 to 120. Only while T3 Code is in front (then every 15 minutes at most), when it comes back to the front, and on ⟳. One gh call covers every project that is due.",
+            children: jsxs("div", {
+              className: "t3x-rr t3x-rr-mins",
+              children: [
+                jsxs("span", {
+                  children: [
+                    "Projects with review time (worky.json) ",
+                    jsx(MinutesField, {
+                      field: "intervalMinutes",
+                      value: prefs.intervalMinutes,
+                      label: "Projects with review time: check every",
+                      save: (minutes) => reviewSettings.set({ intervalMinutes: minutes }),
+                    }),
+                  ],
+                }),
+                jsxs("span", {
+                  children: [
+                    "Other projects ",
+                    jsx(MinutesField, {
+                      field: "otherIntervalMinutes",
+                      value: prefs.otherIntervalMinutes,
+                      label: "Other projects: check every",
+                      save: (minutes) => reviewSettings.set({ otherIntervalMinutes: minutes }),
+                    }),
+                  ],
+                }),
+              ],
+            }),
+            "data-t3code-extras-review-option": "intervalMinutes",
+          },
           "intervalMinutes",
-          "Check GitHub every",
-          "Also when T3 Code's window comes back to the front, and on ⟳.",
-          reviewSettings.CHOICES.intervalMinutes.map((m) => ({ value: m, label: `${m} min` })),
         ),
       ],
     });
@@ -580,6 +762,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       RestartRow,
       ReviewOptions,
       HoursEditor,
+      ProjectRow,
+      MinutesField,
+      editMinutes,
+      getMinuteDrafts,
+      projectEffective,
       snapshot,
       loadTool,
       saveAutoRestart,

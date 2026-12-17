@@ -171,7 +171,16 @@ export async function selfTestReviewOptions(patchedSource, plan) {
     gh: true,
     hours: { found: true, timeZone: "Europe/London", workingHours: { monday: "09:00-17:00", tuesday: "09:00-17:00" } },
     projects: [
-      { key: "a", root: "/work/storefront", repo: "acme/storefront", error: null, source: "origin/development" },
+      {
+        key: "a",
+        root: "/work/storefront",
+        title: "storefront",
+        repo: "acme/storefront",
+        error: null,
+        source: "origin/development",
+        config: { reviewTimeHours: 8 },
+      },
+      { key: "c", root: "/work/docs", title: "docs", repo: "acme/docs", error: null, source: null, config: null },
       { key: "b", root: "/work/billing", repo: null, error: { message: "worky.json has an error on line 3" } },
     ],
   };
@@ -201,13 +210,14 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         "warnMinutes",
         "hours",
         "intervalMinutes",
+        "others",
       ])
         assert.ok(byKey[key], `a ${key} row`);
       assert.match(
         byKey.projects.props.description,
-        /1 project found: acme\/storefront \(worky\.json from origin\/development\) · 1 with a worky.json error/,
+        /With review time: acme\/storefront\. Other: acme\/docs\. 1 with a worky\.json error\./,
       );
-      assert.match(byKey.hours.props.description, /Mon–Fri 09:00–17:00 · Europe\/London\. In use: Worky's VS Code/);
+      assert.match(byKey.hours.props.description, /Mon–Tue 09:00–17:00 · Europe\/London\. In use: Worky's VS Code/);
       assert.equal(byKey.hours.props["data-t3code-extras-hours-source"], "vscode");
       // Four previews; picking one saves it.
       const previews = byKey.style.props.children.props.children;
@@ -217,10 +227,54 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       );
       previews[2].props.onClick();
       assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).style, "pill");
-      const interval = byKey.intervalMinutes.props.control;
-      assert.equal(interval.props.value, 5, "GitHub is checked every 5 minutes by default");
-      interval.props.onChange(1);
-      assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).intervalMinutes, 1);
+      const prefsNow = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1") ?? "{}");
+      // Two typed intervals: checked as typed, an inline error, saved only when valid.
+      const fields = byKey.intervalMinutes.props.children.props.children.map((span) => span.props.children[1]);
+      assert.deepEqual(
+        fields.map((f) => [f.props.field, f.props.value]),
+        [
+          ["intervalMinutes", 5],
+          ["otherIntervalMinutes", 15],
+        ],
+        "5 minutes with review time, 15 for the others",
+      );
+      const { editMinutes, getMinuteDrafts, ProjectRow, projectEffective } = client.internals;
+      for (const bad of ["0", "121", "abc", "2.5", ""]) {
+        assert.equal(editMinutes("intervalMinutes", bad, fields[0].props.save), false, `"${bad}" is refused`);
+        assert.ok(getMinuteDrafts().intervalMinutes.error, `"${bad}" shows an error`);
+      }
+      assert.equal(prefsNow().intervalMinutes, 5, "nothing saved while invalid");
+      assert.equal(editMinutes("intervalMinutes", "7", fields[0].props.save), true);
+      assert.equal(getMinuteDrafts().intervalMinutes, undefined, "the error goes");
+      assert.equal(prefsNow().intervalMinutes, 7);
+      editMinutes("otherIntervalMinutes", "30", fields[1].props.save);
+      assert.equal(prefsNow().otherIntervalMinutes, 30);
+      // One row per project: timed first, its source, and its own switches.
+      const list = ReviewOptions().props.children.find((c) => c?.key === "projects").props.children.props.children;
+      assert.deepEqual(
+        list.map((row) => row.props.project.repo),
+        ["acme/storefront", "acme/docs"],
+      );
+      const storefront = ProjectRow(list[0].props);
+      assert.equal(storefront.props["data-t3code-extras-review-project"], "acme/storefront|/work/storefront");
+      assert.match(JSON.stringify(storefront), /acme\/storefront · worky\.json · 8h from origin\/development/);
+      assert.match(JSON.stringify(ProjectRow(list[1].props)), /acme\/docs · no review time/);
+      const [minutes, mineLabel, include] = storefront.props.children[2].props.children;
+      assert.equal(minutes.props.placeholder, "Default (7)");
+      minutes.props.save(3);
+      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].intervalMinutes, 3);
+      assert.equal(projectEffective(status.projects[0], prefsNow()).intervalMinutes, 3, "its own beats the default");
+      minutes.props.save(null);
+      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"], undefined, "empty: the default again");
+      include.props.onCheckedChange(false);
+      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].enabled, false);
+      mineLabel.props.children[1].props.onCheckedChange(false);
+      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].mine, false);
+      // Projects without worky.json follow "Include projects without worky.json".
+      assert.equal(projectEffective(status.projects[1], prefsNow()).enabled, true);
+      assert.equal(projectEffective(status.projects[1], prefsNow()).intervalMinutes, 30);
+      switchOf(byKey.others).props.onCheckedChange(false);
+      assert.equal(projectEffective(status.projects[1], prefsNow()).enabled, false, "others off: not checked");
       // Working hours set here: checked as typed, saved when every field is valid, then in use.
       const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
       const { editHours, resetHours, getDraft, effectiveHours } = client.internals;
@@ -228,7 +282,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         hours: status.hours,
       });
       assert.deepEqual(base.workingHours.monday, "09:00-17:00");
-      assert.equal(base.workingHours.wednesday, "09:00-17:00", "a day Worky doesn't name keeps the default");
+      assert.equal(base.workingHours.wednesday, "", "a day Worky doesn't name is a day off");
       editHours(base, "friday", "9-5");
       assert.match(getDraft().errors.friday, /Friday: "9-5" is not a time range like 09:00-17:00/);
       assert.equal(saved(), null, "not saved while invalid");

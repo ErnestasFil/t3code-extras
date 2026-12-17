@@ -182,3 +182,91 @@ test("my PRs: changes requested, comments, approved, CI failing, waiting", () =>
   assert.equal(waiting.label, "Waiting · 5h 00m");
   assert.match(waiting.detail, /dev-kim has 5h 00m left \(8h\)/);
 });
+
+test("Worky's working hours: a day not named is a day off; unknown days and no hours at all are errors", () => {
+  const s = rules.schedule({ workingHours: { monday: "09:00-17:00" }, timeZone: "UTC" });
+  assert.equal(s.error, null);
+  assert.equal(s.text, "Mon 09:00–17:00 · UTC");
+  // Monday 16:00 + 2h of work: Tuesday to Sunday are off, so the next Monday at 10:00.
+  assert.equal(rules.addWorkingMinutes(s, at("2026-01-12T16:00:00Z"), 120), at("2026-01-19T10:00:00Z"));
+  const unknown = rules.schedule({ workingHours: { funday: "09:00-10:00" }, timeZone: "UTC" });
+  assert.match(unknown.error, /"funday" is not a day/);
+  assert.equal(unknown.text, "Mon–Fri 09:00–17:00 · UTC", "an error: the default hours");
+  const empty = rules.schedule({ workingHours: { monday: "", tuesday: "" }, timeZone: "UTC" });
+  assert.match(empty.error, /no working hours on any day/);
+});
+
+test("labels that differ only by case: the shortest limit wins", () => {
+  const config = { reviewTimeHours: 8, reviewTimeLabels: { Hotfix: 3, hotfix: 2, HOTFIX: 4 } };
+  assert.equal(rules.reviewConfig(config).reviewTimeHours, 8);
+  assert.equal(rules.limitFor(config, ["HotFix"]).hours, 2);
+});
+
+test("a project without review time: no countdown, how long ago it was asked", () => {
+  const s = rules.schedule({ workingHours: ALL_DAY, timeZone: "UTC" });
+  const pr = {
+    labels: [],
+    createdAt: "2026-01-12T09:00:00Z",
+    events: [{ type: "requested", login: "dev-sam", at: "2026-01-12T09:00:00Z" }],
+  };
+  const item = rules.review(pr, {
+    config: null,
+    viewer: "dev-sam",
+    schedule: s,
+    now: at("2026-01-12T11:05:00Z"),
+    warnMinutes: 60,
+  });
+  assert.equal(item.kind, "untimed");
+  assert.equal(item.urgency, "none", "never amber or overdue");
+  assert.equal(item.countdown, null);
+  assert.equal(rules.timerText(item, s).short, "2h ago");
+  // Ordered after every timed one, the oldest first.
+  const late = rules.review(pr, {
+    config: { reviewTimeHours: 1 },
+    viewer: "dev-sam",
+    schedule: s,
+    now: at("2026-01-12T11:05:00Z"),
+    warnMinutes: 60,
+  });
+  assert.ok(rules.urgencyKey(item) > rules.urgencyKey(late));
+});
+
+test("long waits stay fast: 30 pull requests asked 900 days ago", () => {
+  const now = at("2026-12-17T12:00:00Z");
+  const prs = Array.from({ length: 30 }, (_, i) => {
+    const asked = new Date(now - (900 * 24 + i * 7) * 3600e3).toISOString();
+    return { labels: [], createdAt: asked, events: [{ type: "requested", login: "dev-sam", at: asked }] };
+  });
+  const timed = (fn) => {
+    const t0 = performance.now();
+    const result = fn();
+    return [performance.now() - t0, result];
+  };
+  // The best of three (the other tests run alongside): a first render with nothing cached, and the
+  // next minute's.
+  let cold = Infinity;
+  let warm = Infinity;
+  let first = null;
+  for (let run = 0; run < 3; run++) {
+    const fresh = createReviewRules();
+    const s = fresh.schedule({ timeZone: "Europe/London" }, "default");
+    const render = (time) =>
+      prs.map((pr) =>
+        fresh.review(pr, {
+          config: { reviewTimeHours: 8 },
+          viewer: "dev-sam",
+          schedule: s,
+          now: time,
+          warnMinutes: 60,
+        }),
+      );
+    const [c, items] = timed(() => render(now));
+    const [w] = timed(() => render(now + 60e3));
+    [cold, warm, first] = [Math.min(cold, c), Math.min(warm, w), items];
+  }
+  assert.ok(first.every((item) => item.urgency === "late"));
+  // About 640 working days each: whole weeks are counted at once, not minute by minute.
+  assert.ok(first[0].countdown.overdueMinutes > 600 * 480);
+  assert.ok(cold < 30, `first render took ${cold.toFixed(1)} ms`);
+  assert.ok(warm < 10, `the next minute took ${warm.toFixed(1)} ms`);
+});

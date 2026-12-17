@@ -252,14 +252,22 @@ export async function selfTestReviewService(patchedSource) {
     assert.deepEqual(fake.calls.exec[0].args.slice(0, 3), ["api", "graphql", "-i"]);
     assert.equal(fake.calls.exec[0].options.env.GH_PROMPT_DISABLED, "1");
     assert.deepEqual(
-      answer.projects.map((p) => [path.basename(p.root), p.repo, Boolean(p.error), p.source]),
+      answer.projects.map((p) => [path.basename(p.root), p.repo, Boolean(p.error), p.source, p.intervalMinutes]),
       [
-        ["storefront", REPO, false, "working tree"],
-        ["billing", null, true, null],
-        ["legacy", "acme/legacy", false, "origin/development"],
+        ["storefront", REPO, false, "working tree", 5],
+        ["billing", "acme/billing", true, null, 15],
+        ["docs", "acme/docs", false, null, 15],
+        ["legacy", "acme/legacy", false, "origin/development", 5],
       ],
+      "projects without review time are included, on the 15-minute default",
     );
-    assert.equal(answer.projects[2].config.reviewTimeHours, 4, "worky.json from origin/development");
+    assert.equal(answer.projects[3].config.reviewTimeHours, 4, "worky.json from origin/development");
+    assert.equal(answer.projects[2].config, null);
+    const asked = fake.calls.exec[0].args
+      .filter((arg) => /^r\d+=/.test(arg))
+      .map((arg) => arg.split(" ")[0].replace(/^r\d+=repo:/, ""))
+      .sort();
+    assert.deepEqual(asked, [REPO, "acme/docs", "acme/legacy"].sort(), "one query; the broken project isn't asked");
     assert.match(answer.projects[1].error.message, /worky\.json/);
     assert.equal(answer.projects[0].config.reviewTimeHours, 8);
     assert.deepEqual(
@@ -491,7 +499,7 @@ export function fakeAnswer(now = Date.now()) {
             fakePullRequest({
               number: 412,
               title: "Fix checkout rounding",
-              requestedAt: hoursAgo(1),
+              requestedAt: hoursAgo(1.25),
               labels: ["Hotfix"],
             }),
           ),
@@ -592,7 +600,9 @@ export async function selfTestReviews(patchedSource, plan) {
       report.push("pop-ups: ok");
     } else
       assert.ok(
-        client.internals.getLocal().fired[`https://github.com/${REPO}/pull/430@${now - 3600e3}:requested`],
+        Object.keys(client.internals.getLocal().fired).some(
+          (key) => key.startsWith(`https://github.com/${REPO}/pull/430@`) && key.endsWith(":requested"),
+        ),
         "noted",
       );
 

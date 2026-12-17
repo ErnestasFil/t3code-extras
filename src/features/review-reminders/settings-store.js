@@ -17,7 +17,14 @@ export function createReviewSettings() {
     popupsReviews: true,
     popupsMine: true,
     warnMinutes: 60, // the amber threshold
-    intervalMinutes: 5, // how often GitHub is checked
+    // How often GitHub is checked, in whole minutes (1–120): projects with review time, the others.
+    intervalMinutes: 5,
+    otherIntervalMinutes: 15,
+    others: true, // projects without a worky.json review time are included (each can be switched)
+    // A project's own settings, keyed "<owner/name>|<workspace root>" (so they survive a new T3
+    // project or thread id): { enabled?, intervalMinutes?, mine?, seenAt }. Missing keys follow the
+    // defaults above; a project not seen for 30 days loses its entry.
+    projects: {},
     // Working hours set in Labs: { timeZone, workingHours: { monday: "09:00-17:00", ... } } in
     // Worky's format, or null to use Worky's VS Code settings (or the default).
     hours: null,
@@ -33,7 +40,29 @@ export function createReviewSettings() {
     style: ["stripe", "deadline", "pill", "bar"],
     team: ["rows", "folded", "hide"],
     warnMinutes: [15, 30, 60, 120, 240],
-    intervalMinutes: [1, 2, 5],
+  };
+  const PROJECT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+  const isMinutes = (value) => Number.isInteger(value) && value >= 1 && value <= 120;
+  // "" -> null (the default), "7" -> 7; anything else -> an error message. For the Labs fields.
+  function parseMinutes(text) {
+    const value = String(text ?? "").trim();
+    if (value === "") return { value: null };
+    if (!/^\d+$/.test(value)) return { error: "Whole minutes, like 5" };
+    const n = Number(value);
+    return isMinutes(n) ? { value: n } : { error: "From 1 to 120 minutes" };
+  }
+  const cleanProjects = (value) => {
+    const out = {};
+    if (!value || typeof value !== "object") return out;
+    for (const [key, entry] of Object.entries(value).slice(0, 200)) {
+      if (!/^[\w.-]+\/[\w.-]+\|\//.test(key) || !entry || typeof entry !== "object") continue;
+      const own = { seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : Date.now() };
+      if (typeof entry.enabled === "boolean") own.enabled = entry.enabled;
+      if (typeof entry.mine === "boolean") own.mine = entry.mine;
+      if (isMinutes(entry.intervalMinutes)) own.intervalMinutes = entry.intervalMinutes;
+      out[key] = own;
+    }
+    return out;
   };
   const listeners = new Set();
   let cached = null;
@@ -46,6 +75,14 @@ export function createReviewSettings() {
       const value = saved[key];
       if (key === "hours") {
         out.hours = cleanHours(value);
+        continue;
+      }
+      if (key === "projects") {
+        out.projects = cleanProjects(value);
+        continue;
+      }
+      if (key === "intervalMinutes" || key === "otherIntervalMinutes") {
+        if (isMinutes(value)) out[key] = value;
         continue;
       }
       if (CHOICES[key] ? CHOICES[key].includes(value) : typeof value === typeof DEFAULTS[key]) out[key] = value;
@@ -74,20 +111,56 @@ export function createReviewSettings() {
   globalThis.window?.addEventListener(CHANGE_EVENT, (event) => changed(event.detail));
   globalThis.window?.addEventListener("storage", (event) => event.key === STORAGE_KEY && changed(null));
 
+  function write(value) {
+    const next = clean(value);
+    try {
+      globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // storage full or blocked: still applies until the app reloads
+    }
+    if (globalThis.window) globalThis.window.dispatchEvent(new globalThis.CustomEvent(CHANGE_EVENT, { detail: next }));
+    else changed(next);
+  }
+
+  // One project's settings: `changes` with undefined to go back to a default.
+  function setProject(key, changes) {
+    const projects = { ...read().projects };
+    const entry = { ...(projects[key] ?? {}), ...changes, seenAt: Date.now() };
+    for (const k of Object.keys(entry)) if (entry[k] === undefined) delete entry[k];
+    if (Object.keys(entry).length === 1) delete projects[key];
+    else projects[key] = entry;
+    write({ ...read(), projects });
+  }
+
+  // The projects T3 has now: their entries are kept (seen at most once a day), the others go
+  // after 30 days.
+  function touchProjects(keys, now = Date.now()) {
+    const present = new Set(keys);
+    const projects = { ...read().projects };
+    let dirty = false;
+    for (const [key, entry] of Object.entries(projects)) {
+      if (present.has(key)) {
+        if (now - entry.seenAt > 24 * 60 * 60 * 1000) {
+          projects[key] = { ...entry, seenAt: now };
+          dirty = true;
+        }
+      } else if (now - entry.seenAt > PROJECT_KEEP_MS) {
+        delete projects[key];
+        dirty = true;
+      }
+    }
+    if (dirty) write({ ...read(), projects });
+  }
+
   return {
     DEFAULTS,
     CHOICES,
+    parseMinutes,
+    setProject,
+    touchProjects,
     get: read,
     set(changes) {
-      const next = clean({ ...read(), ...changes });
-      try {
-        globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // storage full or blocked: still applies until the app reloads
-      }
-      if (globalThis.window)
-        globalThis.window.dispatchEvent(new globalThis.CustomEvent(CHANGE_EVENT, { detail: next }));
-      else changed(next);
+      write({ ...read(), ...changes });
     },
     // For React's useSyncExternalStore (get() returns the same object until something changes).
     subscribe(listener) {
