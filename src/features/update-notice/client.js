@@ -18,6 +18,9 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   // when asked and at most every 10 minutes. With a 5-minute refresh, a new release shows up 10–15
   // minutes after it is published.
   const REFRESH_MS = 5 * 60 * 1000;
+  // The main process offers Restart again if T3 Code hasn't quit after a minute; look a little later
+  // so the button comes back without waiting for the next refresh.
+  const RESTART_RECHECK_MS = 65 * 1000;
 
   let page = null;
   const bindings = () => (page ??= getPage());
@@ -104,6 +107,8 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     setState({ ...before, status: "restarting", error: null });
     try {
       setState((await request("restart", "POST")) ?? { ...before, error: "No answer from T3 Code." });
+      // unref (Node only, as in the tests): a pending re-check alone must not keep a process alive.
+      globalThis.setTimeout(refresh, RESTART_RECHECK_MS)?.unref?.();
     } catch (error) {
       setState({ ...before, error: String(error?.message ?? error) });
     }

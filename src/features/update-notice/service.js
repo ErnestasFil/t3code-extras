@@ -393,20 +393,22 @@ export function createUpdateService(require, config, host, createToolConfig) {
   }
 
   // ---- restarting T3 Code to load an installed update
-  // The same as T3 Code's own "restart to update": Electron's app.relaunch() marks the app to start
-  // again once it exits, and app.quit() goes through T3's normal quit (its before-quit handler shuts
-  // its server, agents and terminals down itself). Nothing is killed.
+  // The same way T3 Code relaunches itself after some settings changes: Electron's app.relaunch()
+  // marks the app to start again once it exits, and app.quit() goes through T3's normal quit (its
+  // before-quit handler shuts its server, agents and terminals down itself). Nothing is killed.
   //
   // The answer goes back to the page first; the quit follows a moment later, so the dialog can show
   // that T3 Code is restarting. If T3 hasn't quit after RESTART_RETRY_MS (its quit was held up), the
-  // button is offered again; a second relaunch() call is harmless.
+  // button is offered again. relaunch() is called once only: each call would start one more instance.
   const RESTART_DELAY_MS = 300;
   const RESTART_RETRY_MS = 60 * 1000;
   let restarting = false;
+  let relaunched = false;
 
   function startRestart() {
     // Only when an installed update waits for it: this endpoint can't be used to quit T3 Code otherwise.
-    if (snapshot().status !== "restart")
+    // "restarting" is accepted too, so a second window's click (or a retried request) gets the same answer.
+    if (!["restart", "restarting"].includes(snapshot().status))
       return json({ error: "there is no installed update waiting for a restart" }, 409);
     if (!restarting) {
       // main.cjs's own require: the electron module of the running app (a fake in the self-tests).
@@ -415,7 +417,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
         return json({ error: "T3 Code can't be restarted from here; quit and reopen it" }, 500);
       restarting = true;
       host.setTimeout(() => {
-        app.relaunch();
+        if (!relaunched) app.relaunch();
+        relaunched = true;
         app.quit();
       }, RESTART_DELAY_MS);
       // unref: this timer alone must not keep a process alive (the self-tests run in apply's).

@@ -167,8 +167,10 @@ test("Restart T3 Code: only after an installed update, POST only, the app's own 
   const answer = await (await restart()).json();
   assert.equal(answer.status, "restarting");
   assert.equal((await s.status()).status, "restarting", "other windows see it too");
-  // A second click while quitting asks once only.
-  await restart();
+  // A second click while quitting (another window, a retried request) gets the same answer and asks once only.
+  const again = await restart();
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).status, "restarting");
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.deepEqual(s.fake.calls.app, ["relaunch", "quit"], "Electron relaunches after T3's own quit");
 });
