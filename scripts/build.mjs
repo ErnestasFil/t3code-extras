@@ -5,7 +5,8 @@
 // checksum, install.sh, uninstall.sh and INSTALL.txt).
 //
 // The bundle defines __T3CODE_EXTRAS_BUILD__ (see src/build-info.mjs) with the hash of the
-// sources it was built from: patched apps carry it, so an update rebuilds them from their backups.
+// sources and version it was built from: patched apps carry it, so an update rebuilds them from their
+// backups. The first line names the version; the update notice reads it from the installed copy.
 //
 // Not minified: the features inject their client code into T3 Code with Function.prototype.toString,
 // and readable code is easier to check for someone running it on their machine.
@@ -16,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
 import { sourceHash } from "../src/build-info.mjs";
+import { REPOSITORY_URL } from "../src/repository.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
@@ -24,7 +26,7 @@ const outdirFlag = process.argv.indexOf("--outdir");
 const outdir = outdirFlag > 0 ? path.resolve(process.argv[outdirFlag + 1]) : path.join(root, "dist");
 const outfile = path.join(outdir, "t3code-extras.mjs");
 
-const build = { codeHash: sourceHash(path.join(root, "src")), bundled: true, version };
+const build = { codeHash: sourceHash(path.join(root, "src"), version), bundled: true, version };
 await esbuild.build({
   entryPoints: [path.join(root, "bin/t3code-extras.mjs")],
   outfile,
@@ -36,7 +38,7 @@ await esbuild.build({
   external: ["original-fs"],
   define: { __T3CODE_EXTRAS_BUILD__: JSON.stringify(build) },
   banner: {
-    js: `// T3 Code Extras ${version} (${build.codeHash}). https://github.com/ErnestasFil/t3code-extras (MIT)`,
+    js: `// T3 Code Extras ${version} (${build.codeHash}). ${REPOSITORY_URL} (MIT)`,
   },
   legalComments: "eof",
   logLevel: "warning",
