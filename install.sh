@@ -55,7 +55,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # Downloads one release file. The GitHub CLI, signed in, is the fallback when curl can't reach the
-# release (a network that blocks it, or GitHub rate limiting).
+# release (a proxy or network that blocks it, or a passing GitHub failure).
 download() {
   if curl -fsSL "$DOWNLOADS/$1" -o "$work/$1" 2>/dev/null; then return 0; fi
   if command -v gh >/dev/null 2>&1; then
@@ -69,7 +69,7 @@ download() {
   fail "could not download $1 from $DOWNLOADS. Check your internet connection, or install from the release zip."
 }
 
-# From the release zip, the bundle sits next to this script; piped in (curl | bash, gh | bash)
+# From the release zip, the bundle sits next to this script; piped in (curl | bash)
 # there is no such folder, and it is downloaded.
 here=""
 [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ] && here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
