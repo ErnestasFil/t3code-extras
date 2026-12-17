@@ -37,15 +37,15 @@ export async function buildQuickActionsPatch(source, { ownSection = false } = {}
   return { code, plan, report };
 }
 
-// `chatSource`: the chat chunk. The section is only added when the chat chunk can give the block an
-// entry of its own in T3's sortable list; otherwise T3 would list a section that never shows.
+// `chatSource`: the chat chunk. The section is only added when the Quick actions patch, with the
+// block as that section, builds and passes its self-test on it: the same build "quick-actions"
+// makes next, so both apply or neither does (a section alone would be listed but never show).
 export async function buildSectionListPatch(source, { chatSource } = {}) {
-  if (chatSource !== undefined && !planQuickActions(chatSource).sortable)
-    throw new Error("locate: the thread panel's sections don't reach T3 Code's sortable list");
+  if (chatSource !== undefined) await buildQuickActionsPatch(chatSource, { ownSection: true });
   const plan = planSectionList(source);
   const code = applyEdits(source, plan.edits);
   parseModule(code); // throws on a syntax error
-  const report = selfTestSectionList(code, plan);
+  const report = selfTestSectionList(code, plan, source);
   return { code, plan, report };
 }
 

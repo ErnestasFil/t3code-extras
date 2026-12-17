@@ -13,7 +13,7 @@ import {
   quickActionsSectionFeature,
 } from "../../src/features/quick-actions/index.mjs";
 import { CLIENT, SECTION_ID, planQuickActions, planSectionList } from "../../src/features/quick-actions/locate.mjs";
-import { loadSectionList, selfTestSectionList } from "../../src/features/quick-actions/selftest.mjs";
+import { loadSectionList, selfTest, selfTestSectionList } from "../../src/features/quick-actions/selftest.mjs";
 import { features } from "../../src/features/index.mjs";
 
 // T3 Code's threadDetailsItems chunk, shortened: the visibility list, the list of sections, the
@@ -29,8 +29,9 @@ var p={threadDetailsItems:{},threadDetailsOrder:[],threadDetailsUsageEnabled:!1}
 export{c as n,d as o,n as r,u as s,p as t};`;
 
 // The chat chunk: React, the section component, the draft store, React DOM, and the panel whose
-// sections object goes to T3's sortable list (`sortable`) or somewhere else.
-const chat = ({ sortable = true } = {}) => `
+// sections object goes to T3's sortable list (`sortable`) or somewhere else. `list`: the call that
+// gets the sections object; `entries`: more entries in it.
+const chat = ({ sortable = true, list, entries = "" } = {}) => `
 import { j as $, R as Z, D as aS } from "./react.js";
 import { s as Un } from "./store.js";
 function BA(e) { const [o] = Z.useState(!1); return (0, $.jsx)("section", { children: e.children }); }
@@ -50,9 +51,9 @@ function Panel(e) {
   let d = {
     servers: null,
     automations: t === "full" && !e.draftId ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null,
-    tasks: null,
+    tasks: null,${entries}
   };
-  return ${sortable ? "(0, $.jsx)(SortableList, { order: r, blocks: d, density: t })" : '(0, $.jsx)("div", { children: Object.values(d) })'};
+  return ${list ?? (sortable ? "(0, $.jsx)(SortableList, { order: r, blocks: d, density: t })" : '(0, $.jsx)("div", { children: Object.values(d) })')};
 }
 `;
 
@@ -139,12 +140,12 @@ test("the self-test refuses a section list where Quick actions could not be move
   const source = sectionList();
   const plan = planSectionList(source);
   const patched = applyEdits(source, plan.edits).replace("let i=e([...t],t.indexOf(n),t.indexOf(r))", "let i=t");
-  assert.throws(() => selfTestSectionList(patched, plan), /dragging Quick actions would not move it/);
+  assert.throws(() => selfTestSectionList(patched, plan, source), /dragging Quick actions would not move it/);
   const grouped = applyEdits(source, plan.edits).replace(
     `${SECTION_ID}\`,group:null`,
     `${SECTION_ID}\`,group:\`workspace\``,
   );
-  assert.throws(() => selfTestSectionList(grouped, plan), /no grip of its own/);
+  assert.throws(() => selfTestSectionList(grouped, plan, source), /no grip of its own/);
 });
 
 test("with the section list patched, the block is the panel's section of that id, next to Automations", async () => {
@@ -193,4 +194,49 @@ test("the section feature is applied before Quick actions, which then uses it", 
   assert.equal(withSection.plan.ownSection, true);
   const without = await quickActionsFeature.build(chat(), { built: ["usage"] });
   assert.equal(without.plan.ownSection, false);
+});
+
+test("a chat chunk that already has a Quick actions entry gets neither patch", async () => {
+  const source = chat({ entries: `\n    ${SECTION_ID}: null,` });
+  assert.throws(() => planQuickActions(source, { ownSection: true }), /already has a t3codeExtrasQuickActions entry/);
+  // The section list checks the whole Quick actions build, not just where the block would go.
+  await assert.rejects(buildSectionListPatch(sectionList(), { chatSource: source }), /already has/);
+});
+
+test("the sections object handed to a call without `order` is not T3's sortable list", () => {
+  const source = chat({ list: "(0, $.jsx)(SortableList, { blocks: d, density: t })" });
+  assert.equal(planQuickActions(source).sortable, false);
+  assert.throws(() => planQuickActions(source, { ownSection: true }), /sortable list/);
+});
+
+test("a three-argument function with a single indexOf is not taken for the move after a drag", () => {
+  const source = sectionList().replace("function f(e)", "function z(a,b,c){return a.indexOf(b)+c}function f(e)");
+  assert.equal(planSectionList(source).move, "d");
+});
+
+test("the self-test refuses a patched panel whose Quick actions entry shows nothing", async () => {
+  const { code, plan } = await buildQuickActionsPatch(chat(), { ownSection: true });
+  const empty = code.replace(new RegExp(`${SECTION_ID}:t!==\`essential\`\\?.*?:null,`), `${SECTION_ID}:null,`);
+  assert.notEqual(empty, code);
+  await assert.rejects(selfTest(empty, plan), /would not show the block/);
+});
+
+test("the self-test refuses a move of another section that shifts Quick actions", () => {
+  const source = sectionList();
+  const plan = planSectionList(source);
+  // Moving any other section moves the first one (Quick actions, once dragged to the top) instead.
+  const patched = applyEdits(source, plan.edits).replace(
+    "let i=e([...t],t.indexOf(n),t.indexOf(r))",
+    `let i=n===\`${SECTION_ID}\`?e([...t],t.indexOf(n),t.indexOf(r)):e([...t],0,t.indexOf(r))`,
+  );
+  assert.throws(() => selfTestSectionList(patched, plan, source), /moving another section would move Quick actions/);
+});
+
+test("the self-test refuses an order T3 without t3code-extras would read differently", () => {
+  const source = sectionList();
+  const plan = planSectionList(source);
+  const patched = applyEdits(source, plan.edits);
+  // As if the original reader kept unknown ids: a saved Quick actions would stay in T3's order.
+  const keepsUnknown = source.replace("e.threadDetailsOrder.filter(e=>l.includes(e))", "e.threadDetailsOrder");
+  assert.throws(() => selfTestSectionList(patched, plan, keepsUnknown), /without t3code-extras/);
 });

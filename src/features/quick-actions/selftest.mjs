@@ -339,7 +339,8 @@ export function loadSectionList(patchedSource, plan) {
 }
 
 // Self-test of the patched section list: Quick actions is a section T3 Code can move and remembers.
-export function selfTestSectionList(patchedSource, plan) {
+// `originalSource`: the unpatched chunk, i.e. T3 Code without t3code-extras.
+export function selfTestSectionList(patchedSource, plan, originalSource) {
   const { sections, normalize, move } = loadSectionList(patchedSource, plan);
   const ids = sections.map((s) => s.id);
   const others = ids.filter((id) => id !== SECTION_ID);
@@ -377,10 +378,13 @@ export function selfTestSectionList(patchedSource, plan) {
   // Another section dragged: Quick actions keeps its place relative to the rest.
   const draggedOther = move(dragged, others[0], others.at(-1));
   assert.equal(draggedOther[0], SECTION_ID, "self-test: moving another section would move Quick actions");
-  // Without t3code-extras (T3 reads an order with an id it doesn't know): the others are unchanged.
+  // Without t3code-extras, T3 reads an order with an id it doesn't know: it drops that id and keeps
+  // the others where they were.
+  const withoutExtras = loadSectionList(originalSource, plan).normalize(settings(dragged));
   assert.deepEqual(
+    withoutExtras,
     dragged.filter((id) => id !== SECTION_ID),
-    normalize(settings(dragged)).filter((id) => id !== SECTION_ID),
+    "self-test: without t3code-extras, the order saved with Quick actions would break the other sections' order",
   );
   return [`section list: Quick actions is a movable section (${ids.length} sections), its place is saved: ok`];
 }
