@@ -22,11 +22,16 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const os = require("node:os");
   const path = require("node:path");
 
-  // Six checks an hour stay far below GitHub's 60 unauthenticated requests per hour per address,
-  // and a new release shows up within minutes.
+  // The least time between two checks, not a schedule: a check only runs when the sidebar asks
+  // (every five minutes). Six an hour per T3 Code; GitHub's limit of 60 unauthenticated requests an
+  // hour is shared by everything on the same address (an office network, a VPN).
   const CHECK_EVERY_MS = 10 * 60 * 1000;
   // After a failed check (offline, rate limited): longer, so a rate limit has time to reset.
   const RETRY_AFTER_MS = 30 * 60 * 1000;
+  // GitHub reports when its rate limit resets; the public API is left alone until then, within these bounds.
+  const RATE_LIMIT_WAIT = { min: 60 * 1000, max: 60 * 60 * 1000 };
+  // After gh said it can't see the repository (not signed in, no access): don't run it again for a while.
+  const GH_BLIND_MS = 6 * 60 * 60 * 1000;
   const REQUEST_TIMEOUT_MS = 15_000;
   const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
   const BUNDLE = "t3code-extras.mjs";
@@ -138,39 +143,62 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const ghCannotSee = (error) =>
     /not logged in|gh auth login|HTTP 40[14]|Not Found|authentication/i.test(`${error?.stderr ?? ""}${error?.message}`);
 
+  // How long GitHub asks to wait after a rate-limited answer (retry-after, or the limit's reset time).
+  function rateLimitWait(response, now) {
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
+    const wait = retryAfter > 0 ? retryAfter * 1000 : reset > now ? reset - now : RETRY_AFTER_MS;
+    return Math.min(RATE_LIMIT_WAIT.max, Math.max(RATE_LIMIT_WAIT.min, wait));
+  }
+
   // The latest release, or null when there is none we can see (no release yet, or a repository it
   // can't see). Throws on anything passing (offline, rate limited, GitHub failing): the check then
-  // counts as failed, keeps what it knew and is tried again sooner.
-  async function latestRelease() {
-    const api = `https://api.github.com/repos/${config.repository}/releases/latest`;
-    const response = await fetchWithTimeout(api, {
-      headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
-    });
-    if (response.ok) return parseRelease(await response.json(), "public");
-    // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are the signed-out rate limit.
-    // The GitHub CLI may still see it.
-    const unseen = response.status === 404 || response.status === 401;
-    if (!unseen && response.status !== 403 && response.status !== 429)
-      throw new Error(`GitHub answered ${response.status}`);
-    const gh = findGh();
+  // counts as failed, keeps what it knew and is tried again after RETRY_AFTER_MS.
+  // `pauses` ({ publicUntil, ghUntil }) is updated in place and kept with the cache:
+  //  - publicUntil: GitHub said its unauthenticated limit is used up. Asking again before it resets
+  //    would only keep the shared limit at zero for everyone on the same address.
+  //  - ghUntil: gh said it can't see the repository; spawning it every check would gain nothing.
+  async function latestRelease(pauses) {
+    const now = Date.now();
+    let unseen = false;
+    if (!(pauses.publicUntil > now)) {
+      const api = `https://api.github.com/repos/${config.repository}/releases/latest`;
+      const response = await fetchWithTimeout(api, {
+        headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
+      });
+      if (response.ok) return parseRelease(await response.json(), "public");
+      // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are the
+      // signed-out rate limit. The GitHub CLI may still see it.
+      unseen = response.status === 404 || response.status === 401;
+      const limited = response.status === 403 || response.status === 429;
+      if (!unseen && !limited) throw new Error(`GitHub answered ${response.status}`);
+      if (limited) pauses.publicUntil = now + rateLimitWait(response, now);
+    }
+    const gh = pauses.ghUntil > now ? null : findGh();
     if (!gh) {
       if (unseen) return null;
-      throw new Error(`GitHub answered ${response.status} (rate limited)`);
+      throw new Error("GitHub's public API is rate limited");
     }
     try {
       return parseRelease(JSON.parse(await run(gh, ["api", `repos/${config.repository}/releases/latest`])), "gh");
     } catch (error) {
-      if (unseen && ghCannotSee(error)) return null;
+      if (ghCannotSee(error)) {
+        pauses.ghUntil = now + GH_BLIND_MS;
+        if (unseen) return null;
+      }
       throw error;
     }
   }
 
   // ---- the check, cached in memory and on disk (shared by every window, survives restarts)
-  let cache = null; // { checkedAt, release, failed }
+  let cache = null; // { checkedAt, release, failed, publicUntil?, ghUntil? }
   let checking = null;
 
-  function loadCache() {
-    if (cache) return cache;
+  const optionalTime = (value) => (Number.isFinite(value) ? value : undefined);
+
+  // `fresh` re-reads the file: another T3 Code app (each has its own main process) may have checked.
+  function loadCache({ fresh = false } = {}) {
+    if (cache && !fresh) return cache;
     try {
       const saved = JSON.parse(fs.readFileSync(cacheFile(), "utf8"));
       // A file from an older version, edited or damaged, is ignored: the next check rewrites it.
@@ -180,7 +208,13 @@ export function createUpdateService(require, config, host, createToolConfig) {
         saved.repository === config.repository &&
         (saved.release === null || isRelease(saved.release))
       )
-        cache = { checkedAt: saved.checkedAt, release: saved.release, failed: saved.failed === true };
+        cache = {
+          checkedAt: saved.checkedAt,
+          release: saved.release,
+          failed: saved.failed === true,
+          publicUntil: optionalTime(saved.publicUntil),
+          ghUntil: optionalTime(saved.ghUntil),
+        };
     } catch {
       // no cache yet
     }
@@ -200,13 +234,21 @@ export function createUpdateService(require, config, host, createToolConfig) {
   }
 
   function check() {
-    const saved = loadCache();
     // A time in the future (the clock was changed) counts as stale, or checks would stop.
-    const age = saved && saved.checkedAt <= Date.now() ? Date.now() - saved.checkedAt : Infinity;
-    if (age < (saved?.failed ? RETRY_AFTER_MS : CHECK_EVERY_MS)) return Promise.resolve(saved);
-    checking ??= latestRelease()
-      .then((release) => saveCache({ checkedAt: Date.now(), release, failed: false }))
-      .catch(() => saveCache({ checkedAt: Date.now(), release: saved?.release ?? null, failed: true }))
+    const due = (entry) => {
+      if (!entry || entry.checkedAt > Date.now()) return true;
+      return Date.now() - entry.checkedAt >= (entry.failed ? RETRY_AFTER_MS : CHECK_EVERY_MS);
+    };
+    let saved = loadCache();
+    if (due(saved)) saved = loadCache({ fresh: true });
+    if (!due(saved)) return Promise.resolve(saved);
+    // Expired pauses are dropped, so they don't linger in the file.
+    const pauses = {};
+    if (saved?.publicUntil > Date.now()) pauses.publicUntil = saved.publicUntil;
+    if (saved?.ghUntil > Date.now()) pauses.ghUntil = saved.ghUntil;
+    checking ??= latestRelease(pauses)
+      .then((release) => saveCache({ checkedAt: Date.now(), release, failed: false, ...pauses }))
+      .catch(() => saveCache({ checkedAt: Date.now(), release: saved?.release ?? null, failed: true, ...pauses }))
       .then(() => cache)
       .finally(() => (checking = null));
     return checking;
