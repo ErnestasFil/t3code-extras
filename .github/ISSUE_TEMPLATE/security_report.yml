@@ -1,0 +1,32 @@
+name: Security report
+description: A security problem in T3 Code Extras.
+labels: [security]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Don't paste anything private (tokens, account names, prompts, file paths with your name).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What did you find?
+      description: What an attacker could do, and under which conditions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: T3 Code Extras, T3 Code Nightly and macOS.
+      placeholder: T3 Code Extras 0.1.1, T3 Code 0.1.17-nightly…, macOS 26.2
+    validations:
+      required: true
