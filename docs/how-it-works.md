@@ -1,0 +1,39 @@
+# How it works, safety and privacy
+
+[Back to README](../README.md)
+
+## How it works
+
+- T3 Code's interface is JavaScript inside the app (`app.asar`). T3 Code Extras finds the right places in it by
+  structure, not by names (those change every build), adds the extras and writes the archive back.
+- Each feature checks itself on the patched code first. If a T3 Code build changed too much, that feature is
+  skipped and T3 Code keeps working without it.
+- The app's integrity check is updated along with the patch, so macOS keeps opening it.
+- T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch
+  agent) re-applies the extras and shows a notification: restart T3 Code to load them. **Restart T3 Code
+  automatically** can do that restart for you; see [Automatic restart](features/update-notice.md#automatic-restart).
+
+## Safety
+
+- **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
+  puts it back.
+- **Small footprint.** It only touches:
+  - T3 Code's app files,
+  - its own folder `~/.t3code-extras`,
+  - one launch agent file, `~/Library/LaunchAgents/dev.t3code-extras.apply.plist`.
+- Quick actions, the feature switches and the Review reminders options are saved in T3 Code's own settings
+  storage. The restart setting is in `~/.t3code-extras/config.json`.
+- Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
+
+## Privacy
+
+Nothing about you leaves your Mac. No telemetry, no accounts. The only network requests are these:
+
+- **Releases from GitHub**: the install and uninstall scripts, the update check and the download when you click
+  Update. See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
+  off in Settings → Labs → T3 Code Extras and no check is made at all.
+- **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
+  projects that are switched on in Labs. With none, or with the feature off, `gh` is never run. See
+  [How often GitHub is asked](features/review-reminders.md#how-often-github-is-asked).
+
+[Back to README](../README.md)

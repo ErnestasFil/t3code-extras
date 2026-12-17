@@ -1,0 +1,278 @@
+# Review reminders
+
+[Back to README](../../README.md)
+
+**Reviews** at the top of the sidebar lists the pull requests waiting for your review. Projects that use
+[Worky](https://github.com/Luksys3/worky)'s review time get a countdown in working hours. **My PRs**, under it,
+lists your own pull requests that need you.
+
+It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`).
+
+<img src="../images/review-reminders-mockup-sidebar.png" width="480" alt="Design mockup of the Reviews section: rows grouped by project, with green, amber and red countdowns">
+
+_Design mockup with made-up data. The app follows it closely, but the notes in the picture were written before the
+feature was built: where they differ, this page is right._
+
+## Contents
+
+- [Where to turn it on or off](#where-to-turn-it-on-or-off)
+- [Which projects take part](#which-projects-take-part)
+- [The worky.json rules](#the-workyjson-rules)
+- [Working hours](#working-hours)
+- [The Reviews section](#the-reviews-section)
+- [My PRs](#my-prs)
+- [Pop-ups](#pop-ups)
+- [Options in Labs](#options-in-labs)
+- [How often GitHub is asked](#how-often-github-is-asked)
+- [GitHub cost](#github-cost)
+- [Problems and messages](#problems-and-messages)
+- [Known limits](#known-limits)
+
+## Where to turn it on or off
+
+Settings → Labs → T3 Code Extras → **Review reminders**. It is on by default. Its options sit right under the
+switch (see [Options in Labs](#options-in-labs)). With the feature off, `gh` is never run.
+
+## Which projects take part
+
+- Every T3 project whose folder is a git checkout with a GitHub remote: `origin`, or else the first GitHub remote.
+- Projects whose repository has a `worky.json` with `reviewTimeHours` get the countdown.
+- Projects on GitHub without review time are shown too, unless you turn **Include projects without worky.json**
+  off in Labs. Their requests have a grey stripe and how long ago they were asked, never amber or overdue, and they
+  get only the "review requested" pop-up. They come after the projects with review time. My PRs works for them as
+  usual.
+- Settings are per GitHub repository, however many T3 projects it has (worktree projects included). Whether a
+  repository has review time is decided per repository too, so a worktree project on a branch without
+  `worky.json` follows its repository.
+- With no T3 project on GitHub, the section is hidden. Labs says so instead.
+
+## The worky.json rules
+
+The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time). They are reimplemented from that
+description; no Worky code is used.
+
+A `worky.json` at the root of the repository, for example in `acme/storefront`:
+
+```json
+{
+  "baseBranch": "development",
+  "reviewTimeHours": 8,
+  "reviewTimeLabels": { "P0 Critical": 1, "P1 Urgent": 4 }
+}
+```
+
+- `reviewTimeHours`: the hours of working time to review a pull request. It must be a positive number.
+- `reviewTimeLabels` (optional): `{ "label": hours }`, its own limit for a pull request with that label.
+  - When several of a pull request's labels match, the shortest limit wins.
+  - Case is ignored. Labels that differ only by case count as one, with the shortest limit.
+  - A matching label's limit is used even when it's longer than `reviewTimeHours`.
+- Only the label that set the limit is shown on the row. Pull requests on the default limit show no label. The
+  hover card shows all labels.
+
+### The base-branch fallback
+
+If the checked-out branch's `worky.json` is missing or has no `reviewTimeHours`, the one on the team's base branch
+is used, so a checkout of an older branch still follows the team's rules:
+
+1. `origin/<baseBranch>` when the working tree's `worky.json` names a `baseBranch`;
+2. otherwise the remote's default branch (`origin/HEAD`).
+
+It is read with `git show <ref>:worky.json` from what was last fetched. Nothing is fetched. Any git failure counts
+as "no review time". A working-tree file that has `reviewTimeHours` always wins.
+
+Labs shows which file each project uses, for example "worky.json · 8h from origin/development" or
+"no review time".
+
+## Working hours
+
+The countdown counts working hours only. They come from the first of these that is set:
+
+1. **Labs**: the hours you set under **Working hours** (a time zone and a range per day).
+2. **Worky's VS Code settings**: `worky.reviews.workingHours` and `worky.reviews.timeZone` in the user settings of
+   VS Code, or else VS Code Insiders, or else Cursor. A day that isn't named there is a day off.
+3. **The default**: Monday to Friday 09:00–17:00 in your Mac's time zone.
+
+The format is Worky's: a day is `"09:00-17:00"`, several ranges are `"09:00-12:00, 13:00-17:00"`, and `""` is a
+day off.
+
+- Labs shows which source is in use ("set here", "Worky's VS Code settings" or "the default").
+- The Labs editor has a time zone picker (default: this Mac's zone) and a field per day, Monday to Sunday. It is
+  checked as you type, and saves only when every field is valid. Changes apply right away.
+- **Reset to Worky's settings** (when VS Code has them) or **Reset to default** goes back to the next source.
+- Unknown day names or a week with no working time at all are errors. The default hours are used then.
+- Daylight saving time is handled. Public holidays are not skipped.
+
+## The Reviews section
+
+- Only pull requests that request **your** review count. Drafts don't.
+- Requests that ask only your team are shown without a timer, with a dashed grey stripe. **Team requests** in Labs
+  shows them as rows, folds them into one line (the default) or hides them.
+- The clock starts at the latest request for you, or when the pull request was marked ready if that was later.
+- The stripe is green with time left, amber from **Warn earlier** (default: 1 hour left) and red when overdue.
+- Rows are grouped by project, and the most urgent come first. Collapsed, the header shows the most urgent times.
+- Countdowns are redrawn every minute from what was last fetched. Redrawing asks GitHub nothing.
+- Hovering a row shows the full title, all labels and the exact times.
+
+<img src="../images/review-reminders-mockup-timer-styles.png" width="560" alt="Design mockup of the four timer styles: Bar, Deadline clock, Stripe and Filling pill">
+
+_Design mockup of the four timer styles, with made-up data._
+
+### Clicking a row
+
+- A click opens the pull request's thread: a thread of any T3 project of that repository (worktree projects
+  included) whose folder or branch is the pull request's head branch. With several, the most recently updated one
+  opens.
+  - Archived, deleted and subagent threads don't count.
+  - A pull request from a fork matches a thread only by the pull request's link in it.
+  - A head branch equal to the repository's default branch never matches the project's main folder.
+- Without a thread, T3 Code checks the branch out into a new worktree, runs the project's setup script and opens a
+  new, empty thread on it. This is the same as T3 Code's own pull request checkout, one checkout at a time per
+  folder. If the checkout fails, you get a new worktree draft on the head branch and a message that says so. For
+  a fork, the message only explains.
+- Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
+
+## My PRs
+
+<img src="../images/review-reminders-mockup-my-prs.png" width="480" alt="Design mockup of My PRs under Reviews, with Changes requested, New comments, Approved and CI failing rows">
+
+_Design mockup with made-up data. Unlike the picture, merged pull requests and those only waiting for a review
+are not listed (see below)._
+
+My PRs lists only your open pull requests that need you:
+
+- changes requested,
+- new comments (ones you haven't seen),
+- CI failing,
+- merge conflicts,
+- approved: until you open its thread or mark it seen. Something new (a new approval, comment, CI failure or
+  conflict) brings it back.
+
+Hidden:
+
+- pull requests that are just waiting for a review, unless **Also show PRs waiting for review** is on in Labs
+  (it is off by default);
+- merged and closed pull requests, always.
+
+New comments still count while a pull request is hidden. With nothing to do the header says "nothing to do ✓",
+and projects with no rows left disappear.
+
+Its row menu has **Open thread** (or **New thread**), **Send review comments to thread**, **Open on GitHub** and
+**Mark as seen**. **Send review comments to thread** fetches the reviewers' comments in full and puts them into the
+thread's composer as a draft, below anything already there. It is never sent for you. Without a thread, the
+comments are copied to the clipboard instead.
+
+My PRs can be turned off in Labs (**Show my PRs**), or per repository.
+
+## Pop-ups
+
+A pop-up in T3 Code, and a macOS notification while T3 Code is in the background, comes once for each of these:
+
+| When                             | Buttons                               |
+| -------------------------------- | ------------------------------------- |
+| A review is requested            | Open thread or New thread, Later      |
+| A review turns amber             | Open thread or New thread, Later      |
+| A review is overdue              | Open thread or New thread, Snooze 1h  |
+| Changes are requested on your PR | Open thread or Open on GitHub, GitHub |
+| Your PR is approved              | Open on GitHub, Later                 |
+| A new comment on your PR         | Open thread or Open on GitHub, Later  |
+
+- Projects without review time only get the "review requested" pop-up.
+- For new comments, only the newest five pop up.
+- Nothing pops up for what was already there when T3 Code started checking.
+- **Pop-ups**, **Pop-ups for reviews** and **Pop-ups for my PRs** in Labs turn them off.
+
+## Options in Labs
+
+All under **Settings → Labs → T3 Code Extras → Review reminders**. Changes apply right away, with no restart.
+
+<img src="../images/review-reminders-mockup-labs.png" width="480" alt="Design mockup of the Review reminders options in Labs">
+
+_Design mockup with made-up data. The final section has more options than the picture: they are all in the table
+below._
+
+| Option                              | Default | What it does                                                                     |
+| ----------------------------------- | ------- | -------------------------------------------------------------------------------- |
+| Include projects without worky.json | On      | The default for repositories without review time, new ones included.             |
+| Projects                            |         | One row per GitHub repository: Check every, My PRs and Show.                     |
+| Timer style                         | Stripe  | Stripe, Deadline clock, Filling pill or Bar, with live previews.                 |
+| Team requests                       | Folded  | Rows, Folded or Hide.                                                            |
+| Show my PRs                         | On      | The My PRs list.                                                                 |
+| Also show PRs waiting for review    | Off     | Also your PRs with nothing for you to do yet.                                    |
+| Pop-ups                             | On      | All pop-ups and notifications.                                                   |
+| Pop-ups for reviews                 | On      | Requested, amber and overdue.                                                    |
+| Pop-ups for my PRs                  | On      | When a review or a comment arrives.                                              |
+| Warn earlier                        | 1h left | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.                  |
+| Working hours                       |         | See [Working hours](#working-hours).                                             |
+| Check GitHub every                  | 5 / 15  | Minutes, for projects with review time and for the others. Whole minutes, 1–120. |
+
+### Per-repository settings
+
+The **Projects** list has one row per GitHub repository, however many T3 projects it has. The row's name, icon and
+`worky.json` source come from the main checkout, not a worktree folder, and its subtitle says how many T3 projects
+it covers.
+
+- **Check every**: this repository's own interval. Empty means the default of its group, shown as
+  "5 min · default".
+- **My PRs**: My PRs for this repository.
+- **Show**: off hides the repository from the sidebar and greys out its other settings. A hidden repository is
+  never queried.
+
+New repositories get the defaults, with no restart (Labs reloads its list every 30 seconds). The settings of a
+repository you haven't had for 30 days are removed.
+
+## How often GitHub is asked
+
+- Projects with review time are checked every 5 minutes by default, the others every 15. Both can be changed in
+  Labs, and each repository can have its own interval.
+- Checks run only while a T3 Code window is in front and the sidebar shows. In the background, at most every 15
+  minutes.
+- When a window comes back to the front after being away for at least the shortest interval, it checks the
+  repositories that are at least half way to due.
+- ⟳ in the section header checks now.
+- **Every check is one `gh api graphql` call** for all the repositories that are due. Repositories due soon (within
+  the next quarter of their interval) are taken along, so the intervals line up: with three 5-minute and four
+  15-minute projects, a focused hour makes 13 calls, not 52.
+- Never more than one call a minute. A ⟳ inside that minute waits.
+- At most 25 repositories go in one call. The most overdue go first; the rest wait for the next minute.
+- Review comments are fetched in full only when you send them to a thread.
+- Git facts of a project (remote, `worky.json`, default branch) are kept for 5 minutes, or until `worky.json`
+  changes.
+
+## GitHub cost
+
+The calls count against your own GitHub API limit (GraphQL points), as the GitHub CLI's login is yours. Measured
+with `rateLimit(dryRun: true)` on a public repository:
+
+| Repositories in one call  | With My PRs      | Without My PRs |
+| ------------------------- | ---------------- | -------------- |
+| 1                         | 3 points         | 1 point        |
+| 25                        | 63 points        | 23 points      |
+| 10, 3 of them with My PRs | 14 points in all | —              |
+
+GitHub's limit is 5,000 points an hour. When close to it (under a fifth left, or less than ten times the next
+check's cost), or after a rate-limited answer, it waits for GitHub's reset time, and the section shows **Retry at
+HH:MM**.
+
+Only the GitHub repositories of your T3 projects that are switched on in Labs are asked about. With none, or with
+the feature off, `gh` is never run.
+
+## Problems and messages
+
+These show as a note in the section. The rest of the section keeps working.
+
+- **GitHub CLI isn't signed in**: run `gh auth login` in a terminal, then **Retry**.
+- **GitHub CLI isn't installed**: install it from [cli.github.com](https://cli.github.com).
+  After either of these it waits 2 minutes before it asks again.
+- **Rate limited**: see [GitHub cost](#github-cost).
+- **A broken `worky.json`**: the note names the project and line, with **Open file**. Other projects still work.
+
+## Known limits
+
+- Public holidays are not skipped.
+- Only `gh` is used. Without it, or signed out, there is nothing to show.
+- Base-branch `worky.json` files are read from what was last fetched. Run `git fetch` to pick up a change.
+- Clicking a row without a thread relies on T3 Code's own pull request checkout. If a T3 Code build changes it,
+  you get a worktree draft instead.
+- A T3 Code pop-up has at most two buttons. **Open on GitHub** is always in the row menu.
+
+[Back to README](../../README.md)
