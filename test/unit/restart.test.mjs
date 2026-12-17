@@ -246,7 +246,17 @@ const NEW_MAIN = { ...MAIN, pid: 20, startedAt: NOW };
 
 // `startsOn`: which `open` call (1-based) makes a new main process show up; 0 = none ever does.
 // `registeredFor`: how many checks LaunchServices still lists the old instance after it exited.
-function fakeRestart({ quits = true, opens = true, startsOn = 1, registeredFor = 0, leftovers = [] } = {}) {
+// `staleMain`: the old main process still shows in the table after it exited (a slow `ps`).
+// `userOpens`: the user opens T3 Code themselves as soon as the old one has quit.
+function fakeRestart({
+  quits = true,
+  opens = true,
+  startsOn = 1,
+  registeredFor = 0,
+  leftovers = [],
+  staleMain = false,
+  userOpens = false,
+} = {}) {
   const alive = new Set([MAIN.pid]);
   const calls = [];
   let opened = 0;
@@ -261,7 +271,10 @@ function fakeRestart({ quits = true, opens = true, startsOn = 1, registeredFor =
       },
       processes: () => leftovers,
       // The old main stays in the table until it has quit, as ps would show it.
-      table: () => [...(alive.has(MAIN.pid) ? [MAIN] : []), ...(startsOn && opened >= startsOn ? [NEW_MAIN] : [])],
+      table: () => [
+        ...(alive.has(MAIN.pid) || staleMain ? [MAIN] : []),
+        ...((startsOn && opened >= startsOn) || (userOpens && !alive.has(MAIN.pid)) ? [NEW_MAIN] : []),
+      ],
       terminate: (pid) => {
         calls.push(["SIGTERM", pid]);
         if (quits) alive.delete(pid);
@@ -305,6 +318,23 @@ test("`open` saying it worked is not enough: without a new main process it is tr
   assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [], pid: 20, attempts: 2 });
   assert.equal(fake.calls.filter(([what]) => what === "open").length, 2);
   assert.ok(fake.calls.some(([, line]) => line === "`open` succeeded but T3 Code did not start"));
+});
+
+test("the old main process still listed after it quit is not taken for a restarted T3 Code", async () => {
+  const fake = fakeRestart({ staleMain: true, startsOn: 0 });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), {
+    problem: NOT_REOPENED,
+    leftovers: [],
+    pid: null,
+    attempts: 3,
+  });
+});
+
+test("when the user opens T3 Code during the wait, it is not opened again", async () => {
+  const fake = fakeRestart({ userOpens: true, startsOn: 0 });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [], pid: 20, attempts: 1 });
+  // The one `open` (without -n) only brings the user's T3 Code to the front.
+  assert.equal(fake.calls.filter(([what]) => what === "open").length, 1);
 });
 
 test("when T3 Code never comes back it gives up after three tries and says so", async () => {

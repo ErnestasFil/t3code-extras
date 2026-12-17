@@ -217,6 +217,8 @@ async function waitUntil(done, timeoutMs, wait) {
 }
 
 // Quits T3 Code's main process cleanly and, once it is gone, opens the app again.
+// Worst case about 2.5 minutes (quit 60 s + LaunchServices 10 s + 3 × 25 s, plus the checks
+// themselves). launchd never starts the agent twice at once, so the next run just starts later.
 // Returns { problem: null or why it didn't restart, leftovers: app processes still there after it
 // quit, pid: the new main process's pid (null without one), attempts: how often `open` ran }.
 export async function restartApp(
