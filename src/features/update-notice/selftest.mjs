@@ -35,10 +35,12 @@ export const jsonResponse = (body, status = 200) =>
 
 // What the service gets from T3 Code's main process: `fetch` answers from `routes` (url -> Response
 // or a function returning one; a missing url throws like being offline), a temp folder as
-// ~/.t3code-extras, and a child_process that records calls instead of running anything.
+// ~/.t3code-extras, a child_process that records calls instead of running anything, and an
+// electron whose app records relaunch() and quit() instead of quitting.
 export function fakeMainProcess({ routes = {}, home, run = () => ({ error: new Error("not found") }) } = {}) {
   const realRequire = createRequire(import.meta.url);
-  const calls = { fetch: [], exec: [] };
+  const calls = { fetch: [], exec: [], app: [] };
+  const electron = { app: { relaunch: () => calls.app.push("relaunch"), quit: () => calls.app.push("quit") } };
   const childProcess = {
     execFile(file, args, options, callback) {
       calls.exec.push({ file, args, options });
@@ -66,7 +68,8 @@ export function fakeMainProcess({ routes = {}, home, run = () => ({ error: new E
     clearTimeout,
     Response,
   };
-  const require = (name) => (name === "node:child_process" ? childProcess : realRequire(name));
+  const require = (name) =>
+    name === "node:child_process" ? childProcess : name === "electron" ? electron : realRequire(name);
   return { host, require, calls };
 }
 
@@ -130,6 +133,19 @@ export async function selfTestService(patchedSource, { version }) {
     assert.equal(status.status, "none");
     assert.deepEqual(fake.calls.exec, [], "no process is started while checking without gh");
     report.push("offline: ok");
+
+    // Restart: refused while no installed update waits for it; then relaunch() and quit(), after
+    // the answer.
+    assert.equal((await handler(appRequest("restart", { method: "POST" }))).status, 409, "nothing to restart for");
+    assert.equal((await handler(appRequest("restart"))).status, 404, "POST only");
+    fs.writeFileSync(path.join(home, "t3code-extras.mjs"), `#!/usr/bin/env node\n// T3 Code Extras ${newer} (x). \n`);
+    assert.equal((await handler(appRequest("restart", { headers: {}, method: "POST" }))).status, 403);
+    status = await (await handler(appRequest("restart", { method: "POST" }))).json();
+    assert.equal(status.status, "restarting");
+    assert.deepEqual(fake.calls.app, [], "the answer goes out before the quit");
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.deepEqual(fake.calls.app, ["relaunch", "quit"]);
+    report.push("restart: ok");
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -248,7 +264,22 @@ export async function selfTestNotice(patchedSource, plan) {
     assert.equal(elements(restart).find((e) => typeName(e) === "Icon")?.props.status, "downloaded");
     const restartDialog = Dialog({ open: true, onOpenChange: () => {}, s: client.internals.getState() });
     assert.ok(!elements(restartDialog).some((e) => e.props.children === "Update"), "nothing more to install");
-    assert.match(textOf(restartDialog), /Restart T3 Code/);
+    assert.match(textOf(restartDialog), /stops running agents/, "warns before restarting");
+    const restartButton = elements(restartDialog).find(
+      (e) => typeName(e) === "Button" && e.props.children === "Restart T3 Code",
+    );
+    assert.ok(restartButton, "a Restart T3 Code button");
+    sent.length = 0;
+    globalThis.fetch = async (url, options) => {
+      sent.push({ url, method: options.method, header: options.headers["x-t3code-extras"] });
+      return new Response(JSON.stringify({ t3codeExtrasUpdate: 1, ...available, status: "restarting" }), {
+        headers: { "content-type": "application/json" },
+      });
+    };
+    restartButton.props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(sent, [{ url: `${ROUTE}restart`, method: "POST", header: "1" }]);
+    assert.equal(client.internals.getState().status, "restarting");
     report.push("indicator and dialog: ok");
 
     // A failed install is shown, and can be tried again.

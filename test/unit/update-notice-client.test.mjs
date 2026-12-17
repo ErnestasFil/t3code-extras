@@ -52,3 +52,44 @@ test("only this repository's release pages are linked", () => {
   for (const url of ["https://example.com/", `https://github.com/${REPOSITORY}-fake/x`, "javascript:alert(1)", null])
     assert.equal(link(url), null, String(url));
 });
+
+test("Restart T3 Code: a primary button with a warning, then the main process is asked", async () => {
+  const c = client();
+  const { Dialog, setState, getState } = c.internals;
+  const waiting = { status: "restart", current: "1.0.0", latest: "1.1.0", machine: "Mac", url: null };
+  setState(waiting);
+  const dialog = Dialog({ open: true, onOpenChange: () => {}, s: waiting });
+  const buttons = elements(dialog).filter((e) => e.type?.name === "Button");
+  assert.deepEqual(
+    buttons.map((b) => b.props.children ?? b.props.variant),
+    ["outline", "Restart T3 Code"],
+    "Close stays as the secondary button",
+  );
+  assert.ok(
+    elements(dialog).some((e) => /stops running agents/.test(e.props.children)),
+    "warns first",
+  );
+
+  // Refused: the reason is shown and the button stays.
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ error: "there is no installed update waiting for a restart" }), {
+      status: 409,
+      headers: { "content-type": "application/json" },
+    });
+  await buttons[1].props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(getState().status, "restart");
+  const refused = elements(Dialog({ open: true, onOpenChange: () => {}, s: getState() }));
+  assert.ok(refused.some((e) => /Could not restart: there is no installed update/.test(e.props.children)));
+
+  // Accepted: restarting, both buttons disabled until the app goes away.
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ t3codeExtrasUpdate: 1, ...waiting, status: "restarting" }), {
+      headers: { "content-type": "application/json" },
+    });
+  await c.internals.restartApp();
+  assert.equal(getState().status, "restarting");
+  const restarting = elements(Dialog({ open: true, onOpenChange: () => {}, s: getState() }));
+  assert.ok(restarting.some((e) => e.props.children === "Restarting T3 Code…"));
+  assert.ok(restarting.filter((e) => e.type?.name === "Button").every((b) => b.props.disabled));
+});

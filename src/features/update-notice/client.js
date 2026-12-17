@@ -6,7 +6,9 @@
 // When a newer t3code-extras release exists, an update button like T3 Code's own sits next to it at
 // the bottom of the sidebar. Clicking it opens a dialog in the style of T3's "Update N machines?";
 // Update asks the main process (service.js) to download, verify and install the release. Nothing is
-// installed without that click. Page and main process talk through T3's app protocol (`ROUTE`);
+// installed without that click. Once installed, the same dialog offers Restart T3 Code, which asks
+// the main process to relaunch the app the way T3 relaunches itself after some settings changes. Page and main
+// process talk through T3's app protocol (`ROUTE`);
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
 // fail and nothing is shown.
 export function createUpdateNoticeClient(getPage, flags, config) {
@@ -16,12 +18,16 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   // when asked and at most every 10 minutes. With a 5-minute refresh, a new release shows up 10–15
   // minutes after it is published.
   const REFRESH_MS = 5 * 60 * 1000;
+  // The main process offers Restart again if T3 Code hasn't quit after a minute; look a little later
+  // so the button comes back without waiting for the next refresh.
+  const RESTART_RECHECK_MS = 65 * 1000;
 
   let page = null;
   const bindings = () => (page ??= getPage());
 
   // ---------------------------------------------------------------- state from the main process
-  // { status: none|available|installing|failed|restart, current, latest, url, machine, error } or null
+  // { status: none|available|installing|failed|restart|restarting, current, latest, url, machine, error }
+  // or null
   let state = null;
   const listeners = new Set();
   const setState = (next) => {
@@ -35,15 +41,19 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   const getState = () => state;
 
   // The main process's answer, or null for anything else: T3's own handler answers unknown paths
-  // with its index page.
+  // with its index page. A refusal from the service ({ error }) is thrown, so its reason can be shown.
   async function request(action, method = "GET") {
     const response = await globalThis.fetch(ROUTE + action, {
       method,
       cache: "no-store",
       headers: { "x-t3code-extras": "1" },
     });
-    if (!response.ok || !(response.headers.get("content-type") ?? "").includes("application/json")) return null;
+    if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
     const body = await response.json();
+    if (!response.ok) {
+      if (typeof body?.error === "string") throw new Error(body.error);
+      return null;
+    }
     return body?.t3codeExtrasUpdate === 1 ? body : null;
   }
 
@@ -88,6 +98,22 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     }
   }
 
+  // The main process answers first and quits a moment later; the page goes away with the app. When
+  // it refuses (nothing waits for a restart, or it can't relaunch), the dialog says why and the
+  // button stays.
+  async function restartApp() {
+    if (!state || state.status !== "restart") return;
+    const before = state;
+    setState({ ...before, status: "restarting", error: null });
+    try {
+      setState((await request("restart", "POST")) ?? { ...before, error: "No answer from T3 Code." });
+      // unref (Node only, as in the tests): a pending re-check alone must not keep a process alive.
+      globalThis.setTimeout(refresh, RESTART_RECHECK_MS)?.unref?.();
+    } catch (error) {
+      setState({ ...before, error: String(error?.message ?? error) });
+    }
+  }
+
   // ---------------------------------------------------------------- UI
   let Boundary = null;
   function safely(Component, props) {
@@ -111,16 +137,19 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     return jsx(Boundary, { component: Component, props });
   }
 
-  const SHOWN = ["available", "installing", "failed", "restart"];
+  const SHOWN = ["available", "installing", "failed", "restart", "restarting"];
+  const RESTART_STATES = ["restart", "restarting"];
 
   // The words for a state: { tooltip, title, message }.
   function texts(s) {
     const latest = `t3code-extras v${s.latest}`;
-    if (s.status === "restart")
+    if (RESTART_STATES.includes(s.status))
       return {
-        tooltip: `${latest} installed. Restart T3 Code to load it`,
+        tooltip: s.status === "restarting" ? "Restarting T3 Code…" : `${latest} installed. Restart T3 Code to load it`,
         title: "Restart T3 Code to finish",
         message: `${latest} is installed. T3 Code loads it the next time it starts, like after a T3 Code update.`,
+        // T3's quit stops whatever runs in it; worth saying before the click, not after.
+        warning: "Restarting stops running agents and commands in T3 Code's terminals.",
       };
     return {
       tooltip: s.status === "installing" ? `Installing ${latest}…` : `${latest} available`,
@@ -132,9 +161,9 @@ export function createUpdateNoticeClient(getPage, flags, config) {
 
   function Dialog({ open, onOpenChange, s }) {
     const { jsx, jsxs, Dialog: D, Button } = bindings();
-    const { title, message } = texts(s);
-    const busy = s.status === "installing";
-    const restart = s.status === "restart";
+    const { title, message, warning } = texts(s);
+    const busy = s.status === "installing" || s.status === "restarting";
+    const restart = RESTART_STATES.includes(s.status);
     const cell = (children, className) => jsx("span", { role: "cell", className, children });
     const header = (children) => jsx("span", { role: "columnheader", children });
     const table = jsxs("div", {
@@ -174,18 +203,18 @@ export function createUpdateNoticeClient(getPage, flags, config) {
         }),
       ],
     });
+    const line = (className, children) =>
+      jsx("p", { className: `self-center text-sm max-sm:order-1 max-sm:text-center sm:flex-1 ${className}`, children });
     const status =
       s.status === "failed"
-        ? jsx("p", {
-            className: "self-center text-destructive text-sm max-sm:order-1 max-sm:text-center sm:flex-1",
-            children: `Could not update: ${s.error ?? "unknown error"}`,
-          })
-        : busy
-          ? jsx("p", {
-              className: "self-center text-muted-foreground text-sm max-sm:order-1 max-sm:text-center sm:flex-1",
-              children: "Downloading and installing…",
-            })
-          : null;
+        ? line("text-destructive", `Could not update: ${s.error ?? "unknown error"}`)
+        : s.status === "restart" && s.error
+          ? line("text-destructive", `Could not restart: ${s.error}`)
+          : s.status === "installing"
+            ? line("text-muted-foreground", "Downloading and installing…")
+            : s.status === "restarting"
+              ? line("text-muted-foreground", "Restarting T3 Code…")
+              : null;
     const content = [
       jsxs(D.Header, {
         className: "shrink-0",
@@ -198,7 +227,11 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       }),
       jsxs("div", {
         className: "flex flex-col gap-3 px-6 pb-4",
-        children: [table, jsx("p", { className: "text-muted-foreground text-sm", children: message })],
+        children: [
+          table,
+          jsx("p", { className: "text-muted-foreground text-sm", children: message }),
+          warning ? jsx("p", { className: "text-muted-foreground text-sm", children: warning }) : null,
+        ],
       }),
       jsxs(D.Footer, {
         children: [
@@ -208,7 +241,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
             children: restart ? "Close" : "Cancel",
           }),
           restart
-            ? null
+            ? jsx(Button, { disabled: busy, onClick: () => void restartApp(), children: "Restart T3 Code" })
             : jsx(Button, {
                 disabled: busy,
                 onClick: () => void install(),
@@ -243,7 +276,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     const { tooltip } = texts(s);
     // T3's own update icon: an arrow in a circle when available, its "downloaded" look once installed.
     const icon = jsx(Icon, {
-      status: s.status === "restart" ? "downloaded" : "available",
+      status: RESTART_STATES.includes(s.status) ? "downloaded" : "available",
       downloadPercent: null,
       isCheckAnimating: false,
       onCheckAnimationIteration: () => {},
@@ -282,6 +315,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       texts,
       refresh,
       install,
+      restartApp,
       setState,
       getState,
       start,
