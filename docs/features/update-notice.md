@@ -1,0 +1,70 @@
+# Update notice and restart
+
+[Back to README](../../README.md)
+
+When a new T3 Code Extras release is out, an update button appears at the bottom of the sidebar, next to T3 Code's
+own. One click installs it, and a second one restarts T3 Code to load it. Nothing is installed or restarted until
+you click.
+
+<img src="../images/update-notice-sidebar.png" width="300" alt="Update button at the bottom of the sidebar, with the tooltip t3code-extras v0.2.0 available">
+
+## Where to turn it on or off
+
+- Settings → Labs → T3 Code Extras → **Update notice**. It is on by default. While it is off, no update check is
+  made at all.
+- **Restart T3 Code automatically**, in the same section, is off by default. See
+  [Automatic restart](#automatic-restart).
+
+## Updating from the sidebar
+
+1. Click the update button.
+2. Click **Update**. The release is downloaded, its checksum is checked and it is installed.
+3. Click **Restart T3 Code** in the same dialog. T3 Code quits as usual (running agents and terminal commands
+   stop) and opens again with the new release.
+
+<img src="../images/update-notice-dialog.png" width="400" alt="Update t3code-extras dialog with Cancel and Update">
+
+Running the [install command](../../README.md#install) again also updates.
+
+## The update check
+
+- It runs only while T3 Code is open, about every ten minutes.
+- After a failure it waits half an hour, so a GitHub rate limit can reset.
+- It stays quiet when GitHub can't be reached.
+- If GitHub's public API doesn't answer with a release (rate limited, or no release it can see), it may ask the
+  [GitHub CLI](https://cli.github.com), if installed, and then also download the update with it.
+- It only asks GitHub for the latest release. Nothing about you is sent.
+
+## Automatic restart
+
+T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch agent)
+re-applies the extras and shows a notification: restart T3 Code to load them.
+
+**Restart T3 Code automatically** does that restart for you, after a re-apply and after an update from the sidebar.
+
+<img src="../images/extras-settings-restart.png" width="600" alt="T3 Code Extras section in Labs with the Restart T3 Code automatically switch">
+
+How it behaves:
+
+- The background job checks every two minutes and restarts only when T3 Code is idle:
+  - no agent run is live in T3 Code's own records (read only),
+  - no command is running in one of its terminals,
+  - and you aren't using it (no input for 3 minutes, or another app in front).
+- It asks T3 Code's main process to quit, the same as the Quit menu. T3 Code closes its terminals and server
+  itself. The job waits for it to exit and opens the app again. It never forces anything.
+- It checks that T3 Code really started again and tries a few times. If it still isn't running, you get a
+  notification to open it yourself.
+- Every restart is logged in `~/.t3code-extras/apply.log`.
+- Shells left idle at their prompt in T3 Code's terminals are closed by the restart.
+- If T3 Code stays busy for an hour, or the job can't tell, it doesn't restart and asks you to instead.
+- The setting is kept in `~/.t3code-extras/config.json`, because the background job runs outside T3 Code.
+- Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
+
+## Known limits
+
+- The restart stops running agents and terminal commands, the same as quitting T3 Code. The automatic restart
+  waits for them, the button in the dialog doesn't.
+- The **Restart T3 Code automatically** switch is disabled when T3 Code runs in a browser instead of the desktop
+  app.
+
+[Back to README](../../README.md)
