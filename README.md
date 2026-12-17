@@ -1,3 +1,9 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.svg">
+  <img src="docs/images/banner-light.svg" alt="T3 Code Extras: extra features for the T3 Code desktop app" width="100%">
+</picture>
+
 # T3 Code Extras
 
 Extra features for the [T3 Code](https://t3.codes) desktop app: usage per account, custom time ranges, quick
@@ -75,7 +81,7 @@ switch for each feature, and a change applies right away, in every window.
 - **From the sidebar:** when a release is out, an update button appears at the bottom of the sidebar. Click it,
   then **Update**, then **Restart T3 Code**. Nothing is installed or restarted until you click. See
   [Update notice and restart](docs/features/update-notice.md).
-- **From Terminal:** run the [install command](#t3-code-extras) again.
+- **From Terminal:** run the [install command](#install) again.
 - **After T3 Code updates itself:** the extras are re-applied within a couple of minutes and you get a
   notification to restart T3 Code. **Restart T3 Code automatically** can do the restart for you, once T3 Code is
   idle.
