@@ -171,7 +171,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
     gh: true,
     hours: { found: true, timeZone: "Europe/London", workingHours: { monday: "09:00-17:00", tuesday: "09:00-17:00" } },
     projects: [
-      { key: "a", root: "/work/storefront", repo: "acme/storefront", error: null },
+      { key: "a", root: "/work/storefront", repo: "acme/storefront", error: null, source: "origin/development" },
       { key: "b", root: "/work/billing", repo: null, error: { message: "worky.json has an error on line 3" } },
     ],
   };
@@ -203,8 +203,12 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         "intervalMinutes",
       ])
         assert.ok(byKey[key], `a ${key} row`);
-      assert.match(byKey.projects.props.description, /1 project found: acme\/storefront · 1 with a worky.json error/);
-      assert.match(byKey.hours.props.description, /Mon–Tue 09:00–17:00 · Europe\/London\. From Worky/);
+      assert.match(
+        byKey.projects.props.description,
+        /1 project found: acme\/storefront \(worky\.json from origin\/development\) · 1 with a worky.json error/,
+      );
+      assert.match(byKey.hours.props.description, /Mon–Fri 09:00–17:00 · Europe\/London\. In use: Worky's VS Code/);
+      assert.equal(byKey.hours.props["data-t3code-extras-hours-source"], "vscode");
       // Four previews; picking one saves it.
       const previews = byKey.style.props.children.props.children;
       assert.deepEqual(
@@ -217,6 +221,37 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.equal(interval.props.value, 5, "GitHub is checked every 5 minutes by default");
       interval.props.onChange(1);
       assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).intervalMinutes, 1);
+      // Working hours set here: checked as typed, saved when every field is valid, then in use.
+      const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+      const { editHours, resetHours, getDraft, effectiveHours } = client.internals;
+      const base = effectiveHours(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")), {
+        hours: status.hours,
+      });
+      assert.deepEqual(base.workingHours.monday, "09:00-17:00");
+      assert.equal(base.workingHours.wednesday, "09:00-17:00", "a day Worky doesn't name keeps the default");
+      editHours(base, "friday", "9-5");
+      assert.match(getDraft().errors.friday, /Friday: "9-5" is not a time range like 09:00-17:00/);
+      assert.equal(saved(), null, "not saved while invalid");
+      editHours(base, "friday", "09:00-12:00, 13:00-15:00");
+      assert.deepEqual(getDraft().errors, {});
+      assert.equal(saved().workingHours.friday, "09:00-12:00, 13:00-15:00");
+      assert.equal(saved().timeZone, "Europe/London");
+      editHours(base, "timeZone", "Mars/Olympus");
+      assert.match(getDraft().errors.timeZone, /not a time zone/);
+      editHours(base, "timeZone", "Asia/Tokyo");
+      assert.equal(saved().timeZone, "Asia/Tokyo");
+      const labs = Object.fromEntries(
+        ReviewOptions()
+          .props.children.filter((child) => child.type?.name === "Row")
+          .map((row) => [row.key, row]),
+      ).hours;
+      assert.equal(labs.props["data-t3code-extras-hours-source"], "labs");
+      assert.match(labs.props.description, /Fri 09:00–12:00, 13:00–15:00 · Asia\/Tokyo\. In use: set here/);
+      const editor = labs.props.children;
+      assert.equal(editor.type.name, "HoursEditor");
+      resetHours();
+      assert.equal(saved(), null, "reset: Worky's settings again");
+      assert.equal(getDraft(), null);
       switchOf(byKey.mine).props.onCheckedChange(false);
       assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).mine, false);
       // Review reminders switched off: no options.

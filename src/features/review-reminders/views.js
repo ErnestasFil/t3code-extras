@@ -76,6 +76,14 @@ export function createReviewViews() {
 .t3x-rr-seg button+button{border-left:1px solid var(--border)}
 .t3x-rr-seg .t3x-rr-seg-on{background:var(--secondary);font-weight:600}
 .t3x-rr-sel{background:var(--secondary);color:inherit;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px}
+.t3x-rr-hours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 12px;padding:6px 0 2px}
+.t3x-rr-hours-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted-foreground)}
+.t3x-rr-hours-field .t3x-rr-sel{color:var(--foreground);font-family:var(--font-mono);min-width:0}
+.t3x-rr-hours-bad .t3x-rr-sel{border-color:var(--destructive)}
+.t3x-rr-hours-foot{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px}
+.t3x-rr-hours-foot .t3x-rr-err{color:var(--destructive)}
+.t3x-rr-btn{border:1px solid var(--border);background:var(--secondary);color:inherit;font:inherit;font-size:12px;border-radius:6px;padding:3px 10px;cursor:pointer;flex:none}
+.t3x-rr-btn:disabled{opacity:.5;cursor:default}
 .t3x-rr-head{padding:12px 0 2px;font-weight:600;font-size:14px}
 .t3x-rr-sub{color:var(--muted-foreground);font-size:12.5px;margin-bottom:4px}
 `;

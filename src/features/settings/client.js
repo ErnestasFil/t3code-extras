@@ -17,9 +17,10 @@
 //
 // Under the "Review reminders" switch come its options (config.reviews: { available, route }):
 // `reviewSettings` (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws
-// the timer style previews exactly as the sidebar does. The projects found and where the working
+// the timer style previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working
+// hours typed in. The projects found and where the working
 // hours come from are asked from the review service in T3's main process.
-export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews) {
+export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules) {
   const SECTION_ID = "t3code-extras";
 
   let page = null;
@@ -148,24 +149,174 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     for (const listener of [...reviewListeners]) listener();
   }
 
+  // ---- working hours: Labs (if set) > Worky's VS Code settings > Mon–Fri 09:00–17:00
   const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-  const SHORT_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  // Worky's working hours as one line: "Mon–Fri 09:00–17:00 · Europe/London".
-  function hoursText(hours) {
-    const zone =
-      (hours?.found && typeof hours.timeZone === "string" && hours.timeZone) ||
-      Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (!hours?.found) return `Mon–Fri 09:00–17:00 · ${zone}`;
-    const days = WEEKDAYS.map((day) => String(hours.workingHours?.[day] ?? "").trim());
-    const parts = [];
-    for (let i = 0; i < 7;) {
-      let j = i;
-      while (j + 1 < 7 && days[j + 1] === days[i]) j++;
-      if (days[i])
-        parts.push(`${SHORT_DAYS[i]}${j > i ? `–${SHORT_DAYS[j]}` : ""} ${days[i].replace(/\s*-\s*/g, "–")}`);
-      i = j + 1;
+  const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const systemZone = () => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
     }
-    return `${parts.join(", ") || "no working hours"} · ${zone}`;
+  };
+  const isTimeZone = (zone) => {
+    try {
+      return typeof zone === "string" && zone !== "" && Boolean(new Intl.DateTimeFormat("en-US", { timeZone: zone }));
+    } catch {
+      return false;
+    }
+  };
+
+  // The hours in use, as every field of the editor: { source: labs|vscode|default, timeZone, workingHours }.
+  function effectiveHours(prefs, status) {
+    if (prefs.hours) return { source: "labs", ...prefs.hours };
+    const vscode = status.hours?.found ? status.hours : null;
+    const s = reviewRules.schedule(vscode ? { workingHours: vscode.workingHours, timeZone: vscode.timeZone } : {});
+    // Worky's settings as written; a day they don't name keeps the default (as the countdown does).
+    const written = vscode?.workingHours && typeof vscode.workingHours === "object" ? vscode.workingHours : {};
+    const workingHours = Object.fromEntries(
+      WEEKDAYS.map((day) => [day, typeof written[day] === "string" ? written[day] : reviewRules.DEFAULT_HOURS[day]]),
+    );
+    return { source: s.source === "vscode" ? "vscode" : "default", timeZone: s.timeZone, workingHours };
+  }
+
+  // What the user is typing: { timeZone, workingHours, errors: { [day or "timeZone"]: message } }.
+  // Saved (and applied everywhere at once) whenever every field is valid; an invalid field shows its
+  // error and leaves the last valid hours in use.
+  let hoursDraft = null;
+  const draftListeners = new Set();
+  const subscribeDraft = (listener) => {
+    draftListeners.add(listener);
+    return () => draftListeners.delete(listener);
+  };
+  const getDraft = () => hoursDraft;
+  function setDraft(next) {
+    hoursDraft = next;
+    for (const listener of [...draftListeners]) listener();
+  }
+
+  function validateHours({ timeZone, workingHours }) {
+    const errors = {};
+    if (!isTimeZone(timeZone)) errors.timeZone = `"${timeZone}" is not a time zone`;
+    WEEKDAYS.forEach((day, i) => {
+      try {
+        reviewRules.parseRanges(workingHours[day]);
+      } catch (error) {
+        errors[day] = `${DAY_NAMES[i]}: ${error.message}`;
+      }
+    });
+    if (!Object.keys(errors).length && WEEKDAYS.every((day) => workingHours[day].trim() === ""))
+      errors.all = "Every day is a day off: add working hours to at least one day.";
+    return errors;
+  }
+
+  function editHours(base, field, value) {
+    const current = hoursDraft ?? { timeZone: base.timeZone, workingHours: { ...base.workingHours } };
+    const next =
+      field === "timeZone"
+        ? { ...current, timeZone: value }
+        : { ...current, workingHours: { ...current.workingHours, [field]: value } };
+    const errors = validateHours(next);
+    setDraft({ ...next, errors });
+    if (Object.keys(errors).length === 0)
+      reviewSettings.set({
+        hours: {
+          timeZone: next.timeZone,
+          workingHours: Object.fromEntries(WEEKDAYS.map((day) => [day, next.workingHours[day].trim()])),
+        },
+      });
+  }
+
+  function resetHours() {
+    setDraft(null);
+    reviewSettings.set({ hours: null });
+  }
+
+  function zoneChoices(current) {
+    let zones = [];
+    try {
+      zones = Intl.supportedValuesOf?.("timeZone") ?? [];
+    } catch {
+      zones = [];
+    }
+    return [...new Set([systemZone(), "UTC", current, ...zones].filter(Boolean))].sort((a, b) =>
+      a === systemZone() ? -1 : b === systemZone() ? 1 : a.localeCompare(b),
+    );
+  }
+
+  function HoursEditor({ base, vscodeFound }) {
+    const { React, jsx, jsxs } = bindings();
+    const draft = React.useSyncExternalStore(subscribeDraft, getDraft, getDraft);
+    const values = draft ?? { timeZone: base.timeZone, workingHours: base.workingHours, errors: {} };
+    const errors = values.errors ?? {};
+    const messages = [errors.timeZone, ...WEEKDAYS.map((day) => errors[day]), errors.all].filter(Boolean);
+    const field = (key, label, input) =>
+      jsxs(
+        "label",
+        {
+          className: `t3x-rr-hours-field${errors[key] ? " t3x-rr-hours-bad" : ""}`,
+          children: [jsx("span", { children: label }), input],
+        },
+        key,
+      );
+    return jsxs("div", {
+      className: "t3x-rr t3x-rr-hours",
+      "data-t3code-extras-hours-editor": "",
+      children: [
+        field(
+          "timeZone",
+          "Time zone",
+          jsx("select", {
+            className: "t3x-rr-sel",
+            value: values.timeZone,
+            "aria-invalid": Boolean(errors.timeZone),
+            onChange: (e) => editHours(base, "timeZone", e.target.value),
+            children: zoneChoices(values.timeZone).map((zone) =>
+              jsx("option", { value: zone, children: zone === systemZone() ? `${zone} (this Mac)` : zone }, zone),
+            ),
+          }),
+        ),
+        ...WEEKDAYS.map((day, i) =>
+          field(
+            day,
+            DAY_NAMES[i],
+            jsx("input", {
+              className: "t3x-rr-sel",
+              type: "text",
+              spellCheck: false,
+              placeholder: "day off",
+              value: values.workingHours[day],
+              "aria-invalid": Boolean(errors[day]),
+              "aria-label": `${DAY_NAMES[i]} working hours`,
+              onChange: (e) => editHours(base, day, e.target.value),
+            }),
+          ),
+        ),
+        jsxs("div", {
+          className: "t3x-rr-hours-foot",
+          children: [
+            messages.length
+              ? jsx("div", {
+                  className: "t3x-rr-err",
+                  role: "alert",
+                  children: `${messages.join(" · ")}. Not saved yet.`,
+                })
+              : jsx("div", {
+                  className: "t3x-rr-sub",
+                  children: 'Like Worky: "09:00-12:00, 13:00-17:00"; empty is a day off.',
+                }),
+            jsx("span", { className: "t3x-rr-sp" }),
+            jsx("button", {
+              type: "button",
+              className: "t3x-rr-btn",
+              disabled: base.source !== "labs" && !draft,
+              onClick: resetHours,
+              children: vscodeFound ? "Reset to Worky's settings" : "Reset to default",
+            }),
+          ],
+        }),
+      ],
+    });
   }
 
   const minutesText = (m) => (m < 60 ? `${m}m` : `${m / 60}h`);
@@ -235,7 +386,12 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         },
         key,
       );
-    const found = status.projects.filter((p) => !p.error).map((p) => p.repo ?? p.root.split("/").at(-1));
+    const found = status.projects
+      .filter((p) => !p.error)
+      .map(
+        (p) =>
+          `${p.repo ?? p.root.split("/").at(-1)} (${p.source && p.source !== "working tree" ? `worky.json from ${p.source}` : "worky.json"})`,
+      );
     const broken = status.projects.filter((p) => p.error);
     const projectsText = !status.loaded
       ? "Looking for projects…"
@@ -281,9 +437,13 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         ),
       ),
     });
-    const hoursSource = status.hours?.found
-      ? "From Worky's VS Code settings (worky.reviews.workingHours)."
-      : "The default. Set worky.reviews.workingHours and worky.reviews.timeZone in VS Code to change it.";
+    const hours = effectiveHours(prefs, status);
+    const hoursSource =
+      hours.source === "labs"
+        ? "In use: set here."
+        : hours.source === "vscode"
+          ? "In use: Worky's VS Code settings (worky.reviews.workingHours)."
+          : "In use: the default.";
     return jsxs("div", {
       "data-t3code-extras-review-options": "",
       children: [
@@ -327,7 +487,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           Row,
           {
             title: "Working hours",
-            description: `${hoursText(status.hours)}. ${hoursSource}`,
+            description: `${reviewRules.schedule(hours, hours.source).text}. ${hoursSource} Used for the countdowns; changes apply right away.`,
+            children: jsx(HoursEditor, { base: hours, vscodeFound: Boolean(status.hours?.found) }),
+            "data-t3code-extras-hours-source": hours.source,
             "data-t3code-extras-review-option": "hours",
           },
           "hours",
@@ -400,7 +562,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     );
     // The review reminders' options, right under their switch.
     const reviewIndex = config.switches.findIndex((item) => item.id === "review-reminders" && item.available);
-    if (reviewIndex >= 0 && config.reviews?.available && reviewSettings && reviewViews)
+    if (reviewIndex >= 0 && config.reviews?.available && reviewSettings && reviewViews && reviewRules)
       rows.splice(reviewIndex + 1, 0, safely(ReviewOptions, {}, "review-options"));
     rows.push(jsx(RestartRow, {}, "auto-restart"));
     return jsx(Section, {
@@ -417,12 +579,16 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       Extras,
       RestartRow,
       ReviewOptions,
+      HoursEditor,
       snapshot,
       loadTool,
       saveAutoRestart,
       getTool,
       loadReviewStatus,
-      hoursText,
+      effectiveHours,
+      editHours,
+      resetHours,
+      getDraft,
     },
   };
 }

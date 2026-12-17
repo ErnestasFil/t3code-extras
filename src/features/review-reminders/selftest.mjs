@@ -121,22 +121,33 @@ export function fakeProject(parent, name, { repo = REPO, worky = { reviewTimeHou
 }
 
 // What the service gets from T3 Code's main process: a child_process whose gh answers with `gh`
-// (args -> { stdout, stderr, error }), a temp folder holding a fake gh and VS Code settings, and
-// an electron whose shell records openPath().
-export function fakeMainProcess({ dir, gh = () => ({ stdout: ghOutput(graphqlBody()) }), vscode = null }) {
+// (args -> { stdout, stderr, error }) and whose git answers with `git` (the same, or "real" to run
+// the real git, for tests on real repositories; by default git fails), a temp folder holding a fake
+// gh, a fake git and VS Code settings, and an electron whose shell records openPath().
+export function fakeMainProcess({
+  dir,
+  gh = () => ({ stdout: ghOutput(graphqlBody()) }),
+  git = () => ({ error: new Error("fatal: not a git repository") }),
+  vscode = null,
+}) {
   const realRequire = createRequire(import.meta.url);
-  const calls = { exec: [], openPath: [] };
+  const calls = { exec: [], git: [], openPath: [] };
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const settings = path.join(dir, "vscode-settings.json");
   if (vscode !== null) fs.writeFileSync(settings, vscode);
   else fs.rmSync(settings, { force: true });
   const childProcess = {
     execFile(file, args, options, callback) {
-      calls.exec.push({ file, args, options });
+      if (path.basename(file) === "git") {
+        calls.git.push(args);
+        if (git === "real")
+          return realRequire("node:child_process").execFile("git", args, { ...options, env: process.env }, callback);
+      } else calls.exec.push({ file, args, options });
       Promise.resolve()
-        .then(() => gh(args))
+        .then(() => (path.basename(file) === "git" ? git(args) : gh(args)))
         .then(
           ({ error = null, stdout = "", stderr = "" } = {}) => callback(error, stdout, stderr),
           (error) => callback(error, "", ""),
@@ -145,7 +156,14 @@ export function fakeMainProcess({ dir, gh = () => ({ stdout: ghOutput(graphqlBod
   };
   const electron = { shell: { openPath: async (p) => (calls.openPath.push(p), "") } };
   const host = {
-    process: { env: { PATH: bin, T3CODE_EXTRAS_GH_FOLDERS: "", T3CODE_EXTRAS_VSCODE_SETTINGS: settings } },
+    process: {
+      env: {
+        PATH: bin,
+        T3CODE_EXTRAS_GH_FOLDERS: "",
+        T3CODE_EXTRAS_GIT_FOLDERS: "",
+        T3CODE_EXTRAS_VSCODE_SETTINGS: settings,
+      },
+    },
     setTimeout,
     clearTimeout,
     Response,
@@ -186,10 +204,24 @@ export async function selfTestReviewService(patchedSource) {
     const good = fakeProject(dir, "storefront", { worky: { reviewTimeHours: 8, reviewTimeLabels: { Hotfix: 2 } } });
     const broken = fakeProject(dir, "billing", { repo: "acme/billing", worky: '{ "reviewTimeHours": 8, }' });
     const plain = fakeProject(dir, "docs", { repo: "acme/docs", worky: null });
+    // Checked out on an old branch whose worky.json has no review time; the team's base branch has.
+    const legacy = fakeProject(dir, "legacy", { repo: "acme/legacy", worky: { name: "legacy" } });
+    const baseGit = (args) => {
+      const [, cwd, command, ...rest] = args;
+      if (cwd !== legacy) return { error: new Error("fatal: no such ref") };
+      if (command === "symbolic-ref") return { stdout: "origin/development\n" };
+      if (command === "show" && rest[0] === "origin/development:worky.json")
+        return { stdout: JSON.stringify({ reviewTimeHours: 4 }) };
+      return { error: new Error("fatal: bad revision") };
+    };
     const requestedAt = iso(Date.now() - 3600e3);
     const pr = fakePullRequest({ requestedAt, labels: ["hotfix"] });
 
-    let fake = fakeMainProcess({ dir, gh: () => ({ stdout: ghOutput(graphqlBody({ requests: [pr] })) }) });
+    let fake = fakeMainProcess({
+      dir,
+      gh: () => ({ stdout: ghOutput(graphqlBody({ requests: [pr] })) }),
+      git: baseGit,
+    });
     let handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
     // T3 Code's own requests are untouched; ours need the page's header and origin.
     assert.equal(await (await handler(new Request(`${ORIGIN}/assets/main.js`))).text(), "index");
@@ -205,8 +237,12 @@ export async function selfTestReviewService(patchedSource) {
     report.push("T3 Code's app protocol: ok");
 
     // One gh call for all projects; a broken worky.json is that project's error; projects without
-    // worky.json are left out.
-    const body = { projects: [good, broken, plain].map((root) => ({ key: root, root })), paths: [good], mine: true };
+    // review time are left out; one whose base branch has it uses that.
+    const body = {
+      projects: [good, broken, plain, legacy].map((root) => ({ key: root, root })),
+      paths: [good],
+      mine: true,
+    };
     const answer = await (await handler(appRequest("check", { method: "POST", body }))).json();
     assert.equal(answer.t3codeExtrasReviews, 1);
     assert.equal(answer.status, "ok");
@@ -216,12 +252,14 @@ export async function selfTestReviewService(patchedSource) {
     assert.deepEqual(fake.calls.exec[0].args.slice(0, 3), ["api", "graphql", "-i"]);
     assert.equal(fake.calls.exec[0].options.env.GH_PROMPT_DISABLED, "1");
     assert.deepEqual(
-      answer.projects.map((p) => [path.basename(p.root), p.repo, Boolean(p.error)]),
+      answer.projects.map((p) => [path.basename(p.root), p.repo, Boolean(p.error), p.source]),
       [
-        ["storefront", REPO, false],
-        ["billing", null, true],
+        ["storefront", REPO, false, "working tree"],
+        ["billing", null, true, null],
+        ["legacy", "acme/legacy", false, "origin/development"],
       ],
     );
+    assert.equal(answer.projects[2].config.reviewTimeHours, 4, "worky.json from origin/development");
     assert.match(answer.projects[1].error.message, /worky\.json/);
     assert.equal(answer.projects[0].config.reviewTimeHours, 8);
     assert.deepEqual(

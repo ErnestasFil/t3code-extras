@@ -35,21 +35,16 @@ export function createReviewService(require, config, host, createReviewRules) {
   // GitHub allows 500,000 nodes per query; a repository's searches can reach about 17,000.
   const MAX_REPOS = 25;
   const GH_FOLDERS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+  const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
+  const GIT_TIMEOUT_MS = 10 * 1000;
   const WORKY_FILE = "worky.json";
 
   // ---------------------------------------------------------------- files
   const isAbsolutePath = (p) => typeof p === "string" && p.length > 1 && p.length < 4096 && path.isAbsolute(p);
 
-  // { config } | { config: null } (no review time) | { error: { message, line, file } } | null (no file).
-  function readWorky(root) {
-    const file = path.join(root, WORKY_FILE);
-    let text;
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch (error) {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-      return { error: { message: `worky.json can't be read (${error.code ?? error.message})`, line: null, file } };
-    }
+  // A worky.json's text -> { config, json } | { config: null, json } (no review time) | { error }.
+  // `name` is how the file is called in messages, `file` the path "Open file" opens (or null).
+  function parseWorky(text, name, file) {
     let json;
     try {
       json = JSON.parse(text);
@@ -61,18 +56,57 @@ export function createReviewService(require, config, host, createReviewRules) {
           ? text.slice(0, Number(/position (\d+)/.exec(message)[1])).split("\n").length
           : null);
       return {
-        error: {
-          message: line ? `worky.json has an error on line ${line}` : "worky.json is not valid JSON",
-          line,
-          file,
-        },
+        error: { message: line ? `${name} has an error on line ${line}` : `${name} is not valid JSON`, line, file },
       };
     }
     try {
-      return { config: reviewConfig(json) };
+      return { config: reviewConfig(json), json };
     } catch (error) {
-      return { error: { message: `worky.json: ${error.message}`, line: null, file } };
+      return { error: { message: `${name}: ${error.message}`, line: null, file } };
     }
+  }
+
+  // The working tree's worky.json: as parseWorky, or null when there is none.
+  function readWorky(root) {
+    const file = path.join(root, WORKY_FILE);
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      return { error: { message: `worky.json can't be read (${error.code ?? error.message})`, line: null, file } };
+    }
+    return parseWorky(text, WORKY_FILE, file);
+  }
+
+  // The branch the team's worky.json is on: origin/<baseBranch> when the working tree's worky.json
+  // names one, otherwise the remote's default branch (origin/HEAD). Local refs only: nothing is
+  // fetched. Null when git can't tell (no remote, no origin/HEAD, no git).
+  async function baseRef(root, remote, baseBranch) {
+    if (typeof baseBranch === "string" && /^[\w./-]+$/.test(baseBranch) && !baseBranch.startsWith("-"))
+      return `${remote}/${baseBranch}`;
+    const symbolic = await git(root, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`]);
+    if (symbolic) return symbolic;
+    return (await git(root, ["rev-parse", "--abbrev-ref", "--verify", "--quiet", `${remote}/HEAD`])) || null;
+  }
+
+  // The project's review settings: the working tree's worky.json when it has reviewTimeHours,
+  // otherwise the one on the remote's base branch (`git show <ref>:worky.json`), so a checkout of
+  // an older branch still follows the team's rules. Any git failure means "no settings there".
+  //   { config, source } | { error } | null (no review time anywhere)
+  async function projectWorky(root) {
+    const local = readWorky(root);
+    if (local?.error) return local;
+    if (local?.config) return { config: local.config, source: "working tree" };
+    const remote = repositoryOf(root).remote ?? null;
+    if (!remote) return null;
+    const ref = await baseRef(root, remote, local?.json?.baseBranch);
+    if (!ref) return null;
+    const text = await git(root, ["show", `${ref}:${WORKY_FILE}`]);
+    if (text === null) return null;
+    const base = parseWorky(text, `${WORKY_FILE} on ${ref}`, null);
+    if (base.error) return base;
+    return base.config ? { config: base.config, source: ref } : null;
   }
 
   // The folder git keeps a checkout's data in: <dir>/.git, or the one a worktree's .git file names.
@@ -143,7 +177,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     const ordered = [...remotes.filter((r) => r.name === "origin"), ...remotes.filter((r) => r.name !== "origin")];
     for (const remote of ordered) {
       const repo = githubRepo(remote.url);
-      if (repo) return { repo };
+      if (repo) return { repo, remote: remote.name };
     }
     return { error: "it has no GitHub remote" };
   }
@@ -211,6 +245,44 @@ export function createReviewService(require, config, host, createReviewRules) {
       }
     }
     return null;
+  }
+
+  function findTool(name, folders) {
+    const all = [...String(host.process.env.PATH || "").split(":"), ...folders].filter((f) => path.isAbsolute(f));
+    for (const folder of all) {
+      const file = path.join(folder, name);
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      } catch {
+        // not here
+      }
+    }
+    return null;
+  }
+
+  // git's output (trimmed for one-line answers), or null when it fails. Never prompts, never locks.
+  async function git(cwd, args) {
+    const file = findTool("git", host.process.env.T3CODE_EXTRAS_GIT_FOLDERS?.split(":") ?? GIT_FOLDERS);
+    if (!file) return null;
+    const result = await new Promise((resolve) => {
+      try {
+        childProcess.execFile(
+          file,
+          ["-C", cwd, ...args],
+          {
+            timeout: GIT_TIMEOUT_MS,
+            maxBuffer: 1024 * 1024,
+            env: { ...host.process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+          },
+          (error, stdout) => resolve(error ? null : String(stdout ?? "")),
+        );
+      } catch {
+        resolve(null);
+      }
+    });
+    if (result === null) return null;
+    return args[0] === "show" ? result : result.trim() || null;
   }
 
   function run(file, args) {
@@ -394,19 +466,26 @@ export function createReviewService(require, config, host, createReviewRules) {
   let checking = null;
   let pause = { until: 0, reason: null }; // after a rate limit or a failure
 
-  function projectsFrom(list) {
+  async function projectsFrom(list) {
     const seen = new Set();
-    const projects = [];
+    const items = [];
     for (const item of Array.isArray(list) ? list.slice(0, MAX_PROJECTS) : []) {
       const root = item?.root;
       if (!isAbsolutePath(root) || seen.has(root)) continue;
       seen.add(root);
-      const worky = readWorky(root);
-      if (worky === null || (worky.config === null && !worky.error)) continue; // doesn't use review time
+      items.push(item);
+    }
+    const found = await Promise.all(items.map((item) => projectWorky(item.root).catch(() => null)));
+    const projects = [];
+    for (const [i, item] of items.entries()) {
+      const root = item.root;
+      const worky = found[i];
+      if (worky === null || (!worky.config && !worky.error)) continue; // doesn't use review time
       const project = {
         key: String(item.key ?? root),
         root,
         config: worky.config ?? null,
+        source: worky.source ?? null,
         error: worky.error ?? null,
         repo: null,
       };
@@ -498,7 +577,7 @@ export function createReviewService(require, config, host, createReviewRules) {
   // The answer for the sidebar. `request`: { projects: [{ key, root }], paths: [...], mine, force }.
   async function check(request) {
     const now = Date.now();
-    const projects = projectsFrom(request?.projects);
+    const projects = await projectsFrom(request?.projects);
     lastProjects = projects;
     const hours = workyHours();
     const answer = (github, extra = {}) => ({
@@ -510,6 +589,7 @@ export function createReviewService(require, config, host, createReviewRules) {
         root: p.root,
         repo: p.repo,
         config: p.config,
+        source: p.source,
         error:
           p.error ??
           (p.repo && github?.repoErrors?.[p.repo]
@@ -559,7 +639,14 @@ export function createReviewService(require, config, host, createReviewRules) {
     return {
       t3codeExtrasReviews: 1,
       hours: workyHours(),
-      projects: lastProjects.map((p) => ({ key: p.key, root: p.root, repo: p.repo, error: p.error, config: p.config })),
+      projects: lastProjects.map((p) => ({
+        key: p.key,
+        root: p.root,
+        repo: p.repo,
+        error: p.error,
+        config: p.config,
+        source: p.source,
+      })),
       checkedAt: last?.result?.checkedAt ?? null,
       gh: findGh() !== null,
     };
@@ -633,6 +720,8 @@ export function createReviewService(require, config, host, createReviewRules) {
     handle,
     internals: {
       readWorky,
+      projectWorky,
+      baseRef,
       repositoryOf,
       githubRepo,
       branchAt,

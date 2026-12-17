@@ -10,6 +10,7 @@ import { ROUTE } from "../update-notice/locate.mjs";
 import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
 import { createReviewSettings } from "../review-reminders/settings-store.js";
 import { createReviewViews } from "../review-reminders/views.js";
+import { createReviewRules } from "../review-reminders/rules.js";
 
 // One switch per feature flag. `needs` are the patches (feature ids) it takes effect through: when
 // one of them was skipped for this T3 Code build, the switch shows as unavailable.
@@ -68,7 +69,7 @@ export async function buildSettingsPatch(source, { built = [] } = {}) {
       restart: { route: ROUTE, available: restartAvailable },
       reviews: { route: REVIEWS_ROUTE, available: reviewsAvailable },
     },
-    extraSources: [createReviewSettings.toString(), createReviewViews.toString()],
+    extraSources: [createReviewSettings.toString(), createReviewViews.toString(), createReviewRules.toString()],
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);

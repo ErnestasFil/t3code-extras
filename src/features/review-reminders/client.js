@@ -235,8 +235,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     return matches[0] ?? null;
   }
 
-  // The working hours: Worky's VS Code settings when there are any, otherwise the default.
-  function scheduleOf(answer) {
+  // The working hours: set in Labs, else Worky's VS Code settings when there are any, else the default.
+  function scheduleOf(answer, prefs) {
+    if (prefs?.hours) return rules.schedule(prefs.hours, "labs");
     const hours = answer?.hours;
     return hours?.found
       ? rules.schedule({ workingHours: hours.workingHours, timeZone: hours.timeZone })
@@ -246,7 +247,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   // Everything the section shows, from the last answer. Pure apart from `now`.
   function build(answer, projects, threads, prefs, store, now) {
     if (!answer) return null;
-    const s = scheduleOf(answer);
+    const s = scheduleOf(answer, prefs);
     const viewer = answer.viewer ?? null;
     const t3ByRoot = new Map();
     const rootByProject = new Map();

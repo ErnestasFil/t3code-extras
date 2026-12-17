@@ -2,6 +2,7 @@
 // actions, the locator on a small made-up chunk, and the settings store. All data is made up.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -93,14 +94,14 @@ test("service: worky.json, remotes, worktrees and branches", () => {
     const fake = fakeMainProcess({ dir });
     const { internals } = service(fake);
     const root = fakeProject(dir, "storefront", { branch: "feat/search" });
-    assert.deepEqual(internals.readWorky(root), { config: { reviewTimeHours: 8, reviewTimeLabels: {} } });
+    assert.deepEqual(internals.readWorky(root).config, { reviewTimeHours: 8, reviewTimeLabels: {} });
     assert.equal(internals.readWorky(path.join(dir, "nowhere")), null);
     fs.writeFileSync(path.join(root, "worky.json"), '{\n  "reviewTimeHours": 8,\n}\n');
     assert.match(internals.readWorky(root).error.message, /worky\.json has an error on line 3|not valid JSON/);
     fs.writeFileSync(path.join(root, "worky.json"), '{ "name": "storefront" }');
-    assert.deepEqual(internals.readWorky(root), { config: null });
+    assert.equal(internals.readWorky(root).config, null);
     assert.equal(internals.branchAt(root), "feat/search");
-    assert.deepEqual(internals.repositoryOf(root), { repo: REPO });
+    assert.deepEqual(internals.repositoryOf(root), { repo: REPO, remote: "origin" });
     // A linked worktree: .git is a file naming its folder, the remote is in the common folder.
     const worktree = path.join(dir, "storefront-412");
     const gitdir = path.join(root, ".git", "worktrees", "storefront-412");
@@ -110,13 +111,95 @@ test("service: worky.json, remotes, worktrees and branches", () => {
     fs.writeFileSync(path.join(gitdir, "HEAD"), "ref: refs/heads/fix/checkout-rounding\n");
     fs.writeFileSync(path.join(gitdir, "commondir"), "../..\n");
     assert.equal(internals.branchAt(worktree), "fix/checkout-rounding");
-    assert.deepEqual(internals.repositoryOf(worktree), { repo: REPO });
+    assert.deepEqual(internals.repositoryOf(worktree), { repo: REPO, remote: "origin" });
     for (const [url, repo] of [
       ["https://github.com/acme/storefront.git", REPO],
       ["ssh://git@github.com/acme/storefront", REPO],
       ["git@gitlab.com:acme/storefront.git", null],
     ])
       assert.equal(internals.githubRepo(url), repo);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A real git repository (made up): worky.json `base` committed and pushed as origin/<branch>
+// (a local ref, nothing is fetched), then the working tree's worky.json set to `local`.
+function gitProject(parent, name, { branch = "development", base, local, remote = true, originHead = true } = {}) {
+  const root = path.join(parent, name);
+  const run = (...args) =>
+    execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      stdio: "pipe",
+    });
+  fs.mkdirSync(root, { recursive: true });
+  run("init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(root, "worky.json"), JSON.stringify(base ?? {}));
+  run("add", "worky.json");
+  run("commit", "-q", "-m", "worky");
+  if (remote) {
+    run("remote", "add", "origin", `git@github.com:acme/${name}.git`);
+    run("update-ref", `refs/remotes/origin/${branch}`, "HEAD");
+    if (originHead) run("symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`);
+  }
+  if (local === null) fs.rmSync(path.join(root, "worky.json"));
+  else fs.writeFileSync(path.join(root, "worky.json"), JSON.stringify(local));
+  return root;
+}
+
+test("service: worky.json falls back to the remote's base branch", async () => {
+  const dir = tempDir();
+  try {
+    const fake = fakeMainProcess({ dir, git: "real" });
+    const { projectWorky } = service(fake).internals;
+    const team = { reviewTimeHours: 8, reviewTimeLabels: { Hotfix: 2 } };
+    // The working tree's worky.json has no review time: origin/HEAD's (origin/development) counts.
+    const old = gitProject(dir, "old", { base: team, local: { name: "old" } });
+    assert.deepEqual(await projectWorky(old), {
+      config: { reviewTimeHours: 8, reviewTimeLabels: { Hotfix: 2 } },
+      source: "origin/development",
+    });
+    // No worky.json in the working tree at all: the same.
+    const none = gitProject(dir, "none", { base: team, local: null });
+    assert.equal((await projectWorky(none)).source, "origin/development");
+    // The working tree's own review time wins.
+    const own = gitProject(dir, "own", { base: team, local: { reviewTimeHours: 3 } });
+    assert.deepEqual(await projectWorky(own), {
+      config: { reviewTimeHours: 3, reviewTimeLabels: {} },
+      source: "working tree",
+    });
+    // baseBranch in the working tree's worky.json names the branch (here origin/HEAD is missing).
+    const named = gitProject(dir, "named", {
+      branch: "release",
+      base: team,
+      local: { baseBranch: "release" },
+      originHead: false,
+    });
+    assert.equal((await projectWorky(named)).source, "origin/release");
+    // A baseBranch that doesn't exist, no origin/HEAD, no remote, no git: no review time, no error.
+    const missing = gitProject(dir, "missing", { base: team, local: { baseBranch: "nope" } });
+    assert.equal(await projectWorky(missing), null);
+    const headless = gitProject(dir, "headless", { base: team, local: {}, originHead: false });
+    assert.equal(await projectWorky(headless), null);
+    const lonely = gitProject(dir, "lonely", { base: team, local: {}, remote: false });
+    assert.equal(await projectWorky(lonely), null);
+    const noGit = fakeMainProcess({ dir: path.join(dir, "nogit") });
+    assert.equal(await service(noGit).internals.projectWorky(old), null, "git failing is no review time");
+    // A broken worky.json on the base branch is that project's error, without "Open file".
+    const brokenBase = gitProject(dir, "brokenbase", { base: { reviewTimeHours: "8" }, local: {} });
+    const error = (await projectWorky(brokenBase)).error;
+    assert.match(error.message, /worky\.json on origin\/development: reviewTimeHours/);
+    assert.equal(error.file, null);
+    // check() reports where each project's settings come from.
+    const answer = await service(fakeMainProcess({ dir: path.join(dir, "gh"), git: "real" })).internals.check({
+      projects: [old, own].map((root) => ({ key: root, root })),
+    });
+    assert.deepEqual(
+      answer.projects.map((p) => [p.repo, p.source]),
+      [
+        ["acme/old", "origin/development"],
+        ["acme/own", "working tree"],
+      ],
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -450,4 +533,51 @@ test("settings: defaults (GitHub every 5 minutes), cleaned values, shared betwee
     assert.equal(createReviewSettings().get().style, "bar", "another chunk reads the same");
     storage.set("t3code-extras:reviews:settings:v1", "{broken");
     assert.deepEqual(createReviewSettings().get(), a.DEFAULTS);
+  }));
+
+test("working hours: Labs > Worky's VS Code settings > the default, in the sidebar's countdowns", () =>
+  withPage(() => {
+    const client = makeClient(newT3());
+    const { projects, threads } = fakeSidebar();
+    const now = Date.now();
+    const vscode = fakeAnswer(now); // Worky's settings: all day, every day, UTC
+    assert.equal(client.internals.build(vscode, projects, threads, PREFS, EMPTY, now).schedule.source, "vscode");
+    const plain = { ...vscode, hours: { found: false } };
+    assert.equal(client.internals.build(plain, projects, threads, PREFS, EMPTY, now).schedule.source, "default");
+    const labsHours = {
+      timeZone: "Asia/Tokyo",
+      workingHours: {
+        monday: "10:00-11:00",
+        tuesday: "",
+        wednesday: "",
+        thursday: "",
+        friday: "",
+        saturday: "",
+        sunday: "",
+      },
+    };
+    const labs = client.internals.build(vscode, projects, threads, { ...PREFS, hours: labsHours }, EMPTY, now);
+    assert.equal(labs.schedule.source, "labs");
+    assert.equal(labs.schedule.text, "Mon 10:00–11:00 · Asia/Tokyo");
+  }));
+
+test("settings: Labs working hours are stored complete or not at all", () =>
+  withPage((storage) => {
+    const s = createReviewSettings();
+    assert.equal(s.get().hours, null);
+    const week = {
+      monday: "09:00-17:00",
+      tuesday: "",
+      wednesday: "",
+      thursday: "",
+      friday: "",
+      saturday: "",
+      sunday: "",
+    };
+    s.set({ hours: { timeZone: "Europe/Vilnius", workingHours: { ...week, extra: "x" } } });
+    assert.deepEqual(s.get().hours, { timeZone: "Europe/Vilnius", workingHours: week });
+    s.set({ hours: { timeZone: "Europe/Vilnius", workingHours: { monday: "09:00-17:00" } } });
+    assert.equal(s.get().hours, null, "a day missing: not kept");
+    storage.set("t3code-extras:reviews:settings:v1", JSON.stringify({ hours: "09-17" }));
+    assert.equal(createReviewSettings().get().hours, null);
   }));

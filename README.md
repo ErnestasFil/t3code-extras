@@ -134,13 +134,17 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
 
 A project takes part when its repository has a `worky.json` with `reviewTimeHours` (hours of working time to
 review a pull request) and, optionally, `reviewTimeLabels` (`{ "label": hours }`; when several labels match,
-the shortest limit wins; case is ignored). The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time):
+the shortest limit wins; case is ignored). If the checked-out branch's `worky.json` is missing or has no
+`reviewTimeHours`, the one on the team's base branch is used: `origin/<baseBranch>` when that file names a
+`baseBranch`, otherwise the remote's default branch (`origin/HEAD`), read with `git show` from what was last
+fetched (nothing is fetched). Labs shows which one each project uses. The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time):
 
 - Only pull requests that request **your** review count; drafts don't, and team-only requests are shown
   without a timer (Folded by default).
 - The clock starts at the latest request for you, or when the pull request was marked ready if that was later.
-- It counts working hours only: Monday to Friday, 09:00–17:00 local time, or Worky's own
-  `worky.reviews.workingHours` and `worky.reviews.timeZone` from VS Code's user settings if you set them.
+- It counts working hours only. They are taken from the first of these that is set: the hours you set in
+  Labs (a time zone and a range per day), Worky's own `worky.reviews.workingHours` and `worky.reviews.timeZone`
+  in VS Code's user settings, or Monday to Friday 09:00–17:00 in your Mac's time zone.
   Daylight saving time is handled; public holidays are not skipped.
 
 Click a row to open its thread (a thread whose worktree or branch is the pull request's head branch). Without

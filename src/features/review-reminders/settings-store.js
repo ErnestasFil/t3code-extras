@@ -18,6 +18,16 @@ export function createReviewSettings() {
     popupsMine: true,
     warnMinutes: 60, // the amber threshold
     intervalMinutes: 5, // how often GitHub is checked
+    // Working hours set in Labs: { timeZone, workingHours: { monday: "09:00-17:00", ... } } in
+    // Worky's format, or null to use Worky's VS Code settings (or the default).
+    hours: null,
+  };
+  const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const cleanHours = (value) => {
+    if (!value || typeof value !== "object" || typeof value.timeZone !== "string") return null;
+    const days = value.workingHours;
+    if (!days || typeof days !== "object" || !WEEK.every((day) => typeof days[day] === "string")) return null;
+    return { timeZone: value.timeZone, workingHours: Object.fromEntries(WEEK.map((day) => [day, days[day]])) };
   };
   const CHOICES = {
     style: ["stripe", "deadline", "pill", "bar"],
@@ -34,6 +44,10 @@ export function createReviewSettings() {
     if (!saved || typeof saved !== "object") return out;
     for (const key of Object.keys(DEFAULTS)) {
       const value = saved[key];
+      if (key === "hours") {
+        out.hours = cleanHours(value);
+        continue;
+      }
       if (CHOICES[key] ? CHOICES[key].includes(value) : typeof value === typeof DEFAULTS[key]) out[key] = value;
     }
     return out;

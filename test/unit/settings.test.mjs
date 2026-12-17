@@ -214,3 +214,44 @@ test("the restart row warns when it is on but the background job that restarts T
     assert.equal(client.RestartRow().props.status, null, "nothing to warn about while off");
   });
 });
+
+test("working hours editor: a time zone and a field per day, errors shown as typed, reset", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage((storage) => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const { HoursEditor, effectiveHours, editHours } = client.internals;
+    const base = effectiveHours({ hours: null }, { hours: { found: false } });
+    assert.equal(base.source, "default");
+    assert.equal(base.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone, "the system's zone by default");
+    const all = (node, out = []) => {
+      if (Array.isArray(node)) node.forEach((n) => all(n, out));
+      else if (node && typeof node === "object" && "props" in node) {
+        out.push(node);
+        all(node.props.children, out);
+      }
+      return out;
+    };
+    let editor = all(HoursEditor({ base, vscodeFound: false }));
+    assert.equal(editor.filter((e) => e.type === "input").length, 7, "Mon–Sun");
+    const select = editor.find((e) => e.type === "select");
+    assert.ok(select.props.children.some((o) => o.props.value === "UTC"));
+    const reset = editor.find((e) => e.type === "button");
+    assert.equal(reset.props.children, "Reset to default");
+    assert.equal(reset.props.disabled, true, "nothing to reset");
+    editor
+      .find((e) => e.props["aria-label"] === "Saturday working hours")
+      .props.onChange({ target: { value: "10:00-" } });
+    editor = all(HoursEditor({ base, vscodeFound: true }));
+    assert.match(editor.find((e) => e.props.role === "alert").props.children, /Saturday: "10:00-" is not a time range/);
+    assert.equal(editor.find((e) => e.type === "button").props.children, "Reset to Worky's settings");
+    assert.equal(editor.find((e) => e.type === "button").props.disabled, false);
+    editHours(base, "saturday", "10:00-14:00");
+    const saved = JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+    assert.equal(saved.workingHours.saturday, "10:00-14:00");
+    assert.equal(saved.workingHours.monday, "09:00-17:00");
+    for (const day of ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]) editHours(base, day, "");
+    assert.match(client.internals.getDraft().errors.all, /Every day is a day off/);
+    editHours(base, "sunday", "08:00-24:00");
+    assert.deepEqual(client.internals.getDraft().errors, {});
+  });
+});
