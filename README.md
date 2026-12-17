@@ -33,7 +33,8 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
     <td valign="top">
       <b>Quick actions</b><br>
       Saved prompts in the thread panel: one click sends one to the current thread. Edit the defaults or add
-      your own. A draft you are typing is never sent along.
+      your own. A draft you are typing is never sent along. Drag its grip to move it in the panel, like
+      T3 Code's own sections.
     </td>
     <td valign="top">
       <img src="docs/images/quick-actions.png" width="240" alt="Quick actions block in the thread panel">
