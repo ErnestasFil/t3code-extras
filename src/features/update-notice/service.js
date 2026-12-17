@@ -60,7 +60,9 @@ export function createUpdateService(require, config, host) {
 
   function findGh() {
     // Relative PATH entries would resolve against the app's working folder: never used.
-    // (Tests replace the usual folders with T3CODE_EXTRAS_GH_FOLDERS, so a real gh is never found.)
+    // (Tests replace the usual folders with T3CODE_EXTRAS_GH_FOLDERS, so a real gh is never found. It
+    // only replaces the fallback folders; PATH, searched first, can already point anywhere, so it
+    // adds no new ability in T3's main process.)
     const usual = host.process.env.T3CODE_EXTRAS_GH_FOLDERS?.split(":") ?? GH_FOLDERS;
     const folders = [...String(host.process.env.PATH || "").split(":"), ...usual].filter((folder) =>
       path.isAbsolute(folder),
@@ -180,7 +182,8 @@ export function createUpdateService(require, config, host) {
 
   function check() {
     const saved = loadCache();
-    const age = saved ? Date.now() - saved.checkedAt : Infinity;
+    // A time in the future (the clock was changed) counts as stale, or checks would stop.
+    const age = saved && saved.checkedAt <= Date.now() ? Date.now() - saved.checkedAt : Infinity;
     if (age < (saved?.failed ? RETRY_AFTER_MS : CHECK_EVERY_MS)) return Promise.resolve(saved);
     checking ??= latestRelease()
       .then((release) => saveCache({ checkedAt: Date.now(), release, failed: false }))
@@ -218,6 +221,25 @@ export function createUpdateService(require, config, host) {
   const tooBig = (name) =>
     Object.assign(new Error(`${name} is larger than expected; nothing was changed`), { final: true });
 
+  // The body, read piece by piece and given up as soon as it passes the cap (a missing or wrong
+  // content-length can't make it buffer more).
+  async function readCapped(response, name) {
+    const chunks = [];
+    let size = 0;
+    const reader = response.body?.getReader();
+    if (!reader) return Buffer.alloc(0);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks);
+      size += value.byteLength;
+      if (size > MAX_DOWNLOAD_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw tooBig(name);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+
   async function download(release, dir) {
     if (release.source === "public") {
       try {
@@ -225,9 +247,7 @@ export function createUpdateService(require, config, host) {
           const response = await fetchWithTimeout(downloadUrl(release, name));
           if (!response.ok) throw new Error(`${name}: GitHub answered ${response.status}`);
           if (Number(response.headers.get("content-length")) > MAX_DOWNLOAD_BYTES) throw tooBig(name);
-          const data = Buffer.from(await response.arrayBuffer());
-          if (data.length > MAX_DOWNLOAD_BYTES) throw tooBig(name);
-          fs.writeFileSync(path.join(dir, name), data);
+          fs.writeFileSync(path.join(dir, name), await readCapped(response, name));
         }
         return;
       } catch (error) {

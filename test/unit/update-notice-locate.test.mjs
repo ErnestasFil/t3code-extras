@@ -153,3 +153,13 @@ test("the patched main process passes its self-test", async () => {
   assert.ok(report.includes("update check: ok"), report.join("\n"));
   assert.ok(code.includes(`"version":"1.2.3"`));
 });
+
+test("a bare protocol.handle (destructured from electron) counts too: one of each form is refused", () => {
+  const both = main().replace(
+    "register(input) {",
+    'register(input) {\n  const { protocol } = electron;\n  protocol.handle("other", async () => null);',
+  );
+  assert.throws(() => planUpdateService(both), /found 2x/);
+  const bareOnly = main().replace("electron.protocol.handle(", "protocol.handle(");
+  assert.equal(planUpdateService(bareOnly).edits.length, 2, "a single bare call is wrapped");
+});

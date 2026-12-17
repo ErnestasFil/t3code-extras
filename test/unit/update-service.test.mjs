@@ -339,3 +339,38 @@ test("an error while looking at T3 Code's own requests still reaches T3's handle
   assert.equal(refused.status, 403);
   assert.deepEqual(s.fake.calls.fetch, [], "nothing checked");
 });
+
+test("a cache time in the future counts as stale, so checks don't stop", async () => {
+  const cache = path.join(home, "update-check.json");
+  const release = { version: "1.0.5", tag: "v1.0.5", url: "", source: "public" };
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({ checkedAt: Date.now() + 30 * 86400_000, release, failed: false, repository: REPOSITORY }),
+  );
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  assert.equal((await s.status()).latest, "1.1.0");
+  assert.equal(s.fake.calls.fetch.length, 1);
+});
+
+test("without a content-length, a too large download is given up while reading", async () => {
+  let sent = 0;
+  const endless = () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          sent += 1024 * 1024;
+          controller.enqueue(new Uint8Array(1024 * 1024));
+        },
+      }),
+    );
+  const s = service({
+    routes: { ...publicRelease("1.1.0"), [assetUrl("1.1.0", "t3code-extras.mjs")]: endless },
+    run: installs(),
+  });
+  await s.status();
+  const after = await (await s.handle(appRequest("install", { method: "POST" }))).json();
+  assert.equal(after.status, "failed");
+  assert.match(after.error, /larger than expected/);
+  assert.ok(sent <= 25 * 1024 * 1024, `stopped reading early (read ${sent} bytes)`);
+  assert.deepEqual(s.fake.calls.exec, []);
+});

@@ -212,7 +212,11 @@ export function planUpdateService(source) {
   const calls = [];
   walk.simple(ast, {
     CallExpression(node) {
-      if (isMember(node.callee, "handle") && isMember(node.callee.object, "protocol")) calls.push(node);
+      // electron.protocol.handle(...) or, destructured, protocol.handle(...): the same call sites
+      // findMainProcessScript's text search sees.
+      const owner = node.callee.object;
+      if (isMember(node.callee, "handle") && (isMember(owner, "protocol") || isIdentifier(owner, "protocol")))
+        calls.push(node);
     },
   });
   if (calls.length !== 1) fail(`the app protocol's handler (protocol.handle) found ${calls.length}x (need 1)`);
