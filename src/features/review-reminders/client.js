@@ -22,7 +22,6 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   const BACKGROUND_MS = 15 * MINUTE;
   const SNOOZE_MS = 60 * MINUTE;
   const KEEP_MS = 45 * 24 * 60 * MINUTE;
-  const SETTLED_DROP_MS = 24 * 60 * MINUTE;
   const MAX_POPUPS = 3;
 
   let page = null;
@@ -132,34 +131,30 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   // A project's own settings from Labs (settings.projects, keyed "<repo>|<root>"), found by its
   // folder: the repo is only known once the main process answered.
-  function projectSettings(root, repo) {
-    const all = settings.get().projects ?? {};
-    let best = null;
-    for (const [key, value] of Object.entries(all)) {
-      if (!key.endsWith(`|${root}`)) continue;
-      if (repo && key === `${repo}|${root}`) return value;
-      if (!best || (value.seenAt ?? 0) > (best.seenAt ?? 0)) best = value;
-    }
-    return best;
-  }
+  // T3's own idea of a project's repository ("github.com/owner/name"), when it has one.
+  const identityOf = (p) =>
+    typeof p?.repositoryIdentity?.canonicalKey === "string" ? p.repositoryIdentity.canonicalKey : null;
 
   function checkBody(reason = "tick") {
     const prefs = settings.get();
-    const known = new Map((state.answer?.projects ?? []).map((p) => [p.root, p.repo]));
-    const projects = (latest.projects ?? []).filter((p) => rootOf(p)).slice(0, 40);
+    const projects = (latest.projects ?? []).filter((p) => rootOf(p)).slice(0, 200);
     const paths = new Set(projects.map(rootOf));
     for (const t of latest.threads ?? [])
       if (usableThread(t) && typeof t.worktreePath === "string") paths.add(t.worktreePath);
     return {
-      projects: projects.map((p) => {
-        const own = projectSettings(rootOf(p), known.get(rootOf(p))) ?? {};
-        return {
-          key: projectKey(p),
-          root: rootOf(p),
-          title: p.title ?? p.name ?? null,
-          settings: { enabled: own.enabled, intervalMinutes: own.intervalMinutes, mine: own.mine },
-        };
-      }),
+      projects: projects.map((p) => ({
+        key: projectKey(p),
+        root: rootOf(p),
+        title: p.title ?? p.name ?? null,
+        identity: identityOf(p),
+      })),
+      // Per repository, shared by every T3 project of it (worktree projects included).
+      repoSettings: Object.fromEntries(
+        Object.entries(prefs.projects ?? {}).map(([repo, own]) => [
+          repo,
+          { enabled: own.enabled, intervalMinutes: own.intervalMinutes, mine: own.mine },
+        ]),
+      ),
       defaults: {
         timedMinutes: prefs.intervalMinutes,
         otherMinutes: prefs.otherIntervalMinutes,
@@ -214,7 +209,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           ),
         );
         setState({ answer, checking: false, error: null });
-        settings.touchProjects?.((answer.projects ?? []).filter((p) => p.repo).map((p) => `${p.repo}|${p.root}`));
+        settings.touchProjects?.((answer.projects ?? []).filter((p) => p.repo).map((p) => p.repo));
         notifyChanges();
         // ⟳ inside the one-minute floor: asked again once the floor is over.
         globalThis.clearTimeout(deferred);
@@ -232,14 +227,31 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     return inflight;
   }
 
-  const onFocus = () => void refresh({ reason: "focus" });
-  const onVisibility = () => globalThis.document?.visibilityState === "visible" && onFocus();
+  // Back to the front: a "focus" check (every repository at least half way to due) only after
+  // being away for at least the shortest interval in use; a quick look elsewhere is a plain tick.
+  let awaySince = null;
+  function focusReason(now, away, answer) {
+    if (!answer) return "focus";
+    const minutes = (answer.projects ?? [])
+      .filter((p) => p.enabled !== false && p.repo && Number.isFinite(p.intervalMinutes))
+      .map((p) => p.intervalMinutes);
+    const shortest = (minutes.length ? Math.min(...minutes) : 5) * MINUTE;
+    return away !== null && now - away >= shortest ? "focus" : "tick";
+  }
+  const onFocus = () => {
+    const reason = focusReason(Date.now(), awaySince, state.answer);
+    awaySince = null;
+    void refresh({ reason });
+  };
+  const onBlur = () => void (awaySince ??= Date.now());
+  const onVisibility = () => (globalThis.document?.visibilityState === "visible" ? onFocus() : onBlur());
 
   // One poll per window, however many sections are mounted.
   function start() {
     mounted++;
     if (mounted > 1) return;
     globalThis.window?.addEventListener("focus", onFocus);
+    globalThis.window?.addEventListener("blur", onBlur);
     globalThis.document?.addEventListener?.("visibilitychange", onVisibility);
     void refresh({ reason: "focus" });
   }
@@ -247,11 +259,16 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     mounted = Math.max(0, mounted - 1);
     if (mounted > 0) return;
     globalThis.window?.removeEventListener("focus", onFocus);
+    globalThis.window?.removeEventListener("blur", onBlur);
     globalThis.document?.removeEventListener?.("visibilitychange", onVisibility);
     globalThis.clearTimeout(timer);
     globalThis.clearTimeout(deferred);
     timer = deferred = null;
   }
+
+  // HH:MM on this Mac's clock.
+  const clockText = (time) =>
+    new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 
   // ---------------------------------------------------------------- the lists
   const basename = (p) =>
@@ -342,15 +359,23 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
     const groups = new Map();
     const problems = [];
-    for (const p of answer.projects ?? []) {
+    // One group per repository (T3 may have several projects of one: worktree projects); the main
+    // checkout first, so it gives the group its name, icon and review time.
+    const ordered = [...(answer.projects ?? [])].sort(
+      (a, b) => Boolean(a.worktree) - Boolean(b.worktree) || String(a.root).length - String(b.root).length,
+    );
+    const extraRoots = [];
+    for (const p of ordered) {
       const t3 = t3ByRoot.get(p.root) ?? null;
       const name = p.repo ?? t3?.title ?? t3?.name ?? basename(p.root);
       if (p.error) {
         problems.push({ key: p.root, name, message: p.error.message, file: p.error.file ?? null, root: p.root });
+        // Still one of the repository's folders: its threads count for the repository's PRs.
+        if (p.repo) extraRoots.push([p.repo.toLowerCase(), p.root]);
         continue;
       }
       if (!p.repo || p.enabled === false) continue;
-      const group = groups.get(p.repo);
+      const group = groups.get(p.repo.toLowerCase());
       if (group) {
         group.roots.push(p.root);
         group.mineOn ||= p.mine !== false;
@@ -358,7 +383,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         // Two folders of one repository: the one with review time sets it.
         if (!group.config && p.config) group.config = p.config;
       } else
-        groups.set(p.repo, {
+        groups.set(p.repo.toLowerCase(), {
           repo: p.repo,
           name,
           t3,
@@ -371,6 +396,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           mine: [],
         });
     }
+    for (const [repo, root] of extraRoots) groups.get(repo)?.roots.push(root);
     const warnMinutes = prefs.warnMinutes;
     for (const group of groups.values()) {
       const data = answer.byRepo?.[group.repo];
@@ -394,11 +420,15 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       group.items.sort((a, b) => rules.urgencyKey(a.item) - rules.urgencyKey(b.item));
       if (prefs.mine && group.mineOn)
         for (const pr of data.mine ?? []) {
+          if (pr.merged === true || pr.state === "MERGED" || pr.state === "CLOSED") continue; // never listed
           const seenAt = store.seen[pr.url] ?? store.firstSeen[pr.url] ?? now;
           const status = rules.mine(pr, { viewer, seenAt, config: group.config, schedule: s, now, warnMinutes });
-          if (status.settledAt) {
-            const opened = store.opened[pr.url] ?? 0;
-            if (opened >= status.settledAt || now - status.settledAt > SETTLED_DROP_MS) continue;
+          // Only what needs the user: waiting ones when asked for, an approved one until it's been
+          // opened or seen (back when something new happens: a new approval, comment, CI, conflict).
+          if (!status.attention && !prefs.mineWaiting) continue;
+          if (status.status === "approved" && status.settledAt) {
+            const looked = Math.max(store.opened[pr.url] ?? 0, store.seen[pr.url] ?? 0);
+            if (looked >= status.settledAt) continue;
           }
           const activity = Math.max(timeOf(pr.updatedAt), ...(pr.comments ?? []).map((c) => timeOf(c.at)));
           group.mine.push({
@@ -417,6 +447,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       .filter((g) => g.items.length || (prefs.team !== "hide" && g.team.length))
       .sort((a, b) => Boolean(b.config) - Boolean(a.config) || best(a) - best(b));
     const mineGroups = all.filter((g) => g.mine.length).sort((a, b) => b.mine[0].activity - a.mine[0].activity);
+    // Every open pull request of the user's (shown or not): their comments count as new from when
+    // they were first seen.
+    const allMine = prefs.mine
+      ? all.filter((g) => g.mineOn).flatMap((g) => (answer.byRepo?.[g.repo]?.mine ?? []).map((pr) => pr.url))
+      : [];
+    const mineFetched = prefs.mine && all.some((g) => g.mineOn && answer.byRepo?.[g.repo]?.mineFetched);
     const items = reviewGroups.flatMap((g) => g.items);
     return {
       schedule: s,
@@ -428,6 +464,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       count: items.length,
       teamCount: all.reduce((n, g) => n + g.team.length, 0),
       mineCount: mineGroups.reduce((n, g) => n + g.mine.length, 0),
+      allMine,
+      mineFetched,
       mineNew: mineGroups.reduce((n, g) => n + g.mine.filter((m) => m.status.unseen > 0).length, 0),
       projectCount: (answer.projects ?? []).filter((p) => p.enabled !== false).length,
       repos: all.map((g) => g.repo),
@@ -506,6 +544,16 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       checkingOut.delete(pr.url);
     }
   }
+  // One checkout at a time per folder (T3's own concurrency does the same when it was found; this
+  // also covers builds where it wasn't): a chain of promises per environment + folder.
+  const lanes = new Map();
+  function serially(key, run) {
+    const next = (lanes.get(key) ?? Promise.resolve()).catch(() => {}).then(run);
+    lanes.set(key, next);
+    void next.finally(() => lanes.get(key) === next && lanes.delete(key)).catch(() => {});
+    return next;
+  }
+
   async function newThreadNow(group, pr) {
     const project = group?.t3;
     setLocal((s) => void (s.opened[pr.url] = Date.now()));
@@ -524,10 +572,13 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     try {
       draft = await actions.handleNewThread(ref);
       if (!draft?.threadId) throw new Error("T3 Code did not open a thread");
-      const result = await actions.prepare({
-        environmentId: project.environmentId,
-        input: { cwd: rootOf(project), reference: pr.url, mode: "worktree", threadId: draft.threadId },
-      });
+      const prepare = actions.prepare;
+      const result = await serially(`${project.environmentId}|${rootOf(project)}`, () =>
+        prepare({
+          environmentId: project.environmentId,
+          input: { cwd: rootOf(project), reference: pr.url, mode: "worktree", threadId: draft.threadId },
+        }),
+      );
       if (result?._tag !== "Success")
         throw new Error(result?.failure?.message ?? result?.cause?.message ?? "the checkout failed");
       const { branch, worktreePath } = result.value ?? {};
@@ -819,8 +870,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             primary: open,
             secondary: later,
           });
-        if (!(pr.url in getLocal().firstSeen)) setLocal((s) => void (s.firstSeen[pr.url] = now));
       }
+    const unseen = (model.allMine ?? []).filter((url) => !(url in getLocal().firstSeen));
+    if (unseen.length) setLocal((s) => void unseen.forEach((url) => (s.firstSeen[url] = now)));
     return out;
   }
 
@@ -1255,14 +1307,26 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             true,
           ),
         );
-      if (status === "limited")
+      if (status === "limited") {
+        // A Retry now only queues: it runs when GitHub's limit resets.
+        const at = answer.pausedUntil ? clockText(answer.pausedUntil) : null;
         children.push(
           stateLine(
             "limited",
-            `${answer.error ?? "GitHub's rate limit is used up"}; checking again ${answer.pausedUntil ? `at ${rules.dueText(answer.pausedUntil, now, model?.schedule.timeZone ?? "UTC")}` : "later"}.`,
+            [
+              `${answer.error ?? "GitHub's rate limit is used up"}; checking again ${at ? `at ${at}` : "later"}. `,
+              at
+                ? jsx("button", {
+                    ...retry.props,
+                    children: `Retry at ${at}`,
+                    title: `Runs at ${at}, when GitHub's limit resets`,
+                  })
+                : null,
+            ],
             true,
           ),
         );
+      }
       if (status === "error")
         children.push(
           stateLine("gh-error", [`GitHub couldn't be asked: ${answer.error ?? "unknown error"}. `, retry], true),
@@ -1349,7 +1413,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
 
     // ---- My PRs
-    if (prefs.mine && model && model.mineCount > 0) {
+    if (prefs.mine && model && (model.mineCount > 0 || (model.mineFetched && status === "ok"))) {
       const mineCollapsed = store.collapsed.mine === true;
       children.push(
         header({
@@ -1361,7 +1425,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
               "span",
               {
                 className: "t3x-rr-n",
-                children: `${model.mineCount}${model.mineNew ? ` · ${model.mineNew} new` : ""}`,
+                children: model.mineCount
+                  ? `${model.mineCount}${model.mineNew ? ` · ${model.mineNew} new` : ""}`
+                  : "nothing to do ✓",
               },
               "n",
             ),
@@ -1434,6 +1500,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       openThread,
       refresh,
       checkBody,
+      focusReason,
       setState,
       getState,
       getLocal,

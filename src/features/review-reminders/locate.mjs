@@ -17,6 +17,11 @@
 //               `H(mutation, { reportFailure: false })`. With them the client makes T3's own
 //               "prepare pull request thread" (T.gitPreparePullRequestThread), as T3's pull request
 //               checkout does; without them, a new thread asks T3 for a worktree of the branch.
+//   checkout    (optional) the scheduler, concurrency and onSettled T3's own pull request actions
+//               pass to that mutation (planCheckoutOptions): read from the chunk that defines it,
+//               they are exports of a shared chunk, so they are imported into the main chunk too.
+//               With them checkouts are serialised per folder and refresh T3's branch state as T3's
+//               own do; without them the client serialises them itself.
 //   ProjectIcon (optional) the component rendered with JSX props project + fallbackProjects
 //   ReactDOM    (optional) for the hover card's portal (createPortal)
 //
@@ -48,6 +53,8 @@ export const CLIENT = "__t3xReviews";
 export const SERVICE = "__t3xReviewService";
 export const ROUTE = "/__t3code-extras/reviews/";
 export const PREPARE_TAG = "gitPreparePullRequestThread";
+const CLIENT_ASSETS = "apps/server/dist/client/assets";
+const CHECKOUT_NAMES = { scheduler: "__t3xRrScheduler", concurrency: "__t3xRrConcurrency", settled: "__t3xRrSettled" };
 
 const fail = (message) => {
   throw new Error(`locate: ${message}`);
@@ -276,7 +283,11 @@ export function clientPrelude(
     getter(
       "makePrepareMutation",
       m
-        ? `()=>${m.tags}.${PREPARE_TAG}?${m.factory}(${m.registry},{label:\`environment-data:git:prepare-pull-request-thread:t3code-extras\`,tag:${m.tags}.${PREPARE_TAG}}):null`
+        ? `()=>${m.tags}.${PREPARE_TAG}?${m.factory}(${m.registry},{label:\`environment-data:git:prepare-pull-request-thread:t3code-extras\`,tag:${m.tags}.${PREPARE_TAG}${
+            bindings.checkout
+              ? `,scheduler:${bindings.checkout.scheduler},concurrency:${bindings.checkout.concurrency},onSettled:${bindings.checkout.onSettled}`
+              : ""
+          }}):null`
         : null,
     ),
   ].join(",");
@@ -325,4 +336,73 @@ export function servicePrelude({ serviceSource, rulesSource, config }) {
     `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${rulesSource}))}` +
     `catch(error){console.warn("[t3code-extras review service]",error);return{protocolHandler:(handler)=>handler}}})();\n`
   );
+}
+
+// T3's own options for its "prepare pull request thread" mutation, in the chunk that makes it:
+//   F(R, { label, tag: T.gitPreparePullRequestThread, scheduler: S, concurrency: C,
+//          onSettled: ({ environmentId, input }, result) => O(result, { environmentId, cwd: input.cwd }) })
+// S, C and O must be imports there. They are imported into `mainSource` too, from the same chunk,
+// under names of our own. Returns { edits, checkout: { scheduler, concurrency, onSettled, exports } }
+// (onSettled: T3's function as written, calling our name for O). Throws "locate: ..." otherwise.
+export function planCheckoutOptions(archive, mainSource) {
+  const hits = archive
+    .findScripts(CLIENT_ASSETS, (source) => source.includes(PREPARE_TAG) && source.includes("concurrency:"))
+    .map((relPath) => archive.readText(relPath));
+  const found = [];
+  for (const source of hits) {
+    const ast = parseModule(source);
+    const imports = new Map();
+    for (const node of ast.body)
+      if (node.type === "ImportDeclaration")
+        for (const spec of node.specifiers)
+          if (spec.type === "ImportSpecifier" && spec.imported.type === "Identifier")
+            imports.set(spec.local.name, { name: spec.imported.name, from: node.source.value });
+    walk.simple(ast, {
+      ObjectExpression(node) {
+        const tag = getProperty(node, "tag")?.value;
+        if (!isMember(tag, PREPARE_TAG)) return;
+        const scheduler = getProperty(node, "scheduler")?.value;
+        const concurrency = getProperty(node, "concurrency")?.value;
+        const settled = getProperty(node, "onSettled")?.value;
+        const body = settled?.type === "ArrowFunctionExpression" ? settled.body : null;
+        if (!isIdentifier(scheduler) || !isIdentifier(concurrency) || body?.type !== "CallExpression") return;
+        if (!isIdentifier(body.callee)) return;
+        const names = [scheduler.name, concurrency.name, body.callee.name].map((n) => imports.get(n));
+        if (names.some((n) => !n) || new Set(names.map((n) => n.from)).size !== 1) return;
+        const onSettled =
+          source.slice(settled.start, body.callee.start) +
+          CHECKOUT_NAMES.settled +
+          source.slice(body.callee.end, settled.end);
+        found.push({ from: names[0].from, exports: names.map((n) => n.name), onSettled });
+      },
+    });
+  }
+  if (found.length !== 1) fail(`T3's pull request checkout options found ${found.length}x (need 1)`);
+  const { from, exports, onSettled } = found[0];
+  const file = from.split("/").at(-1);
+  const ast = parseModule(mainSource);
+  const target = ast.body.find(
+    (node) =>
+      node.type === "ImportDeclaration" &&
+      String(node.source.value).split("/").at(-1) === file &&
+      node.specifiers.length > 0 &&
+      node.specifiers.every((spec) => spec.type === "ImportSpecifier"),
+  );
+  if (!target) fail(`the main chunk doesn't import ${file}`);
+  const used = moduleBindings(ast);
+  if (Object.values(CHECKOUT_NAMES).some((name) => used.has(name))) fail("our import names are taken");
+  const last = target.specifiers.at(-1);
+  const text = [CHECKOUT_NAMES.scheduler, CHECKOUT_NAMES.concurrency, CHECKOUT_NAMES.settled]
+    .map((local, i) => `,${exports[i]} as ${local}`)
+    .join("");
+  return {
+    edits: [{ start: last.end, end: last.end, text }],
+    checkout: {
+      scheduler: CHECKOUT_NAMES.scheduler,
+      concurrency: CHECKOUT_NAMES.concurrency,
+      onSettled,
+      exports,
+      settled: CHECKOUT_NAMES.settled,
+    },
+  };
 }

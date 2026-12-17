@@ -374,31 +374,60 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     return true;
   }
 
-  function MinutesField({ field, value, placeholder, label, save, optional }) {
+  // `placeholder`: the default's minutes, shown (with "default") while there's no value of its own.
+  function MinutesField({ field, value, placeholder, label, save, optional, disabled = false }) {
     const { React, jsx, jsxs } = bindings();
     const drafts = React.useSyncExternalStore(subscribeMinutes, getMinuteDrafts, getMinuteDrafts);
     const draft = drafts[field];
+    const own = draft ? draft.text !== "" : value !== null && value !== undefined;
     return jsxs("label", {
       className: `t3x-rr-min${draft?.error ? " t3x-rr-hours-bad" : ""}`,
+      title: label,
       children: [
         jsx("input", {
           className: "t3x-rr-sel",
           type: "text",
           inputMode: "numeric",
-          size: 4,
+          size: 3,
           placeholder: placeholder ?? "",
           value: draft ? draft.text : value === null || value === undefined ? "" : String(value),
           "aria-label": label,
+          title: label,
+          disabled,
           "aria-invalid": Boolean(draft?.error),
           onChange: (e) => editMinutes(field, e.target.value, save, { optional }),
         }),
         jsx("span", { children: "min" }),
+        optional && !own ? jsx("span", { className: "t3x-rr-hint", children: "default" }) : null,
         draft?.error ? jsx("span", { className: "t3x-rr-err", role: "alert", children: draft.error }) : null,
       ],
     });
   }
 
-  const projectKeyOf = (p) => `${p.repo}|${p.root}`;
+  // Settings are per GitHub repository (every T3 project of it, worktree projects included).
+  const projectKeyOf = (p) => p.repo;
+  const isWorktree = (p) => Boolean(p.worktree) || /\/worktrees\//.test(p.root ?? "");
+  // T3's projects -> one entry per repository: the main checkout gives the name and the source.
+  function reposOf(projects) {
+    const byRepo = new Map();
+    const ordered = [...projects].sort(
+      (a, b) => isWorktree(a) - isWorktree(b) || String(a.root).length - String(b.root).length,
+    );
+    for (const p of ordered) {
+      if (!p.repo) continue;
+      const key = p.repo.toLowerCase();
+      const entry = byRepo.get(key);
+      if (!entry) byRepo.set(key, { ...p, count: 1, broken: p.error ? 1 : 0 });
+      else {
+        entry.count++;
+        if (p.error) entry.broken++;
+        // The main checkout without review time, a worktree with it: the repository has it.
+        if (!entry.config && p.config) Object.assign(entry, { config: p.config, source: p.source });
+        if (entry.error && !p.error) entry.error = null;
+      }
+    }
+    return [...byRepo.values()];
+  }
   const initialsOf = (name) =>
     String(name ?? "")
       .split(/[/\s_-]+/)
@@ -414,7 +443,8 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 
   // A project's effective settings: its own from Labs, else its group's defaults.
   function projectEffective(p, prefs) {
-    const own = prefs.projects?.[projectKeyOf(p)] ?? {};
+    const key = Object.keys(prefs.projects ?? {}).find((k) => k.toLowerCase() === String(p.repo).toLowerCase());
+    const own = (key && prefs.projects[key]) || {};
     const groupMinutes = p.config ? prefs.intervalMinutes : prefs.otherIntervalMinutes;
     return {
       own,
@@ -425,52 +455,73 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     };
   }
 
+  // The column titles over the rows.
+  function ProjectHeader() {
+    const { jsx, jsxs } = bindings();
+    return jsxs("div", {
+      className: "t3x-rr-prow t3x-rr-phead",
+      role: "row",
+      children: [
+        jsx("span", { className: "t3x-rr-pname", children: "Project" }),
+        jsx("span", { className: "t3x-rr-pcol t3x-rr-pcol-min", children: "Check every" }),
+        jsx("span", { className: "t3x-rr-pcol", children: "My PRs" }),
+        jsx("span", { className: "t3x-rr-pcol", children: "Show" }),
+      ],
+    });
+  }
+
   function ProjectRow({ project: p, prefs }) {
     const { jsx, jsxs, Switch, scopedSwitch } = bindings();
     const e = projectEffective(p, prefs);
     const key = projectKeyOf(p);
-    const name = p.title || p.root.split("/").at(-1);
+    const name = p.repo.split("/").at(-1);
     const sw = (checked, label, onChange, disabled = false) =>
-      jsx(Switch, {
-        ...(scopedSwitch ? { settingKeys: [] } : {}),
-        checked,
-        disabled,
-        onCheckedChange: onChange,
-        "aria-label": label,
+      jsx("span", {
+        className: "t3x-rr-pcol",
+        title: label,
+        children: jsx(Switch, {
+          ...(scopedSwitch ? { settingKeys: [] } : {}),
+          checked,
+          disabled,
+          onCheckedChange: onChange,
+          "aria-label": label,
+          title: label,
+        }),
       });
+    const sub = [
+      p.repo,
+      sourceText(p),
+      p.count > 1 ? `${p.count} T3 projects` : null,
+      e.enabled ? null : "hidden",
+    ].filter(Boolean);
     return jsxs("div", {
-      className: "t3x-rr-prow",
+      className: `t3x-rr-prow${e.enabled ? "" : " t3x-rr-prow-off"}`,
       "data-t3code-extras-review-project": key,
       children: [
-        jsx("span", { className: "t3x-rr-ic", children: initialsOf(p.repo.split("/").at(-1)) }),
+        jsx("span", { className: "t3x-rr-ic", children: initialsOf(name) }),
         jsxs("div", {
           className: "t3x-rr-pname",
-          children: [
-            jsx("b", { children: name }),
-            jsx("span", { className: "t3x-rr-sub", children: `${p.repo} · ${sourceText(p)}` }),
-          ],
+          children: [jsx("b", { children: name }), jsx("span", { className: "t3x-rr-sub", children: sub.join(" · ") })],
         }),
-        jsxs("div", {
-          className: "t3x-rr-pctl",
-          children: [
-            jsx(MinutesField, {
-              field: `project:${key}`,
-              value: e.own.intervalMinutes ?? null,
-              placeholder: `Default (${e.groupMinutes})`,
-              label: `Check ${name} every`,
-              optional: true,
-              save: (minutes) => reviewSettings.setProject(key, { intervalMinutes: minutes ?? undefined }),
-            }),
-            jsxs("label", {
-              className: "t3x-rr-min",
-              children: [
-                jsx("span", { children: "My PRs" }),
-                sw(e.mine, `My PRs for ${name}`, (on) => reviewSettings.setProject(key, { mine: on }), !e.enabled),
-              ],
-            }),
-            sw(e.enabled, `Include ${name}`, (on) => reviewSettings.setProject(key, { enabled: on })),
-          ],
+        jsx("span", {
+          className: "t3x-rr-pcol t3x-rr-pcol-min",
+          children: jsx(MinutesField, {
+            field: `project:${key}`,
+            value: e.own.intervalMinutes ?? null,
+            placeholder: String(e.groupMinutes),
+            label: `Check ${p.repo} every … minutes (empty: the default, ${e.groupMinutes})`,
+            optional: true,
+            disabled: !e.enabled,
+            save: (minutes) => reviewSettings.setProject(key, { intervalMinutes: minutes ?? undefined }),
+          }),
         }),
+        sw(
+          e.enabled && e.mine,
+          `My PRs for ${p.repo}`,
+          (on) => reviewSettings.setProject(key, { mine: on }),
+          !e.enabled,
+        ),
+        sw(e.enabled, `Show ${p.repo} in Reviews and My PRs`, (on) => reviewSettings.setProject(key, { enabled: on })),
       ],
     });
   }
@@ -520,18 +571,23 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         },
         key,
       );
-    const usable = status.projects.filter((p) => !p.error && p.repo);
+    const repos = reposOf(status.projects);
+    const usable = repos.filter((p) => !p.error);
     const timed = usable.filter((p) => p.config);
     const others = usable.filter((p) => !p.config);
     const broken = status.projects.filter((p) => p.error);
-    const names = (list) => list.map((p) => p.repo).join(", ") || "none";
     const projectsText = !status.loaded
       ? "Looking for projects…"
       : status.unreachable
         ? "Only in the T3 Code desktop app."
         : usable.length === 0
           ? "No T3 project with a GitHub repository yet."
-          : `With review time: ${names(timed)}. Other: ${names(others)}.${broken.length ? ` ${broken.length} with a worky.json error.` : ""}${status.gh ? "" : " The GitHub CLI (gh) isn't installed."}`;
+          : [
+              `${timed.length} with review time · ${others.length} without`,
+              broken.length ? ` · ${broken.length} with a worky.json error` : "",
+              status.gh ? "" : ". The GitHub CLI (gh) isn't installed",
+              ".",
+            ].join("");
     const h = { jsx, jsxs };
     const previews = jsx("div", {
       className: "t3x-rr t3x-rr-styles",
@@ -582,27 +638,29 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       "data-t3code-extras-review-options": "",
       children: [
         jsx("style", { children: reviewViews.CSS }, "css"),
+        toggle(
+          "others",
+          "Include projects without worky.json",
+          "The default for repositories without review time, new ones included (each can be changed below). Their requests show how long ago they were asked, in grey, without a countdown.",
+        ),
         jsx(
           Row,
           {
             title: "Projects",
-            description: `${projectsText} Each can be switched off, checked on its own interval and have My PRs or not.`,
+            description: `${projectsText} One row per GitHub repository.`,
             children: usable.length
               ? jsx("div", {
                   className: "t3x-rr t3x-rr-plist",
-                  children: [...timed, ...others].map((project) =>
-                    jsx(ProjectRow, { project, prefs }, `${project.repo}|${project.root}`),
-                  ),
+                  role: "table",
+                  children: [
+                    jsx(ProjectHeader, {}, "head"),
+                    ...[...timed, ...others].map((project) => jsx(ProjectRow, { project, prefs }, project.repo)),
+                  ],
                 })
               : null,
             "data-t3code-extras-review-option": "projects",
           },
           "projects",
-        ),
-        toggle(
-          "others",
-          "Include projects without worky.json",
-          "Their review requests show without a countdown: how long ago they were asked, in grey.",
         ),
         jsx(
           Row,
@@ -619,7 +677,17 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           { value: "folded", label: "Folded" },
           { value: "hide", label: "Hide" },
         ]),
-        toggle("mine", "Show my PRs", "Your own open PRs: changes requested, new comments, approved, CI."),
+        toggle(
+          "mine",
+          "Show my PRs",
+          "Your own open PRs that need you: changes requested, new comments, CI failing, merge conflicts, approved.",
+        ),
+        toggle(
+          "mineWaiting",
+          "Also show PRs waiting for review",
+          "Your PRs with nothing for you to do yet, waiting on a reviewer.",
+          !prefs.mine,
+        ),
         toggle("popups", "Pop-ups", "A toast, and a macOS notification while T3 Code is in the background."),
         toggle(
           "popupsReviews",
@@ -763,6 +831,8 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       ReviewOptions,
       HoursEditor,
       ProjectRow,
+      ProjectHeader,
+      reposOf,
       MinutesField,
       editMinutes,
       getMinuteDrafts,

@@ -10,7 +10,14 @@ import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { findMainProcessScript } from "../update-notice/index.mjs";
 import { createReviewRemindersClient } from "./client.js";
-import { ROUTE, clientPrelude, planReviewReminders, planReviewService, servicePrelude } from "./locate.mjs";
+import {
+  ROUTE,
+  clientPrelude,
+  planCheckoutOptions,
+  planReviewReminders,
+  planReviewService,
+  servicePrelude,
+} from "./locate.mjs";
 import { createReviewRules } from "./rules.js";
 import { selfTestReviewService, selfTestReviews } from "./selftest.mjs";
 import { createReviewService } from "./service.js";
@@ -20,8 +27,18 @@ import { createReviewViews } from "./views.js";
 // The main web chunk: the one with the sidebar (and its update widget).
 const isSidebarChunk = (source) => source.includes("data-sidebar-update") && source.includes("searchInputRef");
 
-export async function buildReviewRemindersPatch(source) {
+export async function buildReviewRemindersPatch(source, context = {}) {
   const plan = planReviewReminders(source);
+  // T3's own checkout options (serialised per folder, branch state refreshed after), when found.
+  let checkoutNote = null;
+  if (plan.bindings.mutation && context.archive)
+    try {
+      const options = planCheckoutOptions(context.archive, source);
+      plan.edits.push(...options.edits);
+      plan.bindings.checkout = options.checkout;
+    } catch (error) {
+      checkoutNote = `checkout: serialised here (${error.message})`;
+    }
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createReviewRemindersClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -36,6 +53,7 @@ export async function buildReviewRemindersPatch(source) {
   const report = await selfTestReviews(code, plan);
   const missing = ["draftStore", "toasts", "mutation"].filter((key) => !plan.bindings[key]);
   if (missing.length) report.push(`without ${missing.join(", ")}: the closest fallback is used`);
+  if (checkoutNote) report.push(checkoutNote);
   return { code, plan, report };
 }
 
@@ -63,5 +81,5 @@ export const reviewRemindersFeature = {
   id: "review-reminders",
   title: "Review reminders and My PRs in the sidebar",
   findTarget: (archive) => findClientChunk(archive, "the sidebar", isSidebarChunk),
-  build: (source) => buildReviewRemindersPatch(source),
+  build: (source, context) => buildReviewRemindersPatch(source, context),
 };

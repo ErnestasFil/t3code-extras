@@ -378,6 +378,11 @@ export function pageStubs(bindings, t3) {
   if (bindings.ProjectIcon) stubs.set(bindings.ProjectIcon, component("ProjectIcon"));
   if (bindings.ReactDOM)
     stubs.set(bindings.ReactDOM, { createPortal: (children) => ({ type: "Portal", props: { children } }) });
+  if (bindings.checkout) {
+    stubs.set(bindings.checkout.scheduler, "t3-scheduler");
+    stubs.set(bindings.checkout.concurrency, "t3-concurrency");
+    stubs.set(bindings.checkout.settled, (result, scope) => (t3.settled ??= []).push({ result, scope }));
+  }
   const m = bindings.mutation;
   if (m) {
     stubs.set(m.tags, { gitPreparePullRequestThread: "git.preparePullRequestThread" });
@@ -575,6 +580,15 @@ export async function selfTestReviews(patchedSource, plan) {
         threadId: "thread-new",
       });
       assert.equal(t3.contexts[0]?.context.worktreePath, "/work/storefront-412");
+      if (plan.bindings.checkout) {
+        // T3's own options: serialised per folder, the branch state refreshed when it's done.
+        const made = t3.prepared[0].mutation;
+        assert.equal(made.scheduler, "t3-scheduler");
+        assert.equal(made.concurrency, "t3-concurrency");
+        made.onSettled({ environmentId: "local", input: { cwd: "/work/storefront" } }, "done");
+        assert.deepEqual(t3.settled, [{ result: "done", scope: { environmentId: "local", cwd: "/work/storefront" } }]);
+        report.push("checkout: T3's scheduler, concurrency and onSettled");
+      }
     } else assert.deepEqual(t3.newThreads[0].options, { branch: "fix/checkout-rounding", envMode: "worktree" });
     report.push("open and new thread: ok");
 

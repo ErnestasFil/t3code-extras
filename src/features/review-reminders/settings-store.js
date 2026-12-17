@@ -13,6 +13,7 @@ export function createReviewSettings() {
     style: "stripe", // stripe | deadline | pill | bar
     team: "folded", // rows | folded | hide
     mine: true, // "My PRs" under Reviews
+    mineWaiting: false, // also the user's pull requests that only wait for a review
     popups: true,
     popupsReviews: true,
     popupsMine: true,
@@ -21,9 +22,10 @@ export function createReviewSettings() {
     intervalMinutes: 5,
     otherIntervalMinutes: 15,
     others: true, // projects without a worky.json review time are included (each can be switched)
-    // A project's own settings, keyed "<owner/name>|<workspace root>" (so they survive a new T3
-    // project or thread id): { enabled?, intervalMinutes?, mine?, seenAt }. Missing keys follow the
-    // defaults above; a project not seen for 30 days loses its entry.
+    // A repository's own settings, keyed "<owner/name>" (shared by every T3 project of it, worktree
+    // projects included): { enabled?, intervalMinutes?, mine?, seenAt }. Missing keys follow the
+    // defaults above; a repository not seen for 30 days loses its entry. Entries saved per project
+    // ("<owner/name>|<root>", before) become the repository's: the newest wins.
     projects: {},
     // Working hours set in Labs: { timeZone, workingHours: { monday: "09:00-17:00", ... } } in
     // Worky's format, or null to use Worky's VS Code settings (or the default).
@@ -55,12 +57,17 @@ export function createReviewSettings() {
     const out = {};
     if (!value || typeof value !== "object") return out;
     for (const [key, entry] of Object.entries(value).slice(0, 200)) {
-      if (!/^[\w.-]+\/[\w.-]+\|\//.test(key) || !entry || typeof entry !== "object") continue;
+      const repo = /^([\w.-]+\/[\w.-]+)(?:\|\/.*)?$/.exec(key)?.[1];
+      if (!repo || !entry || typeof entry !== "object") continue;
       const own = { seenAt: Number.isFinite(entry.seenAt) ? entry.seenAt : Date.now() };
       if (typeof entry.enabled === "boolean") own.enabled = entry.enabled;
       if (typeof entry.mine === "boolean") own.mine = entry.mine;
       if (isMinutes(entry.intervalMinutes)) own.intervalMinutes = entry.intervalMinutes;
-      out[key] = own;
+      // One entry per repository, whatever the case: the newest.
+      const same = Object.keys(out).find((k) => k.toLowerCase() === repo.toLowerCase());
+      if (same && out[same].seenAt >= own.seenAt) continue;
+      if (same) delete out[same];
+      out[repo] = own;
     }
     return out;
   };
@@ -122,9 +129,10 @@ export function createReviewSettings() {
     else changed(next);
   }
 
-  // One project's settings: `changes` with undefined to go back to a default.
-  function setProject(key, changes) {
+  // One repository's settings: `changes` with undefined to go back to a default.
+  function setProject(repo, changes) {
     const projects = { ...read().projects };
+    const key = Object.keys(projects).find((k) => k.toLowerCase() === String(repo).toLowerCase()) ?? repo;
     const entry = { ...(projects[key] ?? {}), ...changes, seenAt: Date.now() };
     for (const k of Object.keys(entry)) if (entry[k] === undefined) delete entry[k];
     if (Object.keys(entry).length === 1) delete projects[key];
@@ -132,14 +140,14 @@ export function createReviewSettings() {
     write({ ...read(), projects });
   }
 
-  // The projects T3 has now: their entries are kept (seen at most once a day), the others go
-  // after 30 days.
-  function touchProjects(keys, now = Date.now()) {
-    const present = new Set(keys);
+  // The repositories T3 has projects of now: their entries are kept (seen at most once a day),
+  // the others go after 30 days.
+  function touchProjects(repos, now = Date.now()) {
+    const present = new Set(repos.map((repo) => String(repo).toLowerCase()));
     const projects = { ...read().projects };
     let dirty = false;
     for (const [key, entry] of Object.entries(projects)) {
-      if (present.has(key)) {
+      if (present.has(key.toLowerCase())) {
         if (now - entry.seenAt > 24 * 60 * 60 * 1000) {
           projects[key] = { ...entry, seenAt: now };
           dirty = true;

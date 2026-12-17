@@ -270,3 +270,32 @@ test("long waits stay fast: 30 pull requests asked 900 days ago", () => {
   assert.ok(cold < 30, `first render took ${cold.toFixed(1)} ms`);
   assert.ok(warm < 10, `the next minute took ${warm.toFixed(1)} ms`);
 });
+
+test("my PRs: a merge conflict needs you; waiting ones don't; merged is no status", () => {
+  const now = at("2026-01-12T12:00:00Z");
+  const base = {
+    url: "https://github.com/acme/storefront/pull/7",
+    labels: [],
+    requested: [],
+    latestReviews: [],
+    comments: [],
+    ci: { state: "SUCCESS", failed: 0, total: 2 },
+    mergeable: "CONFLICTING",
+    events: [],
+    createdAt: "2026-01-12T09:00:00Z",
+  };
+  const opts = { viewer: "dev-sam", seenAt: 0, config: { reviewTimeHours: 8 }, schedule: london, now, warnMinutes: 60 };
+  const conflict = rules.mine(base, opts);
+  assert.deepEqual(
+    [conflict.status, conflict.tone, conflict.label, conflict.attention],
+    ["conflict", "late", "Merge conflict", true],
+  );
+  const waiting = rules.mine({ ...base, mergeable: "MERGEABLE" }, opts);
+  assert.equal(waiting.status, "waiting");
+  assert.equal(waiting.attention, false);
+  assert.equal(
+    rules.mine({ ...base, mergeable: "MERGEABLE", merged: true }, opts).status,
+    "waiting",
+    "no merged status",
+  );
+});

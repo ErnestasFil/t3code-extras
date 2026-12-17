@@ -29,12 +29,13 @@ export function createReviewService(require, config, host, createReviewRules) {
   const RATE_LIMIT_WAIT = { min: 60 * 1000, max: 60 * 60 * 1000 };
   const ERROR_WAIT_MS = 60 * 1000;
   const GH_TIMEOUT_MS = 30 * 1000;
-  const MAX_PROJECTS = 40;
+  // T3 keeps a project per worktree folder too, so there can be many.
+  const MAX_PROJECTS = 200;
   const MAX_PATHS = 500;
   // One query's budget. Measured with rateLimit(dryRun:true): a repository costs 1 point without
-  // My PRs and 3 with them (about 2,100 and 6,100 nodes); 25 repositories with My PRs cost 71
-  // points and about 150,000 nodes (GitHub allows 500,000). Before the polling fields were cut
-  // down it was 13 points and 19,300 nodes per repository.
+  // My PRs and 3 with them (about 2,100 and 6,100 nodes); 25 repositories with My PRs cost 63
+  // points (71 while merged PRs were asked for too) and about 150,000 nodes (GitHub allows
+  // 500,000). Before the polling fields were cut down it was 13 points and 19,300 nodes a repository.
   const MAX_REPOS = 25;
   const GH_FOLDERS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
   const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
@@ -85,11 +86,19 @@ export function createReviewService(require, config, host, createReviewRules) {
   // names one, otherwise the remote's default branch (origin/HEAD). Local refs only: nothing is
   // fetched. Null when git can't tell (no remote, no origin/HEAD, no git).
   async function baseRef(root, remote, baseBranch) {
-    if (typeof baseBranch === "string" && /^[\w./-]+$/.test(baseBranch) && !baseBranch.startsWith("-"))
-      return `${remote}/${baseBranch}`;
+    if (typeof baseBranch === "string" && isRefName(baseBranch) && isRefName(remote)) return `${remote}/${baseBranch}`;
+    if (!isRefName(remote)) return null;
     const symbolic = await git(root, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`]);
-    if (symbolic) return symbolic;
-    return (await git(root, ["rev-parse", "--abbrev-ref", "--verify", "--quiet", `${remote}/HEAD`])) || null;
+    if (symbolic) return isRefName(symbolic) ? symbolic : null;
+    const parsed = await git(root, [
+      "rev-parse",
+      "--abbrev-ref",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${remote}/HEAD`,
+    ]);
+    return parsed && isRefName(parsed) ? parsed : null;
   }
 
   // The project's review settings: the working tree's worky.json when it has reviewTimeHours,
@@ -103,7 +112,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     const remote = repositoryOf(root).remote ?? null;
     if (!remote) return null;
     const ref = await baseRef(root, remote, local?.json?.baseBranch);
-    if (!ref) return null;
+    if (!ref || !isRefName(ref)) return null;
     const text = await git(root, ["show", `${ref}:${WORKY_FILE}`]);
     if (text === null) return null;
     const base = parseWorky(text, `${WORKY_FILE} on ${ref}`, null);
@@ -139,6 +148,9 @@ export function createReviewService(require, config, host, createReviewRules) {
       return null;
     }
   }
+
+  // A remote or ref name safe to pass to git as an argument: never an option ("-..."), no ":".
+  const isRefName = (name) => typeof name === "string" && /^[\w.][\w./-]*$/.test(name) && !name.includes("..");
 
   // "owner/name" from a GitHub remote URL, or null.
   function githubRepo(url) {
@@ -177,11 +189,14 @@ export function createReviewService(require, config, host, createReviewRules) {
       }
     }
     const ordered = [...remotes.filter((r) => r.name === "origin"), ...remotes.filter((r) => r.name !== "origin")];
-    for (const remote of ordered) {
+    // A linked worktree (its .git is a file pointing into the main checkout's).
+    const worktree = git !== path.join(root, ".git");
+    // A remote name goes into git's arguments (<remote>/HEAD): plain names only.
+    for (const remote of ordered.filter((r) => isRefName(r.name))) {
       const repo = githubRepo(remote.url);
-      if (repo) return { repo, remote: remote.name };
+      if (repo) return { repo, remote: remote.name, worktree };
     }
-    return { error: "it has no GitHub remote" };
+    return { error: "it has no GitHub remote", worktree };
   }
 
   // VS Code's settings.json is JSONC: comments and trailing commas are allowed.
@@ -358,29 +373,26 @@ export function createReviewService(require, config, host, createReviewRules) {
   // once per parent, so there are no nested lists under the pull requests: review threads only say
   // whether they are resolved (the count of open ones), inline comments show up through their
   // review (every inline comment belongs to one), and CI comes as counts by state. The comments
-  // themselves are asked for only when they are sent to a thread (THREAD_FIELDS). Merged pull
-  // requests need even less (MERGED_FIELDS).
-  const MINE_FIELDS = `${PR_FIELDS} merged mergedAt reviewDecision mergeable
+  // themselves are asked for only when they are sent to a thread (THREAD_FIELDS). Merged and
+  // closed pull requests are never asked for.
+  const MINE_FIELDS = `${PR_FIELDS} reviewDecision mergeable
     latestReviews(first:10){nodes{author{login} state submittedAt}}
     reviews(last:15){nodes{author{login} state submittedAt body url}}
     comments(last:15){nodes{author{login} createdAt body url}}
     reviewThreads(last:50){nodes{isResolved}}
     commits(last:1){nodes{commit{statusCheckRollup{state contexts{totalCount
       checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}`;
-  const MERGED_FIELDS = `${PR_FIELDS} merged mergedAt`;
   // Everything a review left, for "Send review comments to thread".
   const THREAD_FIELDS = `comments(last:50){nodes{author{login} createdAt body url}}
     reviews(last:30){nodes{author{login} state submittedAt body url}}
     reviewThreads(last:60){nodes{isResolved path line comments(last:30){nodes{author{login} createdAt body url}}}}`;
 
-  const day = (time) => new Date(time).toISOString().slice(0, 10);
-
   // One GraphQL query for every repository: per repository the review requests (review-requested
-  // includes team requests; drafts are left out), and with `mine` the user's open pull requests and
-  // those merged since yesterday. One search per repository, so a repository gh can't see fails
+  // includes team requests; drafts are left out), and with `mine` the user's open pull requests
+  // (merged and closed ones are never listed). One search each, so a repository gh can't see fails
   // alone.
   // `repos`: [{ repo, mine }] (mine: also the user's own pull requests).
-  function buildQuery(repos, now) {
+  function buildQuery(repos) {
     const variables = {};
     const fields = [];
     const declare = [];
@@ -395,12 +407,6 @@ export function createReviewService(require, config, host, createReviewRules) {
       add(`r${i}`, `repo:${repo} is:pr is:open draft:false review-requested:@me`, PR_FIELDS, 30);
       if (mine) {
         add(`m${i}`, `repo:${repo} is:pr is:open draft:false author:@me`, MINE_FIELDS, 20);
-        add(
-          `g${i}`,
-          `repo:${repo} is:pr is:merged author:@me merged:>=${day(now - 24 * 60 * 60 * 1000)}`,
-          MERGED_FIELDS,
-          10,
-        );
       }
     });
     const query = `query(${declare.join(",")}){viewer{login} rateLimit{limit remaining resetAt cost} ${fields.join(" ")}}`;
@@ -440,7 +446,6 @@ export function createReviewService(require, config, host, createReviewRules) {
       ),
     };
     if (!mine) return pr;
-    const merged = node.merged === true;
     const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
     const counts = (list, failing) =>
       (Array.isArray(list) ? list : []).reduce(
@@ -457,8 +462,6 @@ export function createReviewService(require, config, host, createReviewRules) {
       ]) + counts(rollup?.contexts?.statusContextCountsByState, ["FAILURE", "ERROR"]);
     return {
       ...pr,
-      merged,
-      mergedAt: node.mergedAt ?? null,
       reviewDecision: node.reviewDecision ?? null,
       mergeable: node.mergeable ?? null,
       latestReviews: (node.latestReviews?.nodes ?? [])
@@ -532,7 +535,10 @@ export function createReviewService(require, config, host, createReviewRules) {
   const SLACK_MS = 5 * 1000;
   const LOOKAHEAD = 0.25;
   const SHORT_PAUSE_MS = 2 * 60 * 1000;
-  const PROJECT_CACHE_MS = 60 * 1000;
+  // A project's git facts (remote, worky.json, default branch) are kept 5 minutes, or until its
+  // worky.json changes; at most GIT_LANES projects are looked up at a time.
+  const PROJECT_CACHE_MS = 5 * 60 * 1000;
+  const GIT_LANES = 4;
   const clock = () => (typeof host.now === "function" ? host.now() : Date.now());
   const DEFAULTS = { timedMinutes: 5, otherMinutes: 15, others: true, mine: true };
   const minutesOf = (value, fallback) => (Number.isInteger(value) && value >= 1 && value <= 120 ? value : fallback);
@@ -554,16 +560,25 @@ export function createReviewService(require, config, host, createReviewRules) {
     return ref && ref.startsWith(`${remote}/`) ? ref.slice(remote.length + 1) : null;
   }
 
+  const workyStamp = (root) => {
+    try {
+      const stat = fs.statSync(path.join(root, WORKY_FILE));
+      return `${stat.mtimeMs}:${stat.size}`;
+    } catch {
+      return "none";
+    }
+  };
   async function projectFacts(root) {
     const hit = projectCache.get(root);
-    if (hit && clock() - hit.at < PROJECT_CACHE_MS) return hit;
+    const stamp = workyStamp(root);
+    if (hit && clock() - hit.at < PROJECT_CACHE_MS && hit.stamp === stamp) return hit;
     const remote = repositoryOf(root);
     const [worky, defaultBranch] = await Promise.all([
       projectWorky(root).catch(() => null),
       remote.remote ? defaultBranchOf(root, remote.remote).catch(() => null) : null,
     ]);
-    const facts = { at: clock(), remote, worky, defaultBranch };
-    if (projectCache.size > 200) projectCache.clear();
+    const facts = { at: clock(), stamp, remote, worky, defaultBranch };
+    if (projectCache.size > 2 * MAX_PROJECTS) projectCache.clear();
     projectCache.set(root, facts);
     return facts;
   }
@@ -571,7 +586,7 @@ export function createReviewService(require, config, host, createReviewRules) {
   // T3's projects -> the ones on GitHub, with their review time and settings applied:
   //   { key, root, title, repo, config, source, timed, error, defaultBranch,
   //     enabled, intervalMinutes, intervalCustom, mine }
-  async function projectsFrom(list, defaults) {
+  async function projectsFrom(list, defaults, repoSettings) {
     const d = { ...DEFAULTS, ...(defaults && typeof defaults === "object" ? defaults : {}) };
     const timedDefault = minutesOf(d.timedMinutes, DEFAULTS.timedMinutes);
     const otherDefault = minutesOf(d.otherMinutes, DEFAULTS.otherMinutes);
@@ -583,27 +598,73 @@ export function createReviewService(require, config, host, createReviewRules) {
       seen.add(root);
       items.push(item);
     }
-    const facts = await Promise.all(items.map((item) => projectFacts(item.root)));
+    // At most GIT_LANES at a time (each may run a few git processes).
+    const facts = new Array(items.length);
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(GIT_LANES, items.length) }, async () => {
+        while (next < items.length) {
+          const i = next++;
+          facts[i] = await projectFacts(items[i].root);
+        }
+      }),
+    );
+    // GitHub names are case-insensitive: every project of a repository gets the first spelling.
+    const spelling = new Map();
+    const sameRepo = (repo) => {
+      if (!repo) return null;
+      const key = repo.toLowerCase();
+      if (!spelling.has(key)) spelling.set(key, repo);
+      return spelling.get(key);
+    };
+    const settingsOf = new Map(
+      Object.entries(repoSettings && typeof repoSettings === "object" ? repoSettings : {}).map(([repo, value]) => [
+        repo.toLowerCase(),
+        value,
+      ]),
+    );
+    const resolved = items.map((item, i) => {
+      // T3's own idea of the repository ("github.com/owner/name") first, else the git remote.
+      const identity = /^github\.com\/([\w.-]+\/[\w.-]+)$/i.exec(String(item.identity ?? ""))?.[1] ?? null;
+      const remote = identity ? { ...facts[i].remote, repo: identity, error: undefined } : facts[i].remote;
+      return { remote, repo: sameRepo(remote.repo ?? null) };
+    });
+    // A repository has review time when one of its projects has (its worktree projects may be on
+    // branches without a worky.json): its defaults are the "with review time" ones.
+    const timedRepos = new Set(
+      resolved.filter((r, i) => r.repo && facts[i].worky?.config).map((r) => r.repo.toLowerCase()),
+    );
     const projects = [];
     for (const [i, item] of items.entries()) {
-      const { remote, worky, defaultBranch } = facts[i];
+      const { worky, defaultBranch } = facts[i];
+      const { remote, repo } = resolved[i];
       const timed = Boolean(worky?.config);
+      const repoTimed = timed || (repo !== null && timedRepos.has(repo.toLowerCase()));
       // Without a GitHub remote only a project that asks for review time is shown (with why not).
       if (remote.error && !timed && !worky?.error) continue;
-      const own = item.settings && typeof item.settings === "object" ? item.settings : {};
+      // A repository's settings from Labs (every T3 project of it shares them), else the project's own.
+      const byRepo = repo ? settingsOf.get(repo.toLowerCase()) : null;
+      const own =
+        byRepo && typeof byRepo === "object"
+          ? byRepo
+          : item.settings && typeof item.settings === "object"
+            ? item.settings
+            : {};
       const custom = Number.isInteger(own.intervalMinutes) && own.intervalMinutes >= 1 && own.intervalMinutes <= 120;
       const project = {
         key: String(item.key ?? item.root),
         root: item.root,
         title: typeof item.title === "string" ? item.title.slice(0, 200) : null,
-        repo: remote.repo ?? null,
+        repo,
+        worktree: Boolean(remote.worktree),
         config: worky?.config ?? null,
         source: worky?.source ?? null,
         timed,
+        repoTimed,
         error: worky?.error ?? null,
         defaultBranch,
-        enabled: typeof own.enabled === "boolean" ? own.enabled : timed || d.others !== false,
-        intervalMinutes: custom ? own.intervalMinutes : timed ? timedDefault : otherDefault,
+        enabled: typeof own.enabled === "boolean" ? own.enabled : repoTimed || d.others !== false,
+        intervalMinutes: custom ? own.intervalMinutes : repoTimed ? timedDefault : otherDefault,
         intervalCustom: custom,
         mine: typeof own.mine === "boolean" ? own.mine : d.mine !== false,
       };
@@ -639,7 +700,7 @@ export function createReviewService(require, config, host, createReviewRules) {
 
   // The repositories this check asks for, most overdue first, within the query budget.
   //   reason "tick": only when one is due, then also those due within the look-ahead;
-  //   "focus" / "force": every one whose answer is older than the floor.
+  //   "focus": those at least half their interval old; "force": every one older than the floor.
   function selectRepos(wanted, reason, now) {
     const list = [...wanted.values()].map((w) => {
       const state = repos.get(w.repo);
@@ -651,14 +712,18 @@ export function createReviewService(require, config, host, createReviewRules) {
     if (reason === "tick") {
       if (!list.some((r) => r.age >= r.interval - SLACK_MS)) return [];
       chosen = list.filter((r) => r.age + Math.max(LOOKAHEAD * r.interval, MINUTE_MS) >= r.interval);
-    } else chosen = list.filter((r) => r.age >= FLOOR_MS - SLACK_MS);
+    } else if (reason === "focus")
+      // Back after a while away: the ones at least half way to being due (so a quick look at
+      // another window doesn't ask for everything).
+      chosen = list.filter((r) => r.age >= Math.max(FLOOR_MS - SLACK_MS, r.interval / 2));
+    else chosen = list.filter((r) => r.age >= FLOOR_MS - SLACK_MS);
     return chosen.sort((a, b) => b.ratio - a.ratio).slice(0, MAX_REPOS);
   }
 
   async function askGitHub(selected, now) {
     const gh = findGh();
     if (!gh) return { status: "missing", error: "The GitHub CLI (gh) isn't installed." };
-    const { query, variables } = buildQuery(selected, now);
+    const { query, variables } = buildQuery(selected);
     const args = ["api", "graphql", "-i", "-f", `query=${query}`];
     for (const [name, value] of Object.entries(variables)) args.push("-f", `${name}=${value}`);
     calls++;
@@ -696,7 +761,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     const repoErrors = {};
     for (const error of errors) {
       const alias = Array.isArray(error?.path) ? error.path[0] : null;
-      const index = /^[rmg](\d+)$/.exec(String(alias))?.[1];
+      const index = /^[rm](\d+)$/.exec(String(alias))?.[1];
       if (index !== undefined && selected[Number(index)])
         repoErrors[selected[Number(index)].repo] ??= text(error.message, 300) || "GitHub can't search it";
     }
@@ -707,7 +772,11 @@ export function createReviewService(require, config, host, createReviewRules) {
         requests: nodes(`r${i}`)
           .map((n) => normalize(n, false))
           .filter(Boolean),
-        mine: mine ? [...nodes(`m${i}`), ...nodes(`g${i}`)].map((n) => normalize(n, true)).filter(Boolean) : [],
+        mine: mine
+          ? nodes(`m${i}`)
+              .map((n) => normalize(n, true))
+              .filter(Boolean)
+          : [],
         mineFetched: mine,
       };
     });
@@ -751,11 +820,12 @@ export function createReviewService(require, config, host, createReviewRules) {
 
   // The answer for the sidebar. `request`:
   //   { projects: [{ key, root, title, settings: { enabled, intervalMinutes, mine } }],
-  //     defaults: { timedMinutes, otherMinutes, others, mine }, paths: [...],
+  //     defaults: { timedMinutes, otherMinutes, others, mine },
+  //     repoSettings: { "owner/name": { enabled, intervalMinutes, mine } }, paths: [...],
   //     reason: "tick" | "focus" | "force" }
   async function check(request) {
     const now = clock();
-    const projects = await projectsFrom(request?.projects, request?.defaults);
+    const projects = await projectsFrom(request?.projects, request?.defaults, request?.repoSettings);
     lastProjects = projects;
     const wanted = wantedRepos(projects);
     const reason = ["focus", "force"].includes(request?.reason) ? request.reason : "tick";

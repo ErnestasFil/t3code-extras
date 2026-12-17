@@ -91,9 +91,15 @@ export function createReviewViews() {
 .t3x-rr-pname{display:flex;flex-direction:column;min-width:0;flex:1}
 .t3x-rr-pname b{font-weight:600;font-size:13px}
 .t3x-rr-pname .t3x-rr-sub{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.t3x-rr-pctl{display:flex;align-items:center;gap:12px;flex:none}
 .t3x-rr-min{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted-foreground)}
-.t3x-rr-min .t3x-rr-sel{width:7.5em;color:var(--foreground);font-family:var(--font-mono)}
+.t3x-rr-min .t3x-rr-sel{width:3.6em;color:var(--foreground);font-family:var(--font-mono)}
+.t3x-rr-min .t3x-rr-sel::placeholder{color:var(--muted-foreground);opacity:1}
+.t3x-rr-hint{font-size:11px;opacity:.75}
+.t3x-rr-pcol{flex:none;width:58px;display:inline-flex;justify-content:center;align-items:center}
+.t3x-rr-pcol-min{width:150px;justify-content:flex-start}
+.t3x-rr-phead{border-top:0;padding:0 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted-foreground)}
+.t3x-rr-phead .t3x-rr-pname{padding-left:26px}
+.t3x-rr-prow-off .t3x-rr-pname,.t3x-rr-prow-off .t3x-rr-ic,.t3x-rr-prow-off .t3x-rr-pcol-min{opacity:.5}
 .t3x-rr-min .t3x-rr-err{color:var(--destructive)}
 .t3x-rr-mins{display:flex;flex-wrap:wrap;gap:8px 24px;padding:6px 0 2px;font-size:12.5px}
 .t3x-rr-head{padding:12px 0 2px;font-weight:600;font-size:14px}

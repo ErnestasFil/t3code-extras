@@ -152,18 +152,23 @@ overdue, and only the "review requested" pop-up. They come after the projects wi
   Mac's time zone. In Worky's settings a day that isn't named is a day off.
   Daylight saving time is handled; public holidays are not skipped.
 
-Click a row to open its thread (a thread whose worktree or branch is the pull request's head branch). Without
-one, T3 Code checks the branch out into a new worktree, runs the project's setup script and opens a new, empty
-thread on it. Right-click for New thread, Open on GitHub, Snooze 1h and Hide this PR. A pop-up (and a macOS
+Click a row to open its thread: a thread of any T3 project of that repository (worktree projects included)
+whose folder or branch is the pull request's head branch, the most recently updated one. Without one, T3 Code
+checks the branch out into a new worktree, runs the project's setup script and opens a new, empty thread on it
+(one checkout at a time per folder, as T3's own pull request checkout does). Right-click for New thread, Open on GitHub, Snooze 1h and Hide this PR. A pop-up (and a macOS
 notification while T3 Code is in the background) comes once when a review is requested, when it turns amber
-and when it's overdue. **My PRs** marks changes requested, new comments, approvals and failing CI; its menu can
-put the reviewers' comments into the thread's composer as a draft (never sent for you).
+and when it's overdue. **My PRs** lists only your open pull requests that need you: changes requested, new
+comments, CI failing, merge conflicts, and approved ones (until you open or mark them seen; something new
+brings them back). Ones just waiting for a review are hidden unless **Also show PRs waiting for review** is on
+in Labs; merged and closed ones are never listed. With nothing to do the header says "nothing to do ✓". Its
+menu can put the reviewers' comments into the thread's composer as a draft (never sent for you).
 
 It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`). Projects with review
 time are checked every 5 minutes by default, the others every 15 (whole minutes, 1 to 120, in Labs), and each
-project can have its own interval, be switched off, or have My PRs off. Checks run only while a T3 Code window
-is in front and the sidebar shows; in the background at most every 15 minutes; and when a window comes back to
-the front or on ⟳. Every check is one `gh api graphql` call for all the repositories that are due (and those
+repository can have its own interval, be hidden, or have My PRs off (one row per GitHub repository, however
+many T3 projects it has). Checks run only while a T3 Code window is in front and the sidebar shows; in the
+background at most every 15 minutes; when a window comes back to the front after being away at least the
+shortest interval (then only the repositories at least half way to due); and on ⟳. Every check is one `gh api graphql` call for all the repositories that are due (and those
 due soon, so the intervals line up), never more than one a minute; the countdowns are redrawn every minute
 from what was fetched. Review comments are fetched in full only when you send them to a thread. Close to
 GitHub's rate limit (under a fifth left) or after a rate-limited answer it waits for GitHub's reset time. A

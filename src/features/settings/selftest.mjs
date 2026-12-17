@@ -5,6 +5,7 @@
 // row reads and saves its setting through the main process (a stand-in for fetch).
 import assert from "node:assert/strict";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
+import { elements } from "../review-reminders/selftest.mjs";
 import { CLIENT } from "./locate.mjs";
 
 const STORAGE_KEY = "t3code-extras:features:v1";
@@ -181,6 +182,17 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         config: { reviewTimeHours: 8 },
       },
       { key: "c", root: "/work/docs", title: "docs", repo: "acme/docs", error: null, source: null, config: null },
+      // A second T3 project of acme/storefront: one of its worktrees.
+      {
+        key: "d",
+        root: "/work/.t3/worktrees/storefront/fix-412",
+        title: "storefront · fix-412",
+        repo: "acme/storefront",
+        worktree: true,
+        error: null,
+        source: null,
+        config: null,
+      },
       { key: "b", root: "/work/billing", repo: null, error: { message: "worky.json has an error on line 3" } },
     ],
   };
@@ -211,11 +223,12 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         "hours",
         "intervalMinutes",
         "others",
+        "mineWaiting",
       ])
         assert.ok(byKey[key], `a ${key} row`);
       assert.match(
         byKey.projects.props.description,
-        /With review time: acme\/storefront\. Other: acme\/docs\. 1 with a worky\.json error\./,
+        /^1 with review time · 1 without · 1 with a worky\.json error\. One row per GitHub repository\.$/,
       );
       assert.match(byKey.hours.props.description, /Mon–Tue 09:00–17:00 · Europe\/London\. In use: Worky's VS Code/);
       assert.equal(byKey.hours.props["data-t3code-extras-hours-source"], "vscode");
@@ -249,27 +262,59 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.equal(prefsNow().intervalMinutes, 7);
       editMinutes("otherIntervalMinutes", "30", fields[1].props.save);
       assert.equal(prefsNow().otherIntervalMinutes, 30);
-      // One row per project: timed first, its source, and its own switches.
+      // "Include projects without worky.json" comes first: the default for the rows below.
+      const order = ReviewOptions().props.children.map((c) => c?.key);
+      assert.ok(order.indexOf("others") < order.indexOf("projects"), "the default above the list");
+      assert.match(byKey.others.props.description, /The default for repositories without review time/);
+      assert.equal(order.indexOf("mineWaiting"), order.indexOf("mine") + 1, "under Show my PRs");
+      assert.equal(switchOf(byKey.mineWaiting).props.checked, false, "off by default");
+      // One row per GitHub repository (the worktree project joins its repository's row): titled
+      // columns, timed first, its source, and its own switches.
       const list = ReviewOptions().props.children.find((c) => c?.key === "projects").props.children.props.children;
+      assert.equal(list[0].type.name, "ProjectHeader");
       assert.deepEqual(
-        list.map((row) => row.props.project.repo),
+        elements(client.internals.ProjectHeader())
+          .map((e) => e.props.children)
+          .filter((c) => typeof c === "string"),
+        ["Project", "Check every", "My PRs", "Show"],
+      );
+      const rowsOf = list.slice(1);
+      assert.deepEqual(
+        rowsOf.map((row) => row.props.project.repo),
         ["acme/storefront", "acme/docs"],
       );
-      const storefront = ProjectRow(list[0].props);
-      assert.equal(storefront.props["data-t3code-extras-review-project"], "acme/storefront|/work/storefront");
-      assert.match(JSON.stringify(storefront), /acme\/storefront · worky\.json · 8h from origin\/development/);
-      assert.match(JSON.stringify(ProjectRow(list[1].props)), /acme\/docs · no review time/);
-      const [minutes, mineLabel, include] = storefront.props.children[2].props.children;
-      assert.equal(minutes.props.placeholder, "Default (7)");
+      const storefront = ProjectRow(rowsOf[0].props);
+      assert.equal(storefront.props["data-t3code-extras-review-project"], "acme/storefront");
+      assert.match(
+        JSON.stringify(storefront),
+        /acme\/storefront · worky\.json · 8h from origin\/development · 2 T3 projects/,
+      );
+      assert.match(JSON.stringify(ProjectRow(rowsOf[1].props)), /acme\/docs · no review time/);
+      const [, , minutesCell, mineCell, showCell] = storefront.props.children;
+      const minutes = minutesCell.props.children;
+      const mine = mineCell.props.children;
+      const show = showCell.props.children;
+      assert.equal(minutes.props.placeholder, "7", "the default's minutes, next to min");
+      assert.match(minutes.props.label, /Check acme\/storefront every/);
+      assert.equal(mine.props["aria-label"], "My PRs for acme/storefront");
+      assert.equal(mineCell.props.title, "My PRs for acme/storefront", "a tooltip too");
+      assert.equal(show.props["aria-label"], "Show acme/storefront in Reviews and My PRs");
       minutes.props.save(3);
-      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].intervalMinutes, 3);
+      assert.equal(prefsNow().projects["acme/storefront"].intervalMinutes, 3);
       assert.equal(projectEffective(status.projects[0], prefsNow()).intervalMinutes, 3, "its own beats the default");
+      assert.equal(projectEffective(status.projects[2], prefsNow()).intervalMinutes, 3, "for every T3 project of it");
       minutes.props.save(null);
-      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"], undefined, "empty: the default again");
-      include.props.onCheckedChange(false);
-      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].enabled, false);
-      mineLabel.props.children[1].props.onCheckedChange(false);
-      assert.equal(prefsNow().projects["acme/storefront|/work/storefront"].mine, false);
+      assert.equal(prefsNow().projects["acme/storefront"], undefined, "empty: the default again");
+      mine.props.onCheckedChange(false);
+      assert.equal(prefsNow().projects["acme/storefront"].mine, false);
+      show.props.onCheckedChange(false);
+      assert.equal(prefsNow().projects["acme/storefront"].enabled, false);
+      const hidden = ProjectRow({ project: rowsOf[0].props.project, prefs: prefsNow() });
+      assert.match(hidden.props.className, /t3x-rr-prow-off/, "greyed out");
+      assert.match(JSON.stringify(hidden), / · hidden"/);
+      assert.equal(hidden.props.children[2].props.children.props.disabled, true, "its interval can't be changed");
+      assert.equal(hidden.props.children[3].props.children.props.disabled, true, "nor My PRs");
+      assert.equal(hidden.props.children[4].props.children.props.disabled, false, "Show still can");
       // Projects without worky.json follow "Include projects without worky.json".
       assert.equal(projectEffective(status.projects[1], prefsNow()).enabled, true);
       assert.equal(projectEffective(status.projects[1], prefsNow()).intervalMinutes, 30);

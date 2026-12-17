@@ -489,8 +489,10 @@ export function createReviewRules() {
   }
 
   // How the user's own pull request stands, for the "My PRs" list.
-  //   status: changes | ci | comments | approved | merged | waiting
+  //   status: changes | ci | conflict | comments | approved | waiting
   //   tone:   late (red) | info (blue) | ok (green) | wait (grey)
+  //   attention: whether the user has something to do (all but waiting); the sidebar shows
+  //   waiting ones only when asked to, and an approved one until it's been opened or seen.
   function mine(pr, { viewer, seenAt = 0, config, schedule: s, now, warnMinutes }) {
     const reviews = (pr.latestReviews ?? []).filter((r) => !sameLogin(r.author, viewer));
     const approvals = reviews.filter((r) => r.state === "APPROVED");
@@ -516,6 +518,7 @@ export function createReviewRules() {
         .filter((c) => !sameLogin(c.author, viewer))
         .sort((a, b) => (timeOf(b.at) ?? 0) - (timeOf(a.at) ?? 0))[0] ?? null;
     const base = {
+      attention: true,
       unseen: unseen.length,
       latestComment,
       approvals: approvals.length,
@@ -524,15 +527,6 @@ export function createReviewRules() {
       ciText,
     };
 
-    if (pr.merged)
-      return {
-        ...base,
-        status: "merged",
-        tone: "ok",
-        label: "Merged",
-        detail: `merged ${ago(pr.mergedAt, now)}`,
-        settledAt: timeOf(pr.mergedAt),
-      };
     if (changes.length) {
       const latest = changes.sort((a, b) => (timeOf(b.at) ?? 0) - (timeOf(a.at) ?? 0))[0];
       // The open review threads (as polled), else that reviewer's review comments.
@@ -555,6 +549,17 @@ export function createReviewRules() {
         label: "CI failing",
         badge: unseen.length || null,
         detail: [ciText, approvals.length ? `${approvals.length} approved` : "no reviews yet"].join(" · "),
+      };
+    if (pr.mergeable === "CONFLICTING")
+      return {
+        ...base,
+        status: "conflict",
+        tone: "late",
+        label: "Merge conflict",
+        badge: unseen.length || null,
+        detail: ["needs a rebase or merge", approvals.length ? `${approvals.length} approved` : null]
+          .filter(Boolean)
+          .join(" · "),
       };
     if (unseen.length) {
       const last = unseen.sort((a, b) => (timeOf(b.at) ?? 0) - (timeOf(a.at) ?? 0))[0];
@@ -600,6 +605,7 @@ export function createReviewRules() {
     return {
       ...base,
       status: "waiting",
+      attention: false,
       tone: "wait",
       label: timer ? `Waiting · ${timer.short}` : "Waiting",
       badge: unseen.length || null,

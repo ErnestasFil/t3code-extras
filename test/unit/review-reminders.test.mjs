@@ -102,7 +102,7 @@ test("service: worky.json, remotes, worktrees and branches", () => {
     fs.writeFileSync(path.join(root, "worky.json"), '{ "name": "storefront" }');
     assert.equal(internals.readWorky(root).config, null);
     assert.equal(internals.branchAt(root), "feat/search");
-    assert.deepEqual(internals.repositoryOf(root), { repo: REPO, remote: "origin" });
+    assert.deepEqual(internals.repositoryOf(root), { repo: REPO, remote: "origin", worktree: false });
     // A linked worktree: .git is a file naming its folder, the remote is in the common folder.
     const worktree = path.join(dir, "storefront-412");
     const gitdir = path.join(root, ".git", "worktrees", "storefront-412");
@@ -112,7 +112,7 @@ test("service: worky.json, remotes, worktrees and branches", () => {
     fs.writeFileSync(path.join(gitdir, "HEAD"), "ref: refs/heads/fix/checkout-rounding\n");
     fs.writeFileSync(path.join(gitdir, "commondir"), "../..\n");
     assert.equal(internals.branchAt(worktree), "fix/checkout-rounding");
-    assert.deepEqual(internals.repositoryOf(worktree), { repo: REPO, remote: "origin" });
+    assert.deepEqual(internals.repositoryOf(worktree), { repo: REPO, remote: "origin", worktree: true });
     for (const [url, repo] of [
       ["https://github.com/acme/storefront.git", REPO],
       ["ssh://git@github.com/acme/storefront", REPO],
@@ -227,21 +227,18 @@ test("service: VS Code's settings are JSONC; one query covers every repository",
       { a: "x, }", b: [1, 2] },
       "commas in strings stay",
     );
-    const { query, variables } = internals.buildQuery(
-      [
-        { repo: REPO, mine: true },
-        { repo: "acme/billing", mine: false },
-      ],
-      Date.parse("2026-12-17T12:00:00Z"),
-    );
+    const { query, variables } = internals.buildQuery([
+      { repo: REPO, mine: true },
+      { repo: "acme/billing", mine: false },
+    ]);
     assert.match(query, /r0:search\(query:\$r0/);
     assert.match(query, /m0:search/);
-    assert.match(query, /g0:search/);
     assert.match(query, /r1:search/);
-    assert.doesNotMatch(query, /[mg]1:search/, "no My PRs where they're off");
+    assert.doesNotMatch(query, /m1:search/, "no My PRs where they're off");
+    assert.doesNotMatch(query, /is:merged|merged mergedAt|g\d+:search/, "merged and closed PRs are never asked for");
+    assert.equal(variables.m0, `repo:${REPO} is:pr is:open draft:false author:@me`);
     assert.doesNotMatch(query, /reviewThreads\(last:\d+\)\{nodes\{isResolved [a-z]/, "polling asks no thread comments");
     assert.equal(variables.r1, "repo:acme/billing is:pr is:open draft:false review-requested:@me");
-    assert.equal(variables.g0, `repo:${REPO} is:pr is:merged author:@me merged:>=2026-12-16`);
     assert.deepEqual(internals.parseResponse(ghOutput({ a: 1 }, { headers: { "x-ratelimit-reset": "9" } })), {
       status: 200,
       headers: { "x-ratelimit-reset": "9" },
@@ -438,66 +435,86 @@ test("client: a thread on the PR's worktree counts, by the worktree's branch", (
     assert.equal(model.items.find((e) => e.pr.number === 412).thread?.id, "t9");
   }));
 
-test("client: My PRs, newest activity first; approved ones drop off once opened", () =>
+test("client: My PRs lists only what needs you; an approved one stays hidden once looked at", () =>
   withPage(() => {
     const client = makeClient(newT3());
     const { projects, threads } = fakeSidebar();
     const now = Date.now();
     const answer = fakeAnswer(now);
     const iso = (h) => new Date(now - h * 3600e3).toISOString();
+    const url = (n) => `https://github.com/${REPO}/pull/${n}`;
+    const mine = (number, fields) => ({
+      ...fakeAnswer(now).byRepo[REPO].requests[0],
+      number,
+      url: url(number),
+      title: `PR ${number}`,
+      author: VIEWER,
+      updatedAt: iso(10 - number / 10),
+      requested: [],
+      events: [],
+      comments: [],
+      latestReviews: [],
+      mergeable: "MERGEABLE",
+      ci: { state: "SUCCESS", failed: 0, total: 1 },
+      ...fields,
+    });
+    answer.byRepo[REPO].mineFetched = true;
     answer.byRepo[REPO].mine = [
-      {
-        ...fakeAnswer(now).byRepo[REPO].requests[0],
-        number: 7,
-        url: `https://github.com/${REPO}/pull/7`,
-        author: VIEWER,
-        updatedAt: iso(5),
-        requested: [],
-        comments: [],
-        latestReviews: [{ author: "dev-kim", state: "APPROVED", at: iso(1) }],
+      mine(1, { latestReviews: [{ author: "dev-kim", state: "CHANGES_REQUESTED", at: iso(3) }] }),
+      mine(2, { comments: [{ author: "dev-kim", at: iso(0.5), body: "Why?" }] }),
+      mine(3, { ci: { state: "FAILURE", failed: 2, total: 3 } }),
+      mine(4, {
         reviewDecision: "APPROVED",
-        mergeable: "MERGEABLE",
-        ci: { state: "SUCCESS", failed: 0, total: 1 },
-      },
-      {
-        ...fakeAnswer(now).byRepo[REPO].requests[0],
-        number: 8,
-        url: `https://github.com/${REPO}/pull/8`,
-        author: VIEWER,
-        updatedAt: iso(0.5),
-        requested: [],
-        latestReviews: [],
-        comments: [{ author: "dev-kim", at: iso(0.5), body: "Why?" }],
-        ci: { state: "SUCCESS", failed: 0, total: 1 },
-      },
+        latestReviews: [{ author: "dev-kim", state: "APPROVED", at: iso(1) }],
+      }),
+      mine(5, { mergeable: "CONFLICTING" }),
+      mine(6, {}), // no reviewer asked
+      mine(7, { requested: [], requestedTeams: ["web"] }), // waiting for a team
+      mine(8, {
+        requested: [{ login: "dev-kim" }],
+        events: [{ type: "requested", login: "dev-kim", at: iso(1) }],
+      }), // waiting on dev-kim's countdown
+      mine(9, { merged: true }), // never listed, should one come
     ];
-    const model = client.internals.build(
-      answer,
-      projects,
-      threads,
-      PREFS,
-      { ...EMPTY, seen: { [`https://github.com/${REPO}/pull/8`]: now - 3600e3 } },
-      now,
-    );
+    const firstSeen = Object.fromEntries(answer.byRepo[REPO].mine.map((pr) => [pr.url, now - 2 * 3600e3]));
+    const store = { ...EMPTY, firstSeen };
+    const shown = (prefs, st = store) =>
+      (client.internals.build(answer, projects, threads, prefs, st, now).mineGroups[0]?.mine ?? []).map((m) => [
+        m.pr.number,
+        m.status.status,
+      ]);
     assert.deepEqual(
-      model.mineGroups[0].mine.map((m) => [m.pr.number, m.status.status]),
+      shown(PREFS).sort((x, y) => x[0] - y[0]),
       [
-        [8, "comments"],
-        [7, "approved"],
+        [1, "changes"],
+        [2, "comments"],
+        [3, "ci"],
+        [4, "approved"],
+        [5, "conflict"],
       ],
+      "waiting ones are hidden",
     );
-    const opened = client.internals.build(
-      answer,
-      projects,
-      threads,
-      PREFS,
-      { ...EMPTY, opened: { [`https://github.com/${REPO}/pull/7`]: now } },
-      now,
+    const withWaiting = shown({ ...PREFS, mineWaiting: true })
+      .map(([n]) => n)
+      .sort((x, y) => x - y);
+    assert.deepEqual(withWaiting, [1, 2, 3, 4, 5, 6, 7, 8], "'Also show PRs waiting for review'");
+    // Opened or marked seen after the approval: hidden, until something new happens.
+    for (const looked of [{ opened: { [url(4)]: now } }, { seen: { ...firstSeen, [url(4)]: now } }])
+      assert.ok(!shown(PREFS, { ...store, ...looked }).some(([n]) => n === 4));
+    const later = { ...store, opened: { [url(4)]: now - 1800e3 } };
+    answer.byRepo[REPO].mine[3].latestReviews.push({ author: "dev-lee", state: "APPROVED", at: iso(0.1) });
+    assert.ok(
+      shown(PREFS, later).some(([n]) => n === 4),
+      "a new approval brings it back",
     );
-    assert.deepEqual(
-      opened.mineGroups[0].mine.map((m) => m.pr.number),
-      [8],
-    );
+    // Nothing to do: no group, and the header says so.
+    answer.byRepo[REPO].mine = [mine(6, {})];
+    const calm = client.internals.build(answer, projects, threads, PREFS, store, now);
+    assert.deepEqual(calm.mineGroups, [], "a project with no visible rows disappears");
+    assert.equal(calm.mineCount, 0);
+    assert.equal(calm.mineFetched, true);
+    client.internals.setState({ answer });
+    assert.match(textOf(client.internals.Reviews(fakeSidebar())), /My PRs[^]*nothing to do ✓/);
     assert.equal(client.internals.build(answer, projects, threads, { ...PREFS, mine: false }, EMPTY, now).mineCount, 0);
   }));
 
@@ -532,14 +549,8 @@ test("client: the request body and the rendered states", () =>
     sidebar.threads.push({ id: "t2", environmentId: "local", projectId: "p1", worktreePath: "/work/storefront-9" });
     client.internals.Reviews(sidebar);
     assert.deepEqual(client.internals.checkBody(), {
-      projects: [
-        {
-          key: "local:p1",
-          root: "/work/storefront",
-          title: "storefront",
-          settings: { enabled: undefined, intervalMinutes: undefined, mine: undefined },
-        },
-      ],
+      projects: [{ key: "local:p1", root: "/work/storefront", title: "storefront", identity: null }],
+      repoSettings: {},
       defaults: { timedMinutes: 5, otherMinutes: 15, others: true, mine: true },
       paths: ["/work/storefront", "/work/storefront-9"],
       reason: "tick",
@@ -1061,7 +1072,8 @@ test("client: comment pop-ups are the newest five, by time", () =>
         comments: minutesAgo.map((m) => ({ author: "dev-kim", at: iso(m), body: `${m} min ago` })),
       },
     ];
-    const model = client.internals.build(answer, projects, threads, PREFS, EMPTY, now);
+    const store = { ...EMPTY, firstSeen: { [`https://github.com/${REPO}/pull/8`]: now - 2 * 3600e3 } };
+    const model = client.internals.build(answer, projects, threads, PREFS, store, now);
     const comments = client.internals.events(model, now).filter((e) => e.key.includes(":comment:"));
     assert.deepEqual(
       comments.map((e) => /"(\d+) min ago"/.exec(e.description)[1]),
@@ -1086,19 +1098,279 @@ test("settings: typed minutes are whole numbers from 1 to 120", () =>
     assert.equal(s.get().otherIntervalMinutes, 15);
   }));
 
-test("settings: per-project entries; projects gone for 30 days lose theirs", () =>
-  withPage(() => {
+test("settings: per-repository entries; repositories gone for 30 days lose theirs", () =>
+  withPage((storage) => {
     const s = createReviewSettings();
-    const key = "acme/storefront|/work/storefront";
+    const key = "acme/storefront";
     s.setProject(key, { intervalMinutes: 3, mine: false });
     assert.equal(s.get().projects[key].intervalMinutes, 3);
+    s.setProject("Acme/Storefront", { mine: true });
+    assert.deepEqual(Object.keys(s.get().projects), [key], "one entry, whatever the case");
+    assert.equal(s.get().projects[key].mine, true);
     s.setProject("not a key", { enabled: false });
-    assert.equal(s.get().projects["not a key"], undefined, "keyed by repo|root");
+    assert.equal(s.get().projects["not a key"], undefined, "keyed by owner/name");
     s.setProject(key, { intervalMinutes: undefined, mine: undefined });
     assert.equal(s.get().projects[key], undefined, "nothing of its own: back to the defaults");
     const now = Date.now();
     s.setProject(key, { enabled: false });
-    s.setProject("acme/docs|/work/docs", { enabled: false });
-    s.touchProjects([key], now + 31 * 86400e3);
+    s.setProject("acme/docs", { enabled: false });
+    s.touchProjects(["ACME/storefront"], now + 31 * 86400e3);
     assert.deepEqual(Object.keys(s.get().projects), [key], "the one T3 still has stays");
+    // Saved per project before: they become the repository's, the newest wins.
+    storage.set(
+      "t3code-extras:reviews:settings:v1",
+      JSON.stringify({
+        projects: {
+          "acme/billing|/work/billing": { enabled: false, seenAt: 1 },
+          "acme/billing|/work/.t3/worktrees/billing/x": { intervalMinutes: 9, seenAt: 2 },
+        },
+      }),
+    );
+    assert.deepEqual(createReviewSettings().get().projects, { "acme/billing": { intervalMinutes: 9, seenAt: 2 } });
+    assert.equal(createReviewSettings().get().mineWaiting, false, "waiting PRs: off by default");
   }));
+
+// ---- round 4: T3's checkout options, duplicate projects, focus, attention
+const CHECKOUT_CHUNK = `import{xi as ie,bi as C,gi as T,TD as _,sA as k,Ha as c}from"./ownerWindow.js";
+var U={preparePullRequestThread:_(c,{label:\`environment-data:git:prepare-pull-request-thread\`,tag:k.gitPreparePullRequestThread,scheduler:ie,concurrency:C,onSettled:({environmentId:e,input:t},n)=>T(n,{environmentId:e,cwd:t.cwd})})};export{U};`;
+const fakeArchive = (files) => ({
+  readText: (rel) => files[rel],
+  findScripts: (dir, test) => Object.keys(files).filter((rel) => rel.startsWith(`${dir}/`) && test(files[rel])),
+});
+
+test("locate: T3's own checkout options are imported from their shared chunk", async () => {
+  const archive = fakeArchive({
+    "apps/server/dist/client/assets/main.js": CHUNK,
+    "apps/server/dist/client/assets/usePullRequestActions.js": CHECKOUT_CHUNK,
+  });
+  const built = await buildReviewRemindersPatch(CHUNK, { archive });
+  assert.match(
+    built.code,
+    /import\{T as ji,S as rd,H as Nt,M as Cd,xi as __t3xRrScheduler,bi as __t3xRrConcurrency,gi as __t3xRrSettled\}from"\.\/ownerWindow\.js"/,
+  );
+  assert.match(
+    built.code,
+    /scheduler:__t3xRrScheduler,concurrency:__t3xRrConcurrency,onSettled:\(\{environmentId:e,input:t\},n\)=>__t3xRrSettled\(n,\{environmentId:e,cwd:t\.cwd\}\)/,
+  );
+  assert.ok(built.report.includes("checkout: T3's scheduler, concurrency and onSettled"));
+  // Not found (another build): the client serialises checkouts itself, and says so.
+  const without = await buildReviewRemindersPatch(CHUNK, { archive: fakeArchive({}) });
+  assert.ok(without.report.some((line) => /^checkout: serialised here \(locate: /.test(line)));
+  assert.doesNotMatch(without.code, /__t3xRrScheduler/);
+});
+
+test("client: one checkout at a time per folder", () =>
+  withPage(async () => {
+    const t3 = newT3();
+    const client = makeClient(t3);
+    const project = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const group = { repo: REPO, t3: project, roots: ["/work/storefront"] };
+    let active = 0;
+    let most = 0;
+    const order = [];
+    client.internals.actions.handleNewThread = async () => ({ draftId: "d", threadId: "t" });
+    client.internals.actions.prepare = async ({ input }) => {
+      active++;
+      most = Math.max(most, active);
+      order.push(input.reference);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return { _tag: "Success", value: { branch: "b", worktreePath: "/work/w" } };
+    };
+    const pr = (n) => ({ number: n, title: "x", url: `https://github.com/${REPO}/pull/${n}`, headRefName: `b${n}` });
+    await Promise.all([client.internals.newThread(group, pr(1)), client.internals.newThread(group, pr(2))]);
+    assert.equal(most, 1, "never two at once in one folder");
+    assert.equal(order.length, 2);
+  }));
+
+test("client: several T3 projects of one repository: one group, each PR once, the main checkout names it", () =>
+  withPage(() => {
+    const client = makeClient(newT3());
+    const now = Date.now();
+    const main = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const wt = (id, branch) => ({
+      id,
+      environmentId: "local",
+      title: `storefront · ${branch}`,
+      workspaceRoot: `/work/.t3/worktrees/storefront/${branch}-a1`,
+      repositoryIdentity: null,
+    });
+    const projects = [wt("p2", "fix-a"), main, wt("p3", "fix-b")];
+    const answer = fakeAnswer(now);
+    answer.projects = [
+      { key: "local:p2", root: projects[0].workspaceRoot, repo: REPO, worktree: true, config: null, error: null },
+      { ...answer.projects[0], worktree: false },
+      {
+        key: "local:p3",
+        root: projects[2].workspaceRoot,
+        repo: "Acme/Storefront",
+        worktree: true,
+        config: null,
+        error: null,
+      },
+    ];
+    const model = client.internals.build(answer, projects, [], PREFS, EMPTY, now);
+    assert.equal(model.reviewGroups.length, 1);
+    assert.equal(model.reviewGroups[0].t3.id, "p1", "named after the main checkout");
+    assert.ok(model.reviewGroups[0].config, "with its review time");
+    assert.equal(model.reviewGroups[0].roots.length, 3);
+    const numbers = model.items.map((e) => e.pr.number);
+    assert.equal(new Set(numbers).size, numbers.length, "no PR twice");
+  }));
+
+test("client: a thread in a worktree project T3 has no repository for still counts", () =>
+  withPage(() => {
+    const client = makeClient(newT3());
+    const now = Date.now();
+    // The reported layout: the PR's branch is checked out in a separate T3 project (a worktree
+    // folder) whose repositoryIdentity is null; its thread has no worktreePath of its own.
+    const main = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const root = "/work/.t3/worktrees/storefront/fix-checkout-rounding-a1ce";
+    const side = {
+      id: "p2",
+      environmentId: "local",
+      title: "storefront · fix",
+      workspaceRoot: root,
+      repositoryIdentity: null,
+    };
+    const answer = fakeAnswer(now);
+    answer.projects.push({ key: "local:p2", root, repo: REPO, worktree: true, config: null, error: null });
+    answer.branches = { "/work/storefront": "main", [root]: "fix/checkout-rounding" };
+    const thread = (id, fields) => ({
+      id,
+      environmentId: "local",
+      projectId: "p2",
+      title: "fix/checkout-rounding: rounding",
+      branch: null,
+      worktreePath: null,
+      status: "settled",
+      updatedAt: "2026-12-17T10:00:00Z",
+      ...fields,
+    });
+    const threads = [
+      thread("old", { updatedAt: "2026-12-16T10:00:00Z" }),
+      thread("new"),
+      thread("gone", { archivedAt: "2026-12-17T11:00:00Z", updatedAt: "2026-12-17T12:00:00Z" }),
+      thread("sub", { lineage: { relationshipToParent: "subagent" }, updatedAt: "2026-12-17T12:00:00Z" }),
+    ];
+    const model = client.internals.build(answer, [main, side], threads, PREFS, EMPTY, now);
+    assert.equal(model.items.find((e) => e.pr.number === 412).thread?.id, "new", "settled counts; the newest wins");
+    // Even when that worktree project has a worky.json error.
+    answer.projects.at(-1).error = { message: "worky.json has an error on line 2" };
+    const broken = client.internals.build(answer, [main, side], threads, { ...PREFS }, { ...EMPTY }, now + 60e3);
+    assert.equal(broken.items.find((e) => e.pr.number === 412).thread?.id, "new");
+    // Every T3 project goes to the service (identities included), not just the first 40.
+    const many = Array.from({ length: 60 }, (_, i) => ({ ...side, id: `w${i}`, workspaceRoot: `${root}-${i}` }));
+    client.internals.Reviews({ projects: [main, ...many], threads: [] });
+    assert.equal(client.internals.checkBody().projects.length, 61);
+  }));
+
+test("service: T3's repository identity, worktree projects and per-repository settings", async () => {
+  const dir = tempDir();
+  try {
+    const main = fakeProject(dir, "storefront");
+    // A linked worktree of it, on a branch without worky.json.
+    const wt = path.join(dir, "wt");
+    const gitdir = path.join(main, ".git", "worktrees", "wt");
+    fs.mkdirSync(gitdir, { recursive: true });
+    fs.mkdirSync(wt, { recursive: true });
+    fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${gitdir}\n`);
+    fs.writeFileSync(path.join(gitdir, "HEAD"), "ref: refs/heads/fix/checkout-rounding\n");
+    fs.writeFileSync(path.join(gitdir, "commondir"), "../..\n");
+    const other = fakeProject(dir, "elsewhere", { repo: "acme/elsewhere", worky: null });
+    const { svc, asked } = cadence(dir);
+    const answer = await svc.internals.check({
+      projects: [
+        { key: "a", root: main, identity: "github.com/Acme/Storefront" },
+        { key: "b", root: wt, identity: null },
+        { key: "c", root: other },
+      ],
+      defaults: { others: false, mine: false },
+      repoSettings: { "ACME/STOREFRONT": { intervalMinutes: 7 } },
+      reason: "focus",
+    });
+    assert.deepEqual(
+      answer.projects.map((p) => [p.key, p.repo, p.worktree, p.timed, p.repoTimed, p.enabled, p.intervalMinutes]),
+      [
+        ["a", "Acme/Storefront", false, true, true, true, 7],
+        ["b", "Acme/Storefront", true, false, true, true, 7],
+        ["c", "acme/elsewhere", false, false, false, false, 15],
+      ],
+      "one spelling per repository; the worktree follows its repository's review time and settings",
+    );
+    assert.deepEqual(asked, [["Acme/Storefront"]], "asked once");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("service: a remote or base branch that looks like an option never reaches git", async () => {
+  const dir = tempDir();
+  try {
+    const root = fakeProject(dir, "storefront", { worky: { baseBranch: "--output=/tmp/x" } });
+    fs.writeFileSync(
+      path.join(root, ".git", "config"),
+      `[remote "-c core.pager=x"]\n\turl = git@github.com:acme/evil.git\n[remote "origin"]\n\turl = git@github.com:${REPO}.git\n`,
+    );
+    const fake = fakeMainProcess({ dir, git: () => ({ stdout: "" }) });
+    const svc = service(fake);
+    assert.deepEqual(svc.internals.repositoryOf(root), { repo: REPO, remote: "origin", worktree: false });
+    await svc.internals.projectWorky(root);
+    const args = fake.calls.git.flat();
+    assert.ok(!args.some((a) => /output=|core\.pager/.test(a)), args.join(" "));
+    assert.ok(
+      fake.calls.git.some((call) => call.includes("--end-of-options")),
+      "rev-parse ends its options",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("service + client: switching windows often doesn't ask GitHub more often", async () => {
+  const dir = tempDir();
+  try {
+    const timed = [0, 1, 2].map((i) => fakeProject(dir, `t${i}`, { repo: `acme/t${i}` }));
+    const other = [0, 1, 2, 3].map((i) => fakeProject(dir, `o${i}`, { repo: `acme/o${i}`, worky: null }));
+    const body = (reason) => ({
+      projects: [...timed, ...other].map((root) => ({ key: root, root })),
+      defaults: { timedMinutes: 5, otherMinutes: 15, others: true, mine: false },
+      reason,
+    });
+    const { focusReason } = await withPage(() => makeClient(newT3()).internals);
+    const run = async (pattern) => {
+      const { svc, asked, clock } = cadence(dir);
+      let answer = await svc.internals.check(body("focus"));
+      for (let minute = 1; minute <= 60; minute++) {
+        clock.now += 60e3;
+        answer = await svc.internals.check(body("tick"));
+        // Away and back within the minute (or longer, as `pattern` says).
+        const away = pattern(minute);
+        if (away === null) continue;
+        const left = clock.now + 5e3;
+        clock.now = left + away;
+        answer = await svc.internals.check(body(focusReason(clock.now, left, answer)));
+        clock.now = left - 5e3; // the next minute's tick stays on the minute
+      }
+      return { calls: asked.length, slow: asked.filter((repos) => repos.includes("acme/o0")).length };
+    };
+    const still = await run(() => null);
+    const often = await run(() => 30e3); // a 30 s look at another window every minute
+    const raw = await (async () => {
+      // The old client: "focus" on every switch, whatever the time away.
+      const { svc, asked, clock } = cadence(dir);
+      await svc.internals.check(body("focus"));
+      for (let minute = 1; minute <= 60; minute++) {
+        clock.now += 60e3;
+        await svc.internals.check(body("focus"));
+      }
+      return { calls: asked.length, slow: asked.filter((repos) => repos.includes("acme/o0")).length };
+    })();
+    assert.deepEqual(still, { calls: 13, slow: 5 });
+    assert.deepEqual(often, still, "the same calls as without switching");
+    // Even a focus a minute (an old window) asks each repository at most every half interval.
+    assert.ok(raw.calls <= 26 && raw.slow <= 8, JSON.stringify(raw)); // was 61 and 61
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
