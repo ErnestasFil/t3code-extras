@@ -104,7 +104,7 @@ export function planSettings(source) {
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
-export function clientPrelude(bindings, { clientSource, featureFlagsSource, config }) {
+export function clientPrelude(bindings, { clientSource, featureFlagsSource, config, extraSources = [] }) {
   const getter = (key, expression) => `get ${key}(){return ${expression}}`;
   const page = [
     getter("jsx", `${bindings.jsx}.jsx`),
@@ -115,5 +115,6 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource, conf
     getter("Switch", bindings.Switch),
     getter("scopedSwitch", String(bindings.scopedSwitch)),
   ].join(",");
-  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)});\n`;
+  const extras = extraSources.map((source) => `,(${source})()`).join("");
+  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)}${extras});\n`;
 }

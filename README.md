@@ -53,6 +53,14 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
     </td>
   </tr>
   <tr>
+    <td colspan="2" valign="top">
+      <b>Review reminders</b><br>
+      <b>Reviews</b> at the top of the sidebar lists the pull requests waiting for your review, with a countdown
+      in working hours for projects that use <a href="https://github.com/Luksys3/worky">Worky</a>'s review time,
+      and <b>My PRs</b> shows how your own ones stand. See <a href="#review-reminders">Review reminders</a>.
+    </td>
+  </tr>
+  <tr>
     <td valign="top">
       <b>Your choice of extras</b><br>
       Don't want one of them? <b>Settings → Labs → T3 Code Extras</b> has a switch for each feature (Labs asks
@@ -122,6 +130,52 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   and asks you to instead. The setting is kept in `~/.t3code-extras/config.json`, because the
   background job runs outside T3 Code.
 
+### Review reminders
+
+A project takes part when its repository has a `worky.json` with `reviewTimeHours` (hours of working time to
+review a pull request) and, optionally, `reviewTimeLabels` (`{ "label": hours }`; when several labels match,
+the shortest limit wins; case is ignored). If the checked-out branch's `worky.json` is missing or has no
+`reviewTimeHours`, the one on the team's base branch is used: `origin/<baseBranch>` when that file names a
+`baseBranch`, otherwise the remote's default branch (`origin/HEAD`), read with `git show` from what was last
+fetched (nothing is fetched). Labs shows which one each project uses.
+
+Projects on GitHub without review time are shown too (turn **Include projects without worky.json** off in
+Labs to leave them out): their requests have a grey stripe and how long ago they were asked, never amber or
+overdue, and only the "review requested" pop-up. They come after the projects with review time. The rules follow [Worky's README](https://github.com/Luksys3/worky#review-time):
+
+- Only pull requests that request **your** review count; drafts don't, and team-only requests are shown
+  without a timer (Folded by default).
+- The clock starts at the latest request for you, or when the pull request was marked ready if that was later.
+- It counts working hours only. They are taken from the first of these that is set: the hours you set in
+  Labs (a time zone and a range per day), Worky's own `worky.reviews.workingHours` and `worky.reviews.timeZone`
+  in the user settings of VS Code (or VS Code Insiders, or Cursor), or Monday to Friday 09:00–17:00 in your
+  Mac's time zone. In Worky's settings a day that isn't named is a day off.
+  Daylight saving time is handled; public holidays are not skipped.
+
+Click a row to open its thread: a thread of any T3 project of that repository (worktree projects included)
+whose folder or branch is the pull request's head branch, the most recently updated one. Without one, T3 Code
+checks the branch out into a new worktree, runs the project's setup script and opens a new, empty thread on it
+(one checkout at a time per folder, as T3's own pull request checkout does). Right-click for New thread, Open on GitHub, Snooze 1h and Hide this PR. A pop-up (and a macOS
+notification while T3 Code is in the background) comes once when a review is requested, when it turns amber
+and when it's overdue. **My PRs** lists only your open pull requests that need you: changes requested, new
+comments, CI failing, merge conflicts, and approved ones (until you open or mark them seen; something new
+brings them back). Ones just waiting for a review are hidden unless **Also show PRs waiting for review** is on
+in Labs; merged and closed ones are never listed. With nothing to do the header says "nothing to do ✓". Its
+menu can put the reviewers' comments into the thread's composer as a draft (never sent for you).
+
+It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`). Projects with review
+time are checked every 5 minutes by default, the others every 15 (whole minutes, 1 to 120, in Labs), and each
+repository can have its own interval, be hidden, or have My PRs off (one row per GitHub repository, however
+many T3 projects it has). Checks run only while a T3 Code window is in front and the sidebar shows; in the
+background at most every 15 minutes; when a window comes back to the front after being away at least the
+shortest interval (then only the repositories at least half way to due); and on ⟳. Every check is one `gh api graphql` call for all the repositories that are due (and those
+due soon, so the intervals line up), never more than one a minute; the countdowns are redrawn every minute
+from what was fetched. Review comments are fetched in full only when you send them to a thread. Close to
+GitHub's rate limit (under a fifth left) or after a rate-limited answer it waits for GitHub's reset time. A
+broken `worky.json` or a `gh` failure only shows as a note in the section. Its options (projects, intervals,
+timer style, team requests, warn earlier, pop-ups, working hours) are under **Settings → Labs → T3 Code
+Extras → Review reminders**.
+
 ## Safety and privacy
 
 - **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
@@ -133,6 +187,8 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   doesn't answer with a release (rate limited, or none it can see), it may ask the GitHub CLI, if installed,
   and then also download the update with it. Turn **Update notice** off in Settings → Labs → T3 Code Extras
   and no check is made at all.
+  **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
+  projects that are switched on in Labs; with none, or with the feature off, `gh` is never run.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
   agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions and the feature switches
   are saved in T3 Code's own settings storage, the restart setting in `~/.t3code-extras/config.json`. Before a

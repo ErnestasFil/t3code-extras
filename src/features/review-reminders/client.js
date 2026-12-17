@@ -1,0 +1,1528 @@
+// "Reviews" and "My PRs" at the top of T3 Code's sidebar, running inside T3 Code. Injected with
+// Function.prototype.toString, so it must stay self-contained: T3's bindings come in through
+// `getPage()` (found by locate.mjs), the on/off switch through `flags`, the user's choices through
+// `settings` (settings-store.js), the review-time rules through `rules` (rules.js), the row looks
+// through `views` (views.js) and the app-protocol route through `config` ({ route }).
+//
+// What it shows comes from T3's main process (service.js): the page sends T3's project roots and
+// the threads' worktree folders, the main process reads worky.json, the branches and Worky's working
+// hours, and asks GitHub through gh. The countdowns are worked out here, so they tick between checks.
+//
+// Clicking a row opens the PR's thread; without one it opens a new, empty thread on a worktree of
+// the PR's head branch, the way T3's own "check out pull request" does (T3's server makes the
+// worktree and runs the project's setup script for the thread). Nothing is sent to an agent.
+//
+// Local state (localStorage, shared by the windows): which PRs were seen, opened, hidden or
+// snoozed, which pop-ups fired, and which lists are collapsed.
+export function createReviewRemindersClient(getPage, flags, settings, rules, views, config) {
+  const FEATURE = "review-reminders";
+  const STATE_KEY = "t3code-extras:reviews:state:v1";
+  const MINUTE = 60 * 1000;
+  const TICK_MS = 60 * 1000;
+  const BACKGROUND_MS = 15 * MINUTE;
+  const SNOOZE_MS = 60 * MINUTE;
+  const KEEP_MS = 45 * 24 * 60 * MINUTE;
+  const MAX_POPUPS = 3;
+
+  let page = null;
+  const bindings = () => (page ??= getPage());
+
+  // ---------------------------------------------------------------- the main process's answer
+  // { answer, checking, error }
+  let state = { answer: null, checking: false, error: null };
+  const listeners = new Set();
+  const setState = (changes) => {
+    state = { ...state, ...changes };
+    for (const listener of [...listeners]) listener();
+  };
+  const subscribe = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const getState = () => state;
+
+  async function request(action, method, body) {
+    const response = await globalThis.fetch(config.route + action, {
+      method,
+      cache: "no-store",
+      headers: { "x-t3code-extras": "1", ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
+    const answer = await response.json();
+    return answer?.t3codeExtrasReviews === 1 ? answer : null;
+  }
+
+  // ---------------------------------------------------------------- local state
+  // baselines: { "reviews:<repo>" | "mine:<repo>": ms } when that list's pop-ups started, so a
+  // project added (or My PRs turned on) later doesn't burst its old events as pop-ups.
+  const EMPTY = {
+    seen: {},
+    firstSeen: {},
+    opened: {},
+    hidden: {},
+    snoozed: {},
+    fired: {},
+    collapsed: {},
+    baselines: {},
+  };
+  let local = null;
+  const localListeners = new Set();
+  function getLocal() {
+    if (local === null) {
+      let saved = null;
+      try {
+        saved = JSON.parse(globalThis.localStorage?.getItem(STATE_KEY) ?? "null");
+      } catch {
+        // unreadable: start over
+      }
+      local = { ...EMPTY };
+      if (saved && typeof saved === "object")
+        for (const key of Object.keys(EMPTY))
+          if (saved[key] && typeof saved[key] === "object") local[key] = { ...saved[key] };
+    }
+    return local;
+  }
+  // The pull requests of the last answer: what they fired or hid is kept while they are open.
+  let liveUrls = new Set();
+  const urlOf = (key) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.exec(key)?.[0] ?? key;
+  function setLocal(update) {
+    const next = { ...getLocal() };
+    update(next);
+    // Old entries go, so the stored state stays small; those of open pull requests stay.
+    const now = Date.now();
+    const cutoff = now - KEEP_MS;
+    const keep = ([key, at]) => at > cutoff || liveUrls.has(urlOf(key));
+    for (const key of ["seen", "firstSeen", "opened", "fired", "hidden"])
+      next[key] = Object.fromEntries(Object.entries(next[key]).filter(keep));
+    next.snoozed = Object.fromEntries(Object.entries(next.snoozed).filter(([, until]) => until > now));
+    local = next;
+    try {
+      globalThis.localStorage?.setItem(STATE_KEY, JSON.stringify(next));
+    } catch {
+      // full or blocked: kept until the app reloads
+    }
+    for (const listener of [...localListeners]) listener();
+  }
+  const subscribeLocal = (listener) => {
+    localListeners.add(listener);
+    return () => localListeners.delete(listener);
+  };
+  globalThis.window?.addEventListener("storage", (event) => {
+    if (event.key !== STATE_KEY) return;
+    local = null;
+    for (const listener of [...localListeners]) listener();
+  });
+
+  // ---------------------------------------------------------------- what the sidebar gave us
+  // The newest props, for the poller (it runs outside React).
+  const latest = { projects: [], threads: [] };
+
+  const rootOf = (project) => (typeof project?.workspaceRoot === "string" ? project.workspaceRoot : null);
+  const projectKey = (project) => `${project.environmentId ?? ""}:${project.id ?? ""}`;
+  // Threads that count: not archived or deleted, not a subagent's or a side chat (forks count).
+  const usableThread = (t) =>
+    t &&
+    typeof t.id === "string" &&
+    !t.archivedAt &&
+    !t.deletedAt &&
+    !["subagent", "sideChat"].includes(t.lineage?.relationshipToParent ?? t.relationshipToParent) &&
+    t.lineage?.sideChat !== true;
+
+  // A project's own settings from Labs (settings.projects, keyed "<repo>|<root>"), found by its
+  // folder: the repo is only known once the main process answered.
+  // T3's own idea of a project's repository ("github.com/owner/name"), when it has one.
+  const identityOf = (p) =>
+    typeof p?.repositoryIdentity?.canonicalKey === "string" ? p.repositoryIdentity.canonicalKey : null;
+
+  function checkBody(reason = "tick") {
+    const prefs = settings.get();
+    const projects = (latest.projects ?? []).filter((p) => rootOf(p)).slice(0, 200);
+    const paths = new Set(projects.map(rootOf));
+    for (const t of latest.threads ?? [])
+      if (usableThread(t) && typeof t.worktreePath === "string") paths.add(t.worktreePath);
+    return {
+      projects: projects.map((p) => ({
+        key: projectKey(p),
+        root: rootOf(p),
+        title: p.title ?? p.name ?? null,
+        identity: identityOf(p),
+      })),
+      // Per repository, shared by every T3 project of it (worktree projects included).
+      repoSettings: Object.fromEntries(
+        Object.entries(prefs.projects ?? {}).map(([repo, own]) => [
+          repo,
+          { enabled: own.enabled, intervalMinutes: own.intervalMinutes, mine: own.mine },
+        ]),
+      ),
+      defaults: {
+        timedMinutes: prefs.intervalMinutes,
+        otherMinutes: prefs.otherIntervalMinutes,
+        others: prefs.others,
+        mine: prefs.mine,
+      },
+      paths: [...paths].slice(0, 500),
+      reason,
+    };
+  }
+
+  // ---------------------------------------------------------------- polling
+  // One shared one-minute tick per window. The main process decides which repositories are due
+  // (each project's own interval) and makes at most one gh call a minute for all windows. While T3
+  // is in the background or the sidebar is hidden, only one check every 15 minutes goes out (so
+  // pop-ups still come); coming back to the front checks at once.
+  let inflight = null;
+  let timer = null;
+  let deferred = null;
+  let mounted = 0;
+  let lastSent = 0;
+
+  const visible = () => {
+    const doc = globalThis.document;
+    if (!doc) return true;
+    return doc.visibilityState !== "hidden" && (typeof doc.hasFocus !== "function" || doc.hasFocus());
+  };
+
+  function schedule() {
+    globalThis.clearTimeout(timer);
+    timer = null;
+    if (mounted === 0) return;
+    timer = globalThis.setTimeout(tick, TICK_MS);
+    timer?.unref?.();
+  }
+
+  function tick() {
+    if (visible() || Date.now() - lastSent >= BACKGROUND_MS) void refresh();
+    else schedule();
+  }
+
+  function refresh({ force = false, reason = force ? "force" : "tick" } = {}) {
+    if (inflight) return inflight;
+    lastSent = Date.now();
+    setState({ checking: true });
+    inflight = request("check", "POST", checkBody(reason))
+      .then((answer) => {
+        if (!answer) throw new Error("No answer from T3 Code's main process.");
+        liveUrls = new Set(
+          Object.values(answer.byRepo ?? {}).flatMap((data) =>
+            [...(data.requests ?? []), ...(data.mine ?? [])].map((pr) => pr.url),
+          ),
+        );
+        setState({ answer, checking: false, error: null });
+        settings.touchProjects?.((answer.projects ?? []).filter((p) => p.repo).map((p) => p.repo));
+        notifyChanges();
+        // ⟳ inside the one-minute floor: asked again once the floor is over.
+        globalThis.clearTimeout(deferred);
+        deferred = null;
+        if (reason === "force" && answer.nextCheckAt > Date.now() && mounted > 0) {
+          deferred = globalThis.setTimeout(() => void refresh({ force: true }), answer.nextCheckAt - Date.now() + 500);
+          deferred?.unref?.();
+        }
+      })
+      .catch((error) => setState({ checking: false, error: String(error?.message ?? error) }))
+      .finally(() => {
+        inflight = null;
+        schedule();
+      });
+    return inflight;
+  }
+
+  // Back to the front: a "focus" check (every repository at least half way to due) only after
+  // being away for at least the shortest interval in use; a quick look elsewhere is a plain tick.
+  let awaySince = null;
+  function focusReason(now, away, answer) {
+    if (!answer) return "focus";
+    const minutes = (answer.projects ?? [])
+      .filter((p) => p.enabled !== false && p.repo && Number.isFinite(p.intervalMinutes))
+      .map((p) => p.intervalMinutes);
+    const shortest = (minutes.length ? Math.min(...minutes) : 5) * MINUTE;
+    return away !== null && now - away >= shortest ? "focus" : "tick";
+  }
+  const onFocus = () => {
+    const reason = focusReason(Date.now(), awaySince, state.answer);
+    awaySince = null;
+    void refresh({ reason });
+  };
+  const onBlur = () => void (awaySince ??= Date.now());
+  const onVisibility = () => (globalThis.document?.visibilityState === "visible" ? onFocus() : onBlur());
+
+  // One poll per window, however many sections are mounted.
+  function start() {
+    mounted++;
+    if (mounted > 1) return;
+    globalThis.window?.addEventListener("focus", onFocus);
+    globalThis.window?.addEventListener("blur", onBlur);
+    globalThis.document?.addEventListener?.("visibilitychange", onVisibility);
+    void refresh({ reason: "focus" });
+  }
+  function stop() {
+    mounted = Math.max(0, mounted - 1);
+    if (mounted > 0) return;
+    globalThis.window?.removeEventListener("focus", onFocus);
+    globalThis.window?.removeEventListener("blur", onBlur);
+    globalThis.document?.removeEventListener?.("visibilitychange", onVisibility);
+    globalThis.clearTimeout(timer);
+    globalThis.clearTimeout(deferred);
+    timer = deferred = null;
+  }
+
+  // HH:MM on this Mac's clock.
+  const clockText = (time) =>
+    new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+  // ---------------------------------------------------------------- the lists
+  const basename = (p) =>
+    String(p ?? "")
+      .split("/")
+      .filter(Boolean)
+      .at(-1) ?? "";
+  const timeOf = (iso) => {
+    const t = Date.parse(iso ?? "");
+    return Number.isFinite(t) ? t : 0;
+  };
+
+  function threadUrls(t) {
+    const urls = [];
+    for (const link of [
+      t.linkedPullRequest,
+      t.branchPullRequest,
+      ...(Array.isArray(t.pullRequests) ? t.pullRequests : []),
+    ])
+      if (typeof link?.url === "string") urls.push(link.url);
+    return urls;
+  }
+
+  // The thread for a pull request: a usable thread of one of the repository's projects that is
+  // linked to the pull request, or whose worktree (or, without one, the project folder) or branch
+  // is the pull request's head branch. The most recently updated one. A branch says nothing for a
+  // pull request from a fork (its `main` is not ours) or one whose head is the default branch
+  // (every thread on the project folder would match): those match by their link only.
+  function findThread(pr, group, threads, rootByProject, branches) {
+    const head = pr.headRefName;
+    const byBranch = Boolean(head) && !pr.crossRepository && head !== group.defaultBranch;
+    const matches = [];
+    for (const t of threads ?? []) {
+      if (!usableThread(t)) continue;
+      const root = rootByProject.get(`${t.environmentId ?? ""}:${t.projectId ?? ""}`);
+      if (!root || !group.roots.includes(root)) continue;
+      const folder = typeof t.worktreePath === "string" && t.worktreePath ? t.worktreePath : root;
+      if (threadUrls(t).includes(pr.url) || (byBranch && (branches?.[folder] === head || t.branch === head)))
+        matches.push(t);
+    }
+    matches.sort((a, b) => timeOf(b.updatedAt ?? b.createdAt) - timeOf(a.updatedAt ?? a.createdAt));
+    return matches[0] ?? null;
+  }
+
+  // The working hours: set in Labs, else Worky's VS Code settings when there are any, else the default.
+  function scheduleOf(answer, prefs) {
+    if (prefs?.hours) return rules.schedule(prefs.hours, "labs");
+    const hours = answer?.hours;
+    return hours?.found
+      ? rules.schedule({ workingHours: hours.workingHours, timeZone: hours.timeZone })
+      : rules.schedule({});
+  }
+
+  // Everything the section shows, from the last answer. Pure apart from `now` (a whole minute:
+  // the countdowns change once a minute, and the model is cached for that minute).
+  //   reviewGroups: projects with review time first (by their most urgent pull request), then the
+  //   others (by their oldest request).
+  let cached = null;
+  function build(answer, projects, threads, prefs, store, now) {
+    if (!answer) return null;
+    const minute = Math.floor(now / MINUTE) * MINUTE;
+    const c = cached;
+    if (
+      c &&
+      c.answer === answer &&
+      c.projects === projects &&
+      c.threads === threads &&
+      c.prefs === prefs &&
+      c.store === store &&
+      c.minute === minute
+    )
+      return c.model;
+    const model = compute(answer, projects, threads, prefs, store, minute);
+    cached = { answer, projects, threads, prefs, store, minute, model };
+    return model;
+  }
+
+  function compute(answer, projects, threads, prefs, store, now) {
+    const s = scheduleOf(answer, prefs);
+    const viewer = answer.viewer ?? null;
+    const t3ByRoot = new Map();
+    const rootByProject = new Map();
+    for (const p of projects ?? []) {
+      const root = rootOf(p);
+      if (!root) continue;
+      if (!t3ByRoot.has(root)) t3ByRoot.set(root, p);
+      rootByProject.set(projectKey(p), root);
+    }
+    const groups = new Map();
+    const problems = [];
+    // One group per repository (T3 may have several projects of one: worktree projects); the main
+    // checkout first, so it gives the group its name, icon and review time.
+    const ordered = [...(answer.projects ?? [])].sort(
+      (a, b) => Boolean(a.worktree) - Boolean(b.worktree) || String(a.root).length - String(b.root).length,
+    );
+    const extraRoots = [];
+    for (const p of ordered) {
+      const t3 = t3ByRoot.get(p.root) ?? null;
+      const name = p.repo ?? t3?.title ?? t3?.name ?? basename(p.root);
+      if (p.error) {
+        problems.push({ key: p.root, name, message: p.error.message, file: p.error.file ?? null, root: p.root });
+        // Still one of the repository's folders: its threads count for the repository's PRs.
+        if (p.repo) extraRoots.push([p.repo.toLowerCase(), p.root]);
+        continue;
+      }
+      if (!p.repo || p.enabled === false) continue;
+      const group = groups.get(p.repo.toLowerCase());
+      if (group) {
+        group.roots.push(p.root);
+        group.mineOn ||= p.mine !== false;
+        group.defaultBranch ??= p.defaultBranch ?? null;
+        // Two folders of one repository: the one with review time sets it.
+        if (!group.config && p.config) group.config = p.config;
+      } else
+        groups.set(p.repo.toLowerCase(), {
+          repo: p.repo,
+          name,
+          t3,
+          roots: [p.root],
+          config: p.config ?? null,
+          defaultBranch: p.defaultBranch ?? null,
+          mineOn: p.mine !== false,
+          items: [],
+          team: [],
+          mine: [],
+        });
+    }
+    for (const [repo, root] of extraRoots) groups.get(repo)?.roots.push(root);
+    const warnMinutes = prefs.warnMinutes;
+    for (const group of groups.values()) {
+      const data = answer.byRepo?.[group.repo];
+      if (!data) continue;
+      for (const pr of data.requests ?? []) {
+        if (rules.sameLogin(pr.author, viewer) || pr.isDraft) continue;
+        const direct = (pr.requested ?? []).some((r) => rules.sameLogin(r.login, viewer));
+        const item = rules.review(pr, { config: group.config, viewer, schedule: s, now, warnMinutes, team: !direct });
+        const start = rules.requestStart(pr, viewer);
+        if (store.hidden[pr.url] !== undefined && store.hidden[pr.url] >= start) continue;
+        if ((store.snoozed[pr.url] ?? 0) > now) continue;
+        const entry = {
+          pr,
+          item,
+          start,
+          thread: findThread(pr, group, threads, rootByProject, answer.branches),
+          group,
+        };
+        (direct ? group.items : group.team).push(entry);
+      }
+      group.items.sort((a, b) => rules.urgencyKey(a.item) - rules.urgencyKey(b.item));
+      if (prefs.mine && group.mineOn)
+        for (const pr of data.mine ?? []) {
+          if (pr.merged === true || pr.state === "MERGED" || pr.state === "CLOSED") continue; // never listed
+          const seenAt = store.seen[pr.url] ?? store.firstSeen[pr.url] ?? now;
+          const status = rules.mine(pr, { viewer, seenAt, config: group.config, schedule: s, now, warnMinutes });
+          // Only what needs the user: waiting ones when asked for, an approved one until it's been
+          // opened or seen (back when something new happens: a new approval, comment, CI, conflict).
+          if (!status.attention && !prefs.mineWaiting) continue;
+          if (status.status === "approved" && status.settledAt) {
+            const looked = Math.max(store.opened[pr.url] ?? 0, store.seen[pr.url] ?? 0);
+            if (looked >= status.settledAt) continue;
+          }
+          const activity = Math.max(timeOf(pr.updatedAt), ...(pr.comments ?? []).map((c) => timeOf(c.at)));
+          group.mine.push({
+            pr,
+            status,
+            activity,
+            thread: findThread(pr, group, threads, rootByProject, answer.branches),
+            group,
+          });
+        }
+      group.mine.sort((a, b) => b.activity - a.activity);
+    }
+    const all = [...groups.values()];
+    const best = (g) => (g.items.length ? rules.urgencyKey(g.items[0].item) : Number.MAX_SAFE_INTEGER);
+    const reviewGroups = all
+      .filter((g) => g.items.length || (prefs.team !== "hide" && g.team.length))
+      .sort((a, b) => Boolean(b.config) - Boolean(a.config) || best(a) - best(b));
+    const mineGroups = all.filter((g) => g.mine.length).sort((a, b) => b.mine[0].activity - a.mine[0].activity);
+    // Every open pull request of the user's (shown or not): their comments count as new from when
+    // they were first seen.
+    const allMine = prefs.mine
+      ? all.filter((g) => g.mineOn).flatMap((g) => (answer.byRepo?.[g.repo]?.mine ?? []).map((pr) => pr.url))
+      : [];
+    const mineFetched = prefs.mine && all.some((g) => g.mineOn && answer.byRepo?.[g.repo]?.mineFetched);
+    const items = reviewGroups.flatMap((g) => g.items);
+    return {
+      schedule: s,
+      viewer,
+      reviewGroups,
+      mineGroups,
+      problems,
+      items,
+      count: items.length,
+      teamCount: all.reduce((n, g) => n + g.team.length, 0),
+      mineCount: mineGroups.reduce((n, g) => n + g.mine.length, 0),
+      allMine,
+      mineFetched,
+      mineNew: mineGroups.reduce((n, g) => n + g.mine.filter((m) => m.status.unseen > 0).length, 0),
+      projectCount: (answer.projects ?? []).filter((p) => p.enabled !== false).length,
+      repos: all.map((g) => g.repo),
+    };
+  }
+
+  // T3's mutation that checks a pull request out for a thread, made once (null when this T3 build
+  // has none). Whether it exists never changes, so the hook using it is called on every render or never.
+  let mutation;
+  function prepareMutation() {
+    if (mutation === undefined)
+      try {
+        mutation = bindings().makePrepareMutation?.() ?? null;
+      } catch (error) {
+        console.warn("[t3code-extras reviews] T3's pull request checkout is not available", error);
+        mutation = null;
+      }
+    return mutation;
+  }
+
+  // ---------------------------------------------------------------- actions
+  // Set on every render of the section: T3's hooks only work inside React.
+  const actions = { handleNewThread: null, navigate: null, prepare: null };
+
+  function openExternal(url) {
+    if (typeof url !== "string" || !/^https:\/\/github\.com\//.test(url)) return;
+    const bridge = globalThis.window?.desktopBridge;
+    if (bridge?.openExternal) void Promise.resolve(bridge.openExternal(url)).catch(() => {});
+    else globalThis.window?.open?.(url, "_blank", "noopener");
+  }
+
+  function toast(options) {
+    try {
+      return bindings().toasts?.add?.(options) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function updateToast(id, options) {
+    try {
+      if (id !== null && bindings().toasts?.update) bindings().toasts.update(id, options);
+      else toast(options);
+    } catch {
+      // the toast is gone
+    }
+  }
+
+  function openThread(thread, pr) {
+    if (!thread || !actions.navigate) return false;
+    if (pr) setLocal((s) => void (s.opened[pr.url] = Date.now()));
+    try {
+      void actions.navigate?.({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: thread.environmentId, threadId: thread.id },
+      });
+      return true;
+    } catch (error) {
+      console.warn("[t3code-extras reviews] could not open the thread", error);
+      return false;
+    }
+  }
+
+  // A new, empty thread on a worktree of the pull request's head branch. With T3's pull request
+  // checkout available (its preparePullRequestThread, as in its own "check out" action), T3's server
+  // checks the branch out into a worktree and runs the project's setup script for the thread; the
+  // draft thread is then pointed at it. Without it, the draft asks for a worktree of that branch, which
+  // T3 creates (and sets up) when the first message is sent.
+  // One checkout per pull request at a time (a second click while it runs does nothing).
+  const checkingOut = new Set();
+  async function newThread(group, pr) {
+    if (checkingOut.has(pr.url)) return;
+    checkingOut.add(pr.url);
+    try {
+      await newThreadNow(group, pr);
+    } finally {
+      checkingOut.delete(pr.url);
+    }
+  }
+  // One checkout at a time per folder (T3's own concurrency does the same when it was found; this
+  // also covers builds where it wasn't): a chain of promises per environment + folder. A checkout
+  // that never settles holds its folder for `limitMs` at most (T3's call is left running).
+  const LANE_MS = 3 * MINUTE;
+  const lanes = new Map();
+  function serially(key, run, limitMs = LANE_MS) {
+    const next = (lanes.get(key) ?? Promise.resolve()).then(run);
+    let timeout;
+    const held = Promise.race([
+      next.catch(() => {}),
+      new Promise((resolve) => {
+        timeout = globalThis.setTimeout(resolve, limitMs);
+        timeout?.unref?.();
+      }),
+    ]).finally(() => {
+      globalThis.clearTimeout(timeout);
+      if (lanes.get(key) === held) lanes.delete(key);
+    });
+    lanes.set(key, held);
+    return next;
+  }
+
+  async function newThreadNow(group, pr) {
+    const project = group?.t3;
+    setLocal((s) => void (s.opened[pr.url] = Date.now()));
+    if (!project || !actions.handleNewThread) {
+      openExternal(pr.url);
+      return;
+    }
+    const ref = { environmentId: project.environmentId, projectId: project.id };
+    const store = bindings().draftStore;
+    if (!actions.prepare) {
+      await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
+      return;
+    }
+    const id = toast({ type: "loading", title: `Checking out #${pr.number} in a worktree…`, description: pr.title });
+    let draft = null;
+    try {
+      draft = await actions.handleNewThread(ref);
+      if (!draft?.threadId) throw new Error("T3 Code did not open a thread");
+      const prepare = actions.prepare;
+      const result = await serially(`${project.environmentId}|${rootOf(project)}`, () =>
+        prepare({
+          environmentId: project.environmentId,
+          input: { cwd: rootOf(project), reference: pr.url, mode: "worktree", threadId: draft.threadId },
+        }),
+      );
+      if (result?._tag !== "Success")
+        throw new Error(result?.failure?.message ?? result?.cause?.message ?? "the checkout failed");
+      const { branch, worktreePath } = result.value ?? {};
+      store?.getState?.().setDraftThreadContext?.(draft.draftId, {
+        branch,
+        worktreePath,
+        envMode: worktreePath ? "worktree" : "local",
+        workspaceExplicit: true,
+        checkoutPullRequest: { url: pr.url, branch },
+      });
+      updateToast(id, {
+        type: "success",
+        title: `Checked out #${pr.number}`,
+        description: "It is in its own worktree, with a new thread open on it.",
+      });
+    } catch (error) {
+      // The draft is not left on the project folder: it asks T3 for a worktree of the branch, made
+      // when the first message is sent (a fork's branch isn't in this repository, so not for those).
+      let fallback = false;
+      if (pr.headRefName && !pr.crossRepository)
+        try {
+          if (draft?.draftId && store?.getState?.().setDraftThreadContext) {
+            store.getState().setDraftThreadContext(draft.draftId, {
+              branch: pr.headRefName,
+              worktreePath: null,
+              envMode: "worktree",
+              workspaceExplicit: true,
+            });
+            fallback = true;
+          } else if (!draft) {
+            await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
+            fallback = true;
+          }
+        } catch {
+          fallback = false;
+        }
+      updateToast(id, {
+        type: "error",
+        title: `Could not check out #${pr.number}`,
+        description: `${String(error?.message ?? error)}. ${
+          fallback
+            ? `The new thread will get a worktree of ${pr.headRefName} when you send the first message.`
+            : "The new thread is on the project folder."
+        }`,
+      });
+    }
+  }
+
+  function openOrCreate(entry) {
+    if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
+  }
+
+  function snooze(pr) {
+    setLocal((s) => void (s.snoozed[pr.url] = Date.now() + SNOOZE_MS));
+  }
+  // Hidden until it is requested again.
+  function hide(entry) {
+    setLocal((s) => void (s.hidden[entry.pr.url] = entry.start));
+  }
+  function markSeen(pr) {
+    setLocal((s) => {
+      s.seen[pr.url] = Date.now();
+      s.opened[pr.url] = Date.now();
+    });
+  }
+
+  // The reviewers' comments as a draft for the agent: never sent from here.
+  function reviewCommentsText(pr, viewer) {
+    const lines = [`Review comments on #${pr.number} ${pr.title} (${pr.url}):`, ""];
+    const comments = (pr.comments ?? [])
+      .filter((c) => !rules.sameLogin(c.author, viewer) && c.body.trim() && !c.summary)
+      .sort((a, b) => timeOf(a.at) - timeOf(b.at));
+    for (const c of comments) {
+      const where = c.path ? ` on ${c.path}${c.line ? `:${c.line}` : ""}` : c.review ? " (review)" : "";
+      lines.push(`- ${c.author}${where}: ${c.body.trim().replace(/\n+/g, "\n  ")}`);
+    }
+    return comments.length ? lines.join("\n") : null;
+  }
+
+  // The pull request's comments in full (every review thread), else those polled.
+  async function fullComments(pr) {
+    try {
+      const answer = await request("comments", "POST", { repo: pr.repo || repoOfUrl(pr), number: pr.number });
+      if (Array.isArray(answer?.comments)) return { ...pr, comments: answer.comments };
+    } catch {
+      // the polled ones then
+    }
+    return pr;
+  }
+  const repoOfUrl = (pr) => /github\.com\/([^/]+\/[^/]+)\/pull\//.exec(pr.url ?? "")?.[1] ?? "";
+
+  async function sendComments(entry, viewer) {
+    entry = { ...entry, pr: await fullComments(entry.pr) };
+    const text = reviewCommentsText(entry.pr, viewer);
+    if (!text) {
+      toast({
+        type: "info",
+        title: "No review comments to send",
+        description: `#${entry.pr.number} has no comments from reviewers.`,
+      });
+      return;
+    }
+    const store = bindings().draftStore;
+    if (!entry.thread || !store?.getState?.().setPrompt) {
+      void globalThis.navigator?.clipboard?.writeText?.(text);
+      toast({
+        type: "info",
+        title: "Review comments copied",
+        description: "There's no thread to put them in; paste them where you need them.",
+      });
+      return;
+    }
+    const target = { environmentId: entry.thread.environmentId, threadId: entry.thread.id };
+    const current = store.getState().getComposerDraft?.(target)?.prompt ?? "";
+    // Added below whatever is in the composer already; the user sends it (or not).
+    store.getState().setPrompt(target, current.trim() ? `${current.replace(/\s+$/, "")}\n\n${text}` : text);
+    markSeen(entry.pr);
+    openThread(entry.thread, entry.pr);
+    toast({ type: "success", title: "Review comments are in the composer", description: "Read them over, then send." });
+  }
+
+  // The native context menu (T3's own), or a small menu in the page outside the desktop app.
+  let menu = null; // { x, y, items, onPick }
+  const menuListeners = new Set();
+  const setMenu = (next) => {
+    menu = next;
+    for (const listener of [...menuListeners]) listener();
+  };
+  async function showMenu(event, items, onPick) {
+    event.preventDefault?.();
+    const bridge = globalThis.window?.desktopBridge;
+    const position = { x: Math.round(event.clientX ?? 0), y: Math.round(event.clientY ?? 0) };
+    if (bridge?.showContextMenu) {
+      try {
+        const picked = await bridge.showContextMenu(
+          items.map(({ id, label }) => ({ id, label })),
+          position,
+        );
+        const id = typeof picked === "string" ? picked : (picked?.value ?? picked?.id ?? null);
+        if (id) onPick(id);
+        return;
+      } catch {
+        // fall back to the page's own menu
+      }
+    }
+    setMenu({ ...position, items, onPick });
+  }
+
+  function reviewMenu(event, entry) {
+    void showMenu(
+      event,
+      [
+        { id: "new", label: "New thread" },
+        { id: "github", label: "Open on GitHub" },
+        { id: "snooze", label: "Snooze 1h" },
+        { id: "hide", label: "Hide this PR" },
+      ],
+      (id) => {
+        if (id === "new") void newThread(entry.group, entry.pr);
+        if (id === "github") openExternal(entry.pr.url);
+        if (id === "snooze") snooze(entry.pr);
+        if (id === "hide") hide(entry);
+      },
+    );
+  }
+
+  function mineMenu(event, entry, viewer) {
+    const items = [entry.thread ? { id: "open", label: "Open thread" } : { id: "new", label: "New thread" }];
+    if (entry.thread) items.push({ id: "send", label: "Send review comments to thread" });
+    items.push({ id: "github", label: "Open on GitHub" }, { id: "seen", label: "Mark as seen" });
+    void showMenu(event, items, (id) => {
+      if (id === "open") openThread(entry.thread, entry.pr);
+      if (id === "new") void newThread(entry.group, entry.pr);
+      if (id === "send") void sendComments(entry, viewer);
+      if (id === "github") openExternal(entry.pr.url);
+      if (id === "seen") markSeen(entry.pr);
+    });
+  }
+
+  // ---------------------------------------------------------------- pop-ups
+  // A toast in T3, and a macOS notification while T3 is in the background. Once per pull request and
+  // event (kept in the local state). The first answer after the feature is turned on only takes
+  // note of what is there, so it doesn't open with a burst of pop-ups.
+  function popup({ key, type, title, description, primary, secondary }) {
+    toast({
+      type,
+      title,
+      description,
+      ...(primary ? { actionProps: { children: primary.label, onClick: primary.run } } : {}),
+      ...(secondary ? { data: { secondaryActionProps: { children: secondary.label, onClick: secondary.run } } } : {}),
+    });
+    const doc = globalThis.document;
+    const Notice = globalThis.Notification;
+    if (
+      doc &&
+      typeof doc.hasFocus === "function" &&
+      !doc.hasFocus() &&
+      typeof Notice === "function" &&
+      Notice.permission !== "denied"
+    ) {
+      try {
+        const notice = new Notice(title, { body: description, tag: `t3code-extras-review:${key}` });
+        notice.onclick = () => {
+          globalThis.window?.focus?.();
+          primary?.run();
+        };
+      } catch {
+        // notifications blocked
+      }
+    }
+  }
+
+  function events(model, now) {
+    const out = [];
+    const later = { label: "Later", run: () => {} };
+    for (const entry of model.items) {
+      const { pr, item, start, thread } = entry;
+      const repo = entry.group.repo;
+      const timer = rules.timerText(item, model.schedule);
+      const open = { label: thread ? "Open thread" : "New thread", run: () => openOrCreate(entry) };
+      const base = `${pr.url}@${start}`;
+      out.push({
+        kind: "reviews",
+        key: `${base}:requested`,
+        type: "info",
+        title: `New review request · #${pr.number}`,
+        repo,
+        description: `${pr.title} · ${repo}${item.limit ? ` · ${rules.hoursText(item.limit.hours)}` : ""}`,
+        primary: open,
+        secondary: later,
+      });
+      if (item.urgency === "warn" || item.urgency === "late")
+        out.push({
+          kind: "reviews",
+          key: `${base}:warn`,
+          type: "warning",
+          repo,
+          title: `${timer.short} left · #${pr.number} ${pr.title}`,
+          description: [entry.group.repo, item.limit?.label].filter(Boolean).join(" · "),
+          primary: open,
+          secondary: later,
+          skip: item.urgency === "late",
+        });
+      if (item.urgency === "late")
+        out.push({
+          kind: "reviews",
+          key: `${base}:late`,
+          type: "error",
+          repo,
+          title: `Review overdue · #${pr.number}`,
+          description: `${pr.title} · by ${timer.short.slice(1)}`,
+          primary: open,
+          secondary: { label: "Snooze 1h", run: () => snooze(pr) },
+        });
+    }
+    for (const group of model.mineGroups)
+      for (const entry of group.mine) {
+        const { pr, status, thread } = entry;
+        const open = thread
+          ? { label: "Open thread", run: () => openThread(thread, pr) }
+          : { label: "Open on GitHub", run: () => openExternal(pr.url) };
+        for (const review of pr.latestReviews ?? []) {
+          if (rules.sameLogin(review.author, model.viewer) || !["APPROVED", "CHANGES_REQUESTED"].includes(review.state))
+            continue;
+          const approved = review.state === "APPROVED";
+          out.push({
+            kind: "mine",
+            repo: group.repo,
+            key: `${pr.url}:review:${review.author}:${review.at}`,
+            type: approved ? "success" : "warning",
+            title: `${approved ? "Approved" : "Changes requested"} · #${pr.number} ${pr.title}`,
+            description: approved ? status.detail : `${review.author} · ${status.badge ?? 0} comments`,
+            primary: approved ? { label: "Open on GitHub", run: () => openExternal(pr.url) } : open,
+            secondary: approved ? later : { label: "GitHub", run: () => openExternal(pr.url) },
+          });
+        }
+        const newest = [...rules.unseenComments(pr, model.viewer, 0)]
+          .filter((c) => !c.summary)
+          .sort((a, b) => timeOf(a.at) - timeOf(b.at))
+          .slice(-5);
+        for (const comment of newest)
+          out.push({
+            kind: "mine",
+            repo: group.repo,
+            key: `${pr.url}:comment:${comment.author}:${comment.at}`,
+            type: "info",
+            title: `New comment · #${pr.number}`,
+            description: `${comment.author}: "${comment.body.trim().slice(0, 90)}${comment.body.trim().length > 90 ? "…" : ""}"`,
+            primary: open,
+            secondary: later,
+          });
+      }
+    const unseen = (model.allMine ?? []).filter((url) => !(url in getLocal().firstSeen));
+    if (unseen.length) setLocal((s) => void unseen.forEach((url) => (s.firstSeen[url] = now)));
+    return out;
+  }
+
+  // Pop-ups for what's new since the last answer, once per event. The first answer that has a
+  // list (a repository's reviews, or its My PRs) only takes note of what is in it: turning the
+  // feature on, adding a project or turning My PRs on later doesn't pop up old events.
+  function notifyChanges(now = Date.now()) {
+    const { answer } = state;
+    if (!flags.isEnabled(FEATURE) || answer?.status !== "ok") return;
+    const prefs = settings.get();
+    const model = build(answer, latest.projects, latest.threads, prefs, getLocal(), now);
+    if (!model) return;
+    const all = events(model, now);
+    const store = getLocal();
+    const lists = [];
+    for (const repo of model.repos) {
+      const data = answer.byRepo?.[repo];
+      if (!data) continue;
+      lists.push(`reviews:${repo}`);
+      if (prefs.mine && data.mineFetched) lists.push(`mine:${repo}`);
+    }
+    const newLists = lists.filter((key) => !(key in store.baselines));
+    const fresh = all.filter((e) => !(e.key in store.fired));
+    if (fresh.length === 0 && newLists.length === 0) return;
+    const quiet = new Set(newLists);
+    setLocal((s) => {
+      for (const e of fresh) s.fired[e.key] = now;
+      s.baselines = { ...s.baselines };
+      for (const key of newLists) s.baselines[key] = now;
+    });
+    if (!prefs.popups) return;
+    const wanted = fresh.filter(
+      (e) =>
+        !e.skip && !quiet.has(`${e.kind}:${e.repo}`) && (e.kind === "reviews" ? prefs.popupsReviews : prefs.popupsMine),
+    );
+    for (const e of wanted.slice(0, MAX_POPUPS)) popup(e);
+    if (wanted.length > MAX_POPUPS)
+      toast({
+        type: "info",
+        title: `${wanted.length - MAX_POPUPS} more review updates`,
+        description: "See Reviews and My PRs in the sidebar.",
+      });
+  }
+
+  // ---------------------------------------------------------------- UI
+  let Boundary = null;
+  function safely(Component, props, fallback = null) {
+    const { React, jsx } = bindings();
+    Boundary ??= class extends React.Component {
+      constructor(boundaryProps) {
+        super(boundaryProps);
+        this.state = { failed: false };
+      }
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      // An error hides this part; the rest of the sidebar keeps working.
+      componentDidCatch(error) {
+        console.warn("[t3code-extras reviews]", error);
+      }
+      render() {
+        return this.state.failed ? this.props.fallback : jsx(this.props.component, this.props.props);
+      }
+    };
+    return jsx(Boundary, { component: Component, props, fallback });
+  }
+
+  const initials = (name) =>
+    String(name ?? "")
+      .split(/[/\s_-]+/)
+      .filter(Boolean)
+      .slice(-2)
+      .map((w) => w[0].toUpperCase())
+      .join("")
+      .slice(0, 2);
+
+  function ProjectIcon({ group }) {
+    const { jsx, ProjectIcon: T3Icon } = bindings();
+    const badge = jsx("span", { className: "t3x-rr-ic", children: initials(group.repo.split("/").at(-1)) });
+    if (!T3Icon || !group.t3) return badge;
+    return safely(T3Icon, { project: group.t3, fallbackProjects: [], className: "size-4" }, badge);
+  }
+
+  // The row model views.row() draws.
+  function reviewModel(entry, s, now) {
+    const { pr, item } = entry;
+    const timer = rules.timerText(item, s);
+    const c = item.countdown;
+    return {
+      key: pr.url,
+      tone: item.urgency,
+      number: pr.number,
+      title: pr.title,
+      timer,
+      label: item.limit?.label ?? null,
+      teams: (pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "team",
+      author: pr.author,
+      thread: Boolean(entry.thread),
+      fraction: c?.fraction ?? 0,
+      due: c?.due ? rules.dueText(c.due, now, s.timeZone) : "",
+      dueSub: !c?.due ? "" : c.overdueMinutes > 0 ? `${timer.short.slice(1)} ago` : `in ${timer.short}`,
+      limitText: item.limit ? `${rules.hoursText(item.limit.hours)} limit` : "no review time",
+    };
+  }
+
+  function hoverLines(entry, s, now) {
+    const { pr, item } = entry;
+    const lines = [{ strong: `#${pr.number} ${pr.title}` }];
+    if (pr.labels?.length) lines.push({ labels: pr.labels });
+    if (item.kind === "team")
+      lines.push({
+        text: `Requested from ${(pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "a team"} · by ${pr.author}`,
+      });
+    else if (item.kind === "untimed")
+      lines.push({
+        parts: [
+          ["Requested", ` ${rules.dueText(item.start, now, s.timeZone)} (${rules.timerText(item, s).short})`],
+          ["", " · no review time for this project"],
+        ],
+      });
+    else {
+      const c = item.countdown;
+      lines.push({
+        parts: [
+          ["Requested", ` ${rules.dueText(c.start, now, s.timeZone)} · `],
+          [
+            "due",
+            ` ${c.due ? rules.dueText(c.due, now, s.timeZone) : "—"} (${rules.hoursText(item.limit.hours)} working time${item.limit.label ? `, ${item.limit.label}` : ""})`,
+          ],
+        ],
+      });
+      lines.push({
+        parts: [
+          [c.overdueMinutes > 0 ? "Overdue by" : "Left", ` ${rules.duration(c.overdueMinutes || c.leftMinutes, s)}`],
+        ],
+      });
+    }
+    lines.push({
+      parts: [["Thread", ` ${entry.thread ? entry.thread.title || "untitled" : "none yet: click for a new one"}`]],
+    });
+    return lines;
+  }
+
+  function mineHoverLines(entry, viewer, now) {
+    const { pr, status } = entry;
+    const lines = [{ strong: `#${pr.number} ${pr.title}` }];
+    for (const r of (pr.latestReviews ?? []).filter((r) => !rules.sameLogin(r.author, viewer)))
+      lines.push({
+        text: `${r.state === "APPROVED" ? "✓" : r.state === "CHANGES_REQUESTED" ? "✕" : "•"} ${r.author} ${
+          r.state === "APPROVED" ? "approved" : r.state === "CHANGES_REQUESTED" ? "requested changes" : "commented"
+        } ${rules.ago(r.at, now)}`,
+      });
+    for (const r of pr.requested ?? [])
+      if (!rules.sameLogin(r.login, viewer)) lines.push({ text: `○ ${r.login} hasn't reviewed yet` });
+    if (status.ciText)
+      lines.push({ text: `● ${status.ciText}${status.ci.total ? ` (${status.ci.total} checks)` : ""}` });
+    if (status.latestComment)
+      lines.push({
+        text: `↳ "${status.latestComment.body.trim().slice(0, 120)}"${status.latestComment.path ? ` ${status.latestComment.path}${status.latestComment.line ? `:${status.latestComment.line}` : ""}` : ""}`,
+      });
+    return lines;
+  }
+
+  // A hover card next to the row; drawn into document.body when T3's ReactDOM is at hand.
+  let hover = null; // { key, rect, lines }
+  const hoverListeners = new Set();
+  let hoverTimer = null;
+  const setHover = (next) => {
+    hover = next;
+    for (const listener of [...hoverListeners]) listener();
+  };
+  const hoverHandlers = (key, lines) => ({
+    onMouseEnter: (event) => {
+      const rect = event.currentTarget?.getBoundingClientRect?.();
+      globalThis.clearTimeout(hoverTimer);
+      hoverTimer = globalThis.setTimeout(() => setHover({ key, rect, lines: lines() }), 350);
+    },
+    onMouseLeave: () => {
+      globalThis.clearTimeout(hoverTimer);
+      if (hover) setHover(null);
+    },
+  });
+
+  function Floating() {
+    const { React, jsx, jsxs, ReactDOM } = bindings();
+    const h = React.useSyncExternalStore(
+      (l) => (hoverListeners.add(l), () => hoverListeners.delete(l)),
+      () => hover,
+      () => hover,
+    );
+    const m = React.useSyncExternalStore(
+      (l) => (menuListeners.add(l), () => menuListeners.delete(l)),
+      () => menu,
+      () => menu,
+    );
+    React.useEffect(() => {
+      if (!m) return undefined;
+      const close = () => setMenu(null);
+      globalThis.window?.addEventListener("click", close);
+      globalThis.window?.addEventListener("blur", close);
+      return () => {
+        globalThis.window?.removeEventListener("click", close);
+        globalThis.window?.removeEventListener("blur", close);
+      };
+    }, [m]);
+    const out = [];
+    if (h?.rect) {
+      const left = Math.min(h.rect.right + 8, (globalThis.window?.innerWidth ?? 1200) - 330);
+      out.push(
+        jsx(
+          "div",
+          {
+            className: "t3x-rr t3x-rr-tip",
+            role: "tooltip",
+            style: { left: Math.max(8, left), top: Math.max(8, h.rect.top) },
+            children: h.lines.map((line, i) =>
+              line.strong
+                ? jsx("div", { children: jsx("b", { children: line.strong }) }, i)
+                : line.labels
+                  ? jsx(
+                      "div",
+                      { children: line.labels.map((l) => jsx("span", { className: "t3x-rr-lg", children: l }, l)) },
+                      i,
+                    )
+                  : line.parts
+                    ? jsx(
+                        "div",
+                        {
+                          children: line.parts.map(([k, v], j) =>
+                            jsxs("span", { children: [jsx("span", { className: "t3x-rr-k", children: k }), v] }, j),
+                          ),
+                        },
+                        i,
+                      )
+                    : jsx("div", { children: line.text }, i),
+            ),
+          },
+          "tip",
+        ),
+      );
+    }
+    if (m)
+      out.push(
+        jsx(
+          "div",
+          {
+            className: "t3x-rr t3x-rr-menu",
+            role: "menu",
+            style: { left: m.x, top: m.y },
+            children: m.items.map((item) =>
+              jsx(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  onClick: () => {
+                    setMenu(null);
+                    m.onPick(item.id);
+                  },
+                  children: item.label,
+                },
+                item.id,
+              ),
+            ),
+          },
+          "menu",
+        ),
+      );
+    if (out.length === 0) return null;
+    const body = globalThis.document?.body;
+    return ReactDOM?.createPortal && body
+      ? ReactDOM.createPortal(out, body)
+      : jsx(bindings().Fragment, { children: out });
+  }
+
+  function header({ title, collapsed, onToggle, right }) {
+    const { jsx, jsxs } = bindings();
+    return jsxs("div", {
+      role: "button",
+      tabIndex: 0,
+      "aria-expanded": !collapsed,
+      className: `t3x-rr-sec${collapsed ? " t3x-rr-sec-collapsed" : ""}`,
+      onClick: onToggle,
+      onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onToggle()),
+      children: [
+        jsx("span", { children: `${collapsed ? "▸" : "▾"} ${title}` }),
+        jsx("span", { className: "t3x-rr-sp" }),
+        ...right,
+      ],
+    });
+  }
+
+  const sinceText = (checkedAt, now) => {
+    if (!checkedAt) return "";
+    const minutes = Math.floor((now - checkedAt) / MINUTE);
+    return minutes < 1 ? "now" : `${minutes}m`;
+  };
+
+  function Reviews(props) {
+    const { React, jsx, jsxs, Fragment, useNewThread, useRouter, useMutation } = bindings();
+    const on = React.useSyncExternalStore(
+      flags.subscribe,
+      () => flags.isEnabled(FEATURE),
+      () => flags.isEnabled(FEATURE),
+    );
+    const prefs = React.useSyncExternalStore(settings.subscribe, settings.get, settings.get);
+    const s = React.useSyncExternalStore(subscribe, getState, getState);
+    const store = React.useSyncExternalStore(subscribeLocal, getLocal, getLocal);
+    // T3's own hooks, called on every render in the same order (which ones exist is fixed per build).
+    const newThreadApi = useNewThread ? useNewThread() : null;
+    const router = useRouter ? useRouter() : null;
+    const mutation = prepareMutation();
+    const prepare = useMutation && mutation ? useMutation(mutation, { reportFailure: false }) : null;
+    actions.handleNewThread = typeof newThreadApi?.handleNewThread === "function" ? newThreadApi.handleNewThread : null;
+    actions.navigate = typeof router?.navigate === "function" ? router.navigate.bind(router) : null;
+    actions.prepare = typeof prepare === "function" ? prepare : null;
+    latest.projects = Array.isArray(props.projects) ? props.projects : [];
+    latest.threads = Array.isArray(props.threads) ? props.threads : [];
+    // Redrawn once a minute, on the minute: the countdowns are whole minutes, from cached due times.
+    const [, setTick] = React.useState(0);
+    React.useEffect(() => {
+      if (!on) return undefined;
+      start();
+      let redraw = null;
+      const next = () => {
+        redraw = globalThis.setTimeout(
+          () => {
+            setTick((n) => n + 1);
+            notifyChanges();
+            next();
+          },
+          MINUTE - (Date.now() % MINUTE) + 50,
+        );
+      };
+      next();
+      return () => {
+        globalThis.clearTimeout(redraw);
+        globalThis.clearTimeout(hoverTimer);
+        hoverTimer = null;
+        stop();
+      };
+    }, [on]);
+    if (!on) return null;
+
+    const now = Date.now();
+    const answer = s.answer;
+    const model = build(answer, latest.projects, latest.threads, prefs, store, now);
+    // No project with review time: nothing in the sidebar (Labs says why).
+    if (answer && model && model.projectCount === 0) return null;
+    if (!answer && !s.checking && !s.error) return null;
+
+    const collapsed = store.collapsed.reviews === true;
+    const toggle = (key) => () => setLocal((st) => void (st.collapsed[key] = !(st.collapsed[key] === true)));
+    const h = { jsx, jsxs };
+    const children = [jsx("style", { children: views.CSS }, "css")];
+    const refreshButton = jsx(
+      "button",
+      {
+        type: "button",
+        className: "t3x-rr-icon-btn t3x-rr-n",
+        title: "Check GitHub now",
+        "aria-label": "Check GitHub now",
+        onClick: (e) => {
+          e.stopPropagation();
+          void refresh({ force: true });
+        },
+        children: s.checking ? "checking…" : `⟳ ${sinceText(answer?.checkedAt, now)}`.trim(),
+      },
+      "refresh",
+    );
+
+    // ---- Reviews
+    const status = answer?.status;
+    const right = [];
+    if (model && collapsed) {
+      for (const entry of model.items.filter((e) => e.item.urgency !== "ok").slice(0, 2))
+        right.push(
+          jsx(
+            "span",
+            {
+              className: `t3x-rr-num t3x-rr-${entry.item.urgency}`,
+              style: { fontSize: 11 },
+              children: rules.timerText(entry.item, model.schedule).short,
+            },
+            entry.pr.url,
+          ),
+        );
+      right.push(
+        jsx(
+          "span",
+          { className: "t3x-rr-n", children: model.count ? `· ${model.count}` : status === "ok" ? "all clear ✓" : "" },
+          "count",
+        ),
+      );
+    } else if (model && status === "ok" && model.count === 0 && !(prefs.team !== "hide" && model.teamCount)) {
+      right.push(jsx("span", { className: "t3x-rr-n", children: "all clear ✓" }, "clear"));
+    } else if (model?.count) right.push(jsx("span", { className: "t3x-rr-n", children: String(model.count) }, "count"));
+    right.push(refreshButton);
+    children.push(header({ title: "Reviews", collapsed, onToggle: toggle("reviews"), right }));
+
+    if (!collapsed) {
+      const stateLine = (key, content, error = false) =>
+        jsx("div", { className: `t3x-rr-state${error ? " t3x-rr-err" : ""}`, children: content }, key);
+      const retry = jsx("button", {
+        type: "button",
+        className: "t3x-rr-link",
+        onClick: () => void refresh({ force: true }),
+        children: "Retry",
+      });
+      if (!answer && s.checking) children.push(stateLine("checking", "Looking for review requests…"));
+      if (s.error && !answer) children.push(stateLine("error", ["Can't reach T3 Code's main process. ", retry], true));
+      if (status === "auth")
+        children.push(
+          stateLine(
+            "auth",
+            ["GitHub CLI isn't signed in. Run ", jsx("code", { children: "gh auth login" }), " in a terminal. ", retry],
+            true,
+          ),
+        );
+      if (status === "missing")
+        children.push(
+          stateLine(
+            "missing",
+            [
+              "The GitHub CLI (",
+              jsx("code", { children: "gh" }),
+              ") isn't installed. Install it and run ",
+              jsx("code", { children: "gh auth login" }),
+              ". ",
+              retry,
+            ],
+            true,
+          ),
+        );
+      if (status === "limited") {
+        // A Retry now only queues: it runs when GitHub's limit resets.
+        const at = answer.pausedUntil ? clockText(answer.pausedUntil) : null;
+        children.push(
+          stateLine(
+            "limited",
+            [
+              `${answer.error ?? "GitHub's rate limit is used up"}; checking again ${at ? `at ${at}` : "later"}. `,
+              at
+                ? jsx("button", {
+                    ...retry.props,
+                    children: `Retry at ${at}`,
+                    title: `Runs at ${at}, when GitHub's limit resets`,
+                  })
+                : null,
+            ],
+            true,
+          ),
+        );
+      }
+      if (status === "error")
+        children.push(
+          stateLine("gh-error", [`GitHub couldn't be asked: ${answer.error ?? "unknown error"}. `, retry], true),
+        );
+      for (const problem of model?.problems ?? [])
+        children.push(
+          stateLine(
+            `problem:${problem.key}`,
+            [
+              `${problem.name}: ${problem.message}. Other projects still work.`,
+              problem.file
+                ? [
+                    " ",
+                    jsx(
+                      "button",
+                      {
+                        type: "button",
+                        className: "t3x-rr-link",
+                        onClick: () => void request("open-file", "POST", { root: problem.root }).catch(() => {}),
+                        children: "Open file",
+                      },
+                      "open",
+                    ),
+                  ]
+                : null,
+            ],
+            true,
+          ),
+        );
+      for (const group of model?.reviewGroups ?? []) {
+        const total = group.items.length + (prefs.team === "rows" ? group.team.length : 0);
+        children.push(
+          jsxs(
+            "div",
+            {
+              className: "t3x-rr-proj",
+              children: [
+                jsx(ProjectIcon, { group }),
+                jsx("span", { className: "t3x-rr-proj-name", children: group.name }),
+                jsx("span", { className: "t3x-rr-sp" }),
+                jsx("span", {
+                  children: `${group.config ? rules.hoursText(group.config.reviewTimeHours) : "no review time"} · ${total}`,
+                }),
+              ],
+            },
+            `proj:${group.repo}`,
+          ),
+        );
+        const drawn = [
+          ...group.items,
+          ...(prefs.team === "rows" || store.collapsed[`team:${group.repo}`] === false ? group.team : []),
+        ];
+        for (const entry of drawn)
+          children.push(
+            jsx(
+              Fragment,
+              {
+                children: views.row(h, reviewModel(entry, model.schedule, now), prefs.style, {
+                  onClick: () => openOrCreate(entry),
+                  onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openOrCreate(entry)),
+                  onContextMenu: (e) => reviewMenu(e, entry),
+                  ...hoverHandlers(entry.pr.url, () => hoverLines(entry, model.schedule, now)),
+                }),
+              },
+              entry.pr.url,
+            ),
+          );
+        if (prefs.team === "folded" && group.team.length) {
+          const open = store.collapsed[`team:${group.repo}`] === false;
+          children.push(
+            jsx(
+              "button",
+              {
+                type: "button",
+                className: "t3x-rr-fold",
+                onClick: () => setLocal((st) => void (st.collapsed[`team:${group.repo}`] = open)),
+                children: `${open ? "▾" : "▸"} ${group.team.length} team request${group.team.length === 1 ? "" : "s"}`,
+              },
+              `fold:${group.repo}`,
+            ),
+          );
+        }
+      }
+    }
+
+    // ---- My PRs
+    if (prefs.mine && model && (model.mineCount > 0 || (model.mineFetched && status === "ok"))) {
+      const mineCollapsed = store.collapsed.mine === true;
+      children.push(
+        header({
+          title: "My PRs",
+          collapsed: mineCollapsed,
+          onToggle: toggle("mine"),
+          right: [
+            jsx(
+              "span",
+              {
+                className: "t3x-rr-n",
+                children: model.mineCount
+                  ? `${model.mineCount}${model.mineNew ? ` · ${model.mineNew} new` : ""}`
+                  : "nothing to do ✓",
+              },
+              "n",
+            ),
+          ],
+        }),
+      );
+      if (!mineCollapsed)
+        for (const group of model.mineGroups) {
+          children.push(
+            jsxs(
+              "div",
+              {
+                className: "t3x-rr-proj",
+                children: [
+                  jsx(ProjectIcon, { group }),
+                  jsx("span", { className: "t3x-rr-proj-name", children: group.name }),
+                  jsx("span", { className: "t3x-rr-sp" }),
+                  jsx("span", { children: String(group.mine.length) }),
+                ],
+              },
+              `mine:${group.repo}`,
+            ),
+          );
+          for (const entry of group.mine) {
+            const st = entry.status;
+            const rowModel = {
+              key: entry.pr.url,
+              tone: st.tone,
+              number: entry.pr.number,
+              title: entry.pr.title,
+              status: st.label,
+              badge: st.badge,
+              detail: st.detail,
+              thread: Boolean(entry.thread),
+            };
+            children.push(
+              jsx(
+                Fragment,
+                {
+                  children: views.row(h, rowModel, "stripe", {
+                    onClick: () => {
+                      markSeen(entry.pr);
+                      if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
+                    },
+                    onContextMenu: (e) => mineMenu(e, entry, model.viewer),
+                    ...hoverHandlers(entry.pr.url, () => mineHoverLines(entry, model.viewer, now)),
+                  }),
+                },
+                `mine:${entry.pr.url}`,
+              ),
+            );
+          }
+        }
+    }
+    children.push(jsx(Floating, {}, "floating"));
+    return jsxs("div", { className: "t3x-rr t3x-rr-sidebar", "data-t3code-extras-reviews": "", children });
+  }
+
+  return {
+    Section: (props) => safely(Reviews, props),
+    internals: {
+      Reviews,
+      build,
+      events,
+      notifyChanges,
+      findThread,
+      reviewCommentsText,
+      sendComments,
+      newThread,
+      openThread,
+      refresh,
+      checkBody,
+      focusReason,
+      serially,
+      setState,
+      getState,
+      getLocal,
+      setLocal,
+      start,
+      stop,
+      actions,
+      latest,
+      isPolling: () => timer !== null || inflight !== null,
+    },
+  };
+}

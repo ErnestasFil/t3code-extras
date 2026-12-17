@@ -7,6 +7,10 @@ import { createSettingsClient } from "./client.js";
 import { clientPrelude, planSettings } from "./locate.mjs";
 import { selfTest } from "./selftest.mjs";
 import { ROUTE } from "../update-notice/locate.mjs";
+import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
+import { createReviewSettings } from "../review-reminders/settings-store.js";
+import { createReviewViews } from "../review-reminders/views.js";
+import { createReviewRules } from "../review-reminders/rules.js";
 
 // One switch per feature flag. `needs` are the patches (feature ids) it takes effect through: when
 // one of them was skipped for this T3 Code build, the switch shows as unavailable.
@@ -35,6 +39,13 @@ export const SWITCHES = [
     description: "A button in the sidebar when a new t3code-extras release is out. While off, no update check is made.",
     needs: ["update-notice", "update-service"],
   },
+  {
+    id: "review-reminders",
+    title: "Review reminders",
+    description:
+      "Reviews and My PRs at the top of the sidebar, for projects whose repository has a worky.json with reviewTimeHours. Uses your gh login.",
+    needs: ["review-reminders", "review-service"],
+  },
 ];
 
 // The Labs page chunk: its warning dialog is labelled by this id.
@@ -48,16 +59,22 @@ export async function buildSettingsPatch(source, { built = [] } = {}) {
     available: needs.every((id) => built.includes(id)),
   }));
   const restartAvailable = built.includes("update-service");
+  const reviewsAvailable = switches.some((item) => item.id === "review-reminders" && item.available);
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createSettingsClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
     // The restart setting is kept by the update service in T3's main process.
-    config: { switches, restart: { route: ROUTE, available: restartAvailable } },
+    config: {
+      switches,
+      restart: { route: ROUTE, available: restartAvailable },
+      reviews: { route: REVIEWS_ROUTE, available: reviewsAvailable },
+    },
+    extraSources: [createReviewSettings.toString(), createReviewViews.toString(), createReviewRules.toString()],
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
   parseModule(code); // throws on a syntax error
-  const report = await selfTest(code, plan, switches, { restartAvailable });
+  const report = await selfTest(code, plan, switches, { restartAvailable, reviewsAvailable });
   return { code, plan, report };
 }
 

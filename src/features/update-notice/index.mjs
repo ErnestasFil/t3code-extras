@@ -47,7 +47,7 @@ export async function buildUpdateServicePatch(source, { version = build.version 
 
 // The desktop main process: the script package.json starts, or the one it loads, that registers
 // the app protocol.
-function findMainProcessScript(archive) {
+export function findMainProcessScript(archive) {
   const entry = JSON.parse(archive.readText("package.json")).main;
   if (typeof entry !== "string") throw new Error("package.json names no main script");
   const dir = entry.split("/").slice(0, -1).join("/");

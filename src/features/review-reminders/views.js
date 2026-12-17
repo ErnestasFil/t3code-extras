@@ -1,0 +1,265 @@
+// How a review row looks, in the four timer styles of "Review reminders": Stripe (the default),
+// Deadline clock, Filling pill and Bar. Shared by the sidebar (client.js) and the previews in
+// Settings > Labs, so both show exactly the same thing.
+//
+// Runs inside T3 Code (injected with Function.prototype.toString), so it is self-contained. T3's
+// stylesheet only has the Tailwind classes T3 itself uses, so the look comes from CSS of our own
+// (`CSS`, rendered once in a <style> element) built on T3's theme variables (--success, --warning,
+// --destructive, --info, --sidebar-foreground, ...): light and dark themes both work.
+export function createReviewViews() {
+  const STYLES = [
+    { id: "stripe", title: "Stripe" },
+    { id: "deadline", title: "Deadline clock" },
+    { id: "pill", title: "Filling pill" },
+    { id: "bar", title: "Bar" },
+  ];
+
+  const CSS = `
+.t3x-rr{--t3x-ok:var(--success);--t3x-warn:var(--warning);--t3x-late:var(--destructive);--t3x-info:var(--info);--t3x-muted:var(--sidebar-muted-foreground,var(--muted-foreground));color:var(--sidebar-foreground,var(--foreground));font-size:13px;line-height:1.35}
+.t3x-rr-sidebar{padding:2px 8px 6px}
+.t3x-rr-ok{--c:var(--t3x-ok)}.t3x-rr-warn{--c:var(--t3x-warn)}.t3x-rr-late{--c:var(--t3x-late)}.t3x-rr-info{--c:var(--t3x-info)}.t3x-rr-team,.t3x-rr-wait,.t3x-rr-none{--c:var(--t3x-muted)}
+.t3x-rr-sec{display:flex;align-items:center;gap:6px;width:100%;padding:4px 8px;font:inherit;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3x-muted);background:none;border:0;border-radius:7px;cursor:pointer;user-select:none;text-align:left}
+.t3x-rr-sec:hover{background:var(--sidebar-row-hover,var(--secondary))}
+.t3x-rr-sec-collapsed{background:var(--sidebar-row-hover,var(--secondary))}
+.t3x-rr-sp{flex:1}
+.t3x-rr-n{text-transform:none;letter-spacing:0;font-family:var(--font-mono);font-size:11px}
+.t3x-rr-icon-btn{border:0;background:none;color:inherit;font:inherit;padding:0 2px;cursor:pointer;border-radius:4px}
+.t3x-rr-icon-btn:hover{color:var(--sidebar-foreground,var(--foreground))}
+.t3x-rr-proj{display:flex;align-items:center;gap:6px;padding:8px 8px 3px;font-size:12px;color:var(--t3x-muted);min-width:0}
+.t3x-rr-proj-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.t3x-rr-ic{width:16px;height:16px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:800;flex:none;background:color-mix(in srgb,var(--t3x-info) 22%,transparent);color:var(--t3x-info)}
+.t3x-rr-row{display:block;width:100%;box-sizing:border-box;text-align:left;padding:6px 8px;margin:2px 0;border:0;border-radius:7px;color:inherit;font:inherit;background:none;cursor:pointer;position:relative;min-width:0}
+.t3x-rr-row:hover,.t3x-rr-row:focus-visible{outline:1px solid var(--border);outline-offset:-1px}
+.t3x-rr-stripe{border-left:3px solid var(--c);border-radius:0 7px 7px 0;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 10%,transparent),transparent 60%)}
+.t3x-rr-stripe.t3x-rr-team{border-left-style:dashed;background:none}
+.t3x-rr-team .t3x-rr-t{color:var(--t3x-muted)}
+.t3x-rr-stripe.t3x-rr-none{background:none}
+.t3x-rr-none .t3x-rr-num{color:var(--t3x-muted);font-weight:400}
+.t3x-rr-line{display:flex;align-items:center;gap:8px;min-width:0}
+.t3x-rr-top{align-items:flex-start}
+.t3x-rr-t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.t3x-rr-t2{flex:1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0}
+.t3x-rr-num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--c);flex:none}
+.t3x-rr-m{font-size:11px;color:var(--t3x-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.t3x-rr-thr{color:var(--t3x-info)}
+.t3x-rr-lab{font-size:9.5px;border-radius:4px;padding:0 4px;font-weight:600;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c)}
+.t3x-rr-bar{height:3px;border-radius:2px;background:var(--secondary);margin-top:5px;overflow:hidden}
+.t3x-rr-bar>i{display:block;height:100%;background:var(--c);border-radius:2px}
+.t3x-rr-late .t3x-rr-bar{background:color-mix(in srgb,var(--t3x-late) 30%,transparent)}
+.t3x-rr-due{flex:none;text-align:right;line-height:1.15}
+.t3x-rr-due>b{display:block;font-family:var(--font-mono);font-size:12.5px;color:var(--c);font-weight:600}
+.t3x-rr-due>small{font-size:10px;color:var(--t3x-muted)}
+.t3x-rr-fill{flex:none;position:relative;font-family:var(--font-mono);font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;color:var(--c);background:var(--secondary);overflow:hidden;min-width:56px;text-align:center;box-shadow:inset 0 0 0 1px var(--border)}
+.t3x-rr-fill>i{position:absolute;inset:0;background:color-mix(in srgb,var(--c) 28%,transparent)}
+.t3x-rr-fill>span{position:relative}
+.t3x-rr-st{font-size:11px;font-weight:600;color:var(--c);flex:none}
+.t3x-rr-badge{font-size:10px;font-weight:700;border-radius:999px;padding:0 6px;background:var(--c);color:var(--background);flex:none}
+.t3x-rr-fold{display:block;width:100%;text-align:left;padding:4px 11px;font:inherit;font-size:11.5px;color:var(--t3x-muted);background:none;border:0;cursor:pointer;border-radius:7px}
+.t3x-rr-fold:hover{background:var(--sidebar-row-hover,var(--secondary))}
+.t3x-rr-state{padding:6px 11px;font-size:12px;color:var(--t3x-muted);line-height:1.45}
+.t3x-rr-err{--c:var(--t3x-warn);border-left:3px solid var(--c);border-radius:0 7px 7px 0;background:color-mix(in srgb,var(--c) 8%,transparent);margin:2px 0}
+.t3x-rr-link{border:0;background:none;padding:0;font:inherit;color:var(--t3x-info);cursor:pointer}
+.t3x-rr-link:hover{text-decoration:underline}
+.t3x-rr-state code{font-family:var(--font-mono);font-size:11px}
+.t3x-rr-tip{position:fixed;z-index:60;background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.3);padding:9px 11px;line-height:1.5;font-size:12px;max-width:320px;pointer-events:none}
+.t3x-rr-tip b{font-weight:600}
+.t3x-rr-k{color:var(--muted-foreground)}
+.t3x-rr-lg{display:inline-block;font-size:10px;border-radius:4px;padding:0 4px;background:var(--secondary);color:var(--muted-foreground);margin:2px 3px 0 0}
+.t3x-rr-menu{position:fixed;z-index:61;background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.3);padding:4px;min-width:180px;font-size:12.5px}
+.t3x-rr-menu button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:6px 8px;border-radius:5px;cursor:pointer}
+.t3x-rr-menu button:hover{background:var(--secondary)}
+.t3x-rr-styles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding:4px 0 4px}
+.t3x-rr-opt{border:1px solid var(--border);border-radius:8px;padding:8px;font:inherit;font-size:11.5px;text-align:left;background:var(--card,transparent);color:inherit;cursor:pointer}
+.t3x-rr-opt-on{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+.t3x-rr-opt-nm{display:flex;justify-content:space-between;margin-bottom:6px;font-weight:600}
+.t3x-rr-opt .t3x-rr-row{padding:4px 6px;cursor:default;font-size:11.5px}
+.t3x-rr-seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;flex:none;font-size:12px}
+.t3x-rr-seg button{border:0;background:none;color:inherit;font:inherit;padding:3px 10px;cursor:pointer}
+.t3x-rr-seg button+button{border-left:1px solid var(--border)}
+.t3x-rr-seg .t3x-rr-seg-on{background:var(--secondary);font-weight:600}
+.t3x-rr-sel{background:var(--secondary);color:inherit;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px}
+.t3x-rr-hours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px 12px;padding:6px 0 2px}
+.t3x-rr-hours-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted-foreground)}
+.t3x-rr-hours-field .t3x-rr-sel{color:var(--foreground);font-family:var(--font-mono);min-width:0}
+.t3x-rr-hours-bad .t3x-rr-sel{border-color:var(--destructive)}
+.t3x-rr-hours-foot{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px}
+.t3x-rr-hours-foot .t3x-rr-err{color:var(--destructive)}
+.t3x-rr-btn{border:1px solid var(--border);background:var(--secondary);color:inherit;font:inherit;font-size:12px;border-radius:6px;padding:3px 10px;cursor:pointer;flex:none}
+.t3x-rr-btn:disabled{opacity:.5;cursor:default}
+.t3x-rr-plist{display:flex;flex-direction:column;gap:2px;padding:6px 0 2px}
+.t3x-rr-prow{display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border)}
+.t3x-rr-pname{display:flex;flex-direction:column;min-width:0;flex:1}
+.t3x-rr-pname b{font-weight:600;font-size:13px}
+.t3x-rr-pname .t3x-rr-sub{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t3x-rr-min{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted-foreground)}
+.t3x-rr-min .t3x-rr-sel{width:3.6em;color:var(--foreground);font-family:var(--font-mono)}
+.t3x-rr-min .t3x-rr-sel::placeholder{color:var(--muted-foreground);opacity:1}
+.t3x-rr-hint{font-size:11px;opacity:.75}
+.t3x-rr-pcol{flex:none;width:58px;display:inline-flex;justify-content:center;align-items:center}
+.t3x-rr-pcol-min{width:150px;justify-content:flex-start}
+.t3x-rr-phead{border-top:0;padding:0 0 2px;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted-foreground)}
+.t3x-rr-phead .t3x-rr-pname{padding-left:26px}
+.t3x-rr-prow-off .t3x-rr-pname,.t3x-rr-prow-off .t3x-rr-ic,.t3x-rr-prow-off .t3x-rr-pcol-min{opacity:.5}
+.t3x-rr-min .t3x-rr-err{color:var(--destructive)}
+.t3x-rr-mins{display:flex;flex-wrap:wrap;gap:8px 24px;padding:6px 0 2px;font-size:12.5px}
+.t3x-rr-head{padding:12px 0 2px;font-weight:600;font-size:14px}
+.t3x-rr-sub{color:var(--muted-foreground);font-size:12.5px;margin-bottom:4px}
+`;
+
+  // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
+  //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, author,
+  //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge? }
+  // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
+  function row(h, m, style, handlers = {}) {
+    const { jsx, jsxs } = h;
+    const span = (className, children, key) => jsx("span", { className, children }, key);
+    const title = `#${m.number} ${m.title}`;
+    const meta = (parts) => {
+      const children = [];
+      for (const part of parts.filter(Boolean)) {
+        if (children.length) children.push(" · ");
+        children.push(part);
+      }
+      return children.length ? jsxs("div", { className: "t3x-rr-m", children }) : null;
+    };
+    const threadMark = m.thread ? span("t3x-rr-thr", "● thread", "thread") : null;
+    const team = m.tone === "team";
+    const timer = m.timer?.short ?? "";
+    const base = `t3x-rr-row t3x-rr-${m.tone}`;
+    // A div with the button role, as T3's own sidebar rows: a <button> can't hold block content.
+    const button = (className, children) =>
+      jsxs("div", {
+        role: "button",
+        tabIndex: 0,
+        className: `${base} ${className}`,
+        "data-t3x-review": m.key,
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          handlers.onClick?.(event);
+        },
+        ...handlers,
+        children,
+      });
+
+    if (m.status !== undefined) {
+      // A pull request of the user's own: status instead of a timer.
+      return button("t3x-rr-stripe", [
+        jsxs("div", {
+          className: "t3x-rr-line",
+          children: [
+            span("t3x-rr-t", title),
+            m.badge ? span("t3x-rr-badge", String(m.badge)) : null,
+            span("t3x-rr-st", m.status),
+          ],
+        }),
+        meta([m.detail, threadMark]),
+      ]);
+    }
+    // A project without review time: always a plain grey stripe with the request's age.
+    if (m.tone === "none") style = "stripe";
+    if (style === "deadline") {
+      return button("", [
+        jsxs("div", {
+          className: "t3x-rr-line t3x-rr-top",
+          children: [
+            jsxs("div", {
+              className: "t3x-rr-t",
+              children: [
+                jsx("div", { className: "t3x-rr-t", children: title }),
+                meta([m.label && span("t3x-rr-lab", m.label), m.author, threadMark]),
+              ],
+            }),
+            team
+              ? span("t3x-rr-num", "team")
+              : jsxs("div", {
+                  className: "t3x-rr-due",
+                  children: [jsx("b", { children: m.due || "—" }), jsx("small", { children: m.dueSub })],
+                }),
+          ],
+        }),
+      ]);
+    }
+    if (style === "pill") {
+      const percent = Math.round(Math.min(1, Math.max(0, m.fraction ?? 0)) * 100);
+      return button("", [
+        jsxs("div", {
+          className: "t3x-rr-line",
+          children: [
+            span("t3x-rr-t t3x-rr-m", [
+              `#${m.number}`,
+              m.author ? ` · ${m.author}` : "",
+              m.thread ? " · " : "",
+              threadMark,
+            ]),
+            team
+              ? span("t3x-rr-num", "team")
+              : jsxs("span", {
+                  className: "t3x-rr-fill",
+                  children: [jsx("i", { style: { width: `${percent}%` } }), jsx("span", { children: timer })],
+                }),
+          ],
+        }),
+        jsx("div", { className: "t3x-rr-t2", children: m.title }),
+        m.label ? jsx("div", { className: "t3x-rr-m", children: span("t3x-rr-lab", m.label) }) : null,
+      ]);
+    }
+    if (style === "bar") {
+      const percent = Math.round(Math.min(1, Math.max(0, m.fraction ?? 0)) * 100);
+      return button("", [
+        jsxs("div", {
+          className: "t3x-rr-line t3x-rr-top",
+          children: [
+            jsx("span", { className: "t3x-rr-t2", children: title }),
+            span("t3x-rr-num", team ? "team" : (m.timer?.clock ?? timer)),
+          ],
+        }),
+        team ? null : jsx("div", { className: "t3x-rr-bar", children: jsx("i", { style: { width: `${percent}%` } }) }),
+        meta([m.label && span("t3x-rr-lab", m.label), m.author, m.limitText, threadMark]),
+      ]);
+    }
+    // Stripe: one line of title and timer, then the urgency label (only when it set the limit), the
+    // author and whether a thread exists.
+    return button("t3x-rr-stripe", [
+      jsxs("div", {
+        className: "t3x-rr-line",
+        children: [span("t3x-rr-t", title), span("t3x-rr-num", team ? "team" : timer)],
+      }),
+      meta([team ? m.teams : m.label, m.author, threadMark]),
+    ]);
+  }
+
+  // Made-up rows for the style previews in Labs.
+  const SAMPLES = [
+    {
+      key: "sample-1",
+      tone: "late",
+      number: 231,
+      title: "Migrate checkout",
+      timer: { short: "+1h 05m", clock: "+1:05" },
+      label: "P0 Critical",
+      author: "alex-m",
+      thread: false,
+      fraction: 1,
+      due: "11:15",
+      dueSub: "1h 05m ago",
+      limitText: "1h limit",
+    },
+    {
+      key: "sample-2",
+      tone: "ok",
+      number: 223,
+      title: "Retry payments",
+      timer: { short: "5h 40m", clock: "5:40" },
+      label: null,
+      author: "jordan-k",
+      thread: false,
+      fraction: 0.3,
+      due: "Thu 10:40",
+      dueSub: "5h 40m work",
+      limitText: "8h limit",
+    },
+  ];
+
+  return { STYLES, CSS, row, SAMPLES };
+}
