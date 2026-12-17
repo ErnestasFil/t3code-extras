@@ -22,8 +22,11 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const os = require("node:os");
   const path = require("node:path");
 
-  const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
-  const RETRY_AFTER_MS = 60 * 60 * 1000; // after a failed check (offline, rate limited)
+  // Six checks an hour stay far below GitHub's 60 unauthenticated requests per hour per address,
+  // and a new release shows up within minutes.
+  const CHECK_EVERY_MS = 10 * 60 * 1000;
+  // After a failed check (offline, rate limited): longer, so a rate limit has time to reset.
+  const RETRY_AFTER_MS = 30 * 60 * 1000;
   const REQUEST_TIMEOUT_MS = 15_000;
   const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
   const BUNDLE = "t3code-extras.mjs";

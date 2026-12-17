@@ -124,9 +124,10 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   puts it back.
 - **Nothing about you leaves your Mac.** No telemetry, no accounts. The only network requests are fetching
   releases from GitHub: the install and uninstall scripts, the update check and the download when you click
-  Update. The check runs only while T3 Code is open, about every six hours (hourly after a failure), and stays
-  quiet when GitHub can't be reached. If GitHub's public API doesn't answer with a release (rate limited, or
-  none it can see), it may ask the GitHub CLI, if installed, and then also download the update with it. Turn
+  Update. The check runs only while T3 Code is open, about every ten minutes (every half hour after a
+  failure), and stays quiet when GitHub can't be reached. If GitHub's public API doesn't answer with a release
+  (rate limited, or none it can see), it may ask the GitHub CLI, if installed, and then also download the
+  update with it. Turn
   **Update notice** off in Settings → Labs → T3 Code Extras and no check is made at all.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
   agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions and the feature switches
