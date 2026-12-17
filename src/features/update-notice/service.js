@@ -1,7 +1,8 @@
-// The main-process half of the update notice: checks for a newer t3code-extras release and installs
-// it when the user asks. The sidebar indicator (client.js) reaches it through T3 Code's own app
-// protocol: requests to <app origin>/__t3code-extras/update/... are answered here, all others go to
-// T3 Code's handler unchanged. So no network request is made from the page, and the GitHub CLI can
+// The main-process half of the update notice: checks for a newer t3code-extras release, installs
+// it when the user asks, and restarts T3 Code to load it when they ask again. The sidebar indicator
+// (client.js) reaches it through T3 Code's own app protocol: requests to
+// <app origin>/__t3code-extras/update/... are answered here, all others go to T3 Code's handler
+// unchanged. So no network request is made from the page, and the GitHub CLI can
 // be used, which only the main process can run.
 //
 // Where the release comes from: GitHub's public API first (no sign-in needed). When it doesn't answer
@@ -391,8 +392,41 @@ export function createUpdateService(require, config, host, createToolConfig) {
     return installing;
   }
 
+  // ---- restarting T3 Code to load an installed update
+  // The same as T3 Code's own "restart to update": Electron's app.relaunch() marks the app to start
+  // again once it exits, and app.quit() goes through T3's normal quit (its before-quit handler shuts
+  // its server, agents and terminals down itself). Nothing is killed.
+  //
+  // The answer goes back to the page first; the quit follows a moment later, so the dialog can show
+  // that T3 Code is restarting. If T3 hasn't quit after RESTART_RETRY_MS (its quit was held up), the
+  // button is offered again; a second relaunch() call is harmless.
+  const RESTART_DELAY_MS = 300;
+  const RESTART_RETRY_MS = 60 * 1000;
+  let restarting = false;
+
+  function startRestart() {
+    // Only when an installed update waits for it: this endpoint can't be used to quit T3 Code otherwise.
+    if (snapshot().status !== "restart")
+      return json({ error: "there is no installed update waiting for a restart" }, 409);
+    if (!restarting) {
+      // main.cjs's own require: the electron module of the running app (a fake in the self-tests).
+      const { app } = require("electron");
+      if (typeof app?.relaunch !== "function" || typeof app?.quit !== "function")
+        return json({ error: "T3 Code can't be restarted from here; quit and reopen it" }, 500);
+      restarting = true;
+      host.setTimeout(() => {
+        app.relaunch();
+        app.quit();
+      }, RESTART_DELAY_MS);
+      // unref: this timer alone must not keep a process alive (the self-tests run in apply's).
+      host.setTimeout(() => (restarting = false), RESTART_RETRY_MS).unref?.();
+    }
+    return json(snapshot());
+  }
+
   // ---- what the indicator shows
   // status: none | available | installing | failed | restart (installed, T3 Code not restarted yet)
+  //   | restarting (asked to restart, T3 Code is quitting)
   function snapshot() {
     const release = cache?.release ?? null;
     const latest = release && isNewer(release.version, config.version) ? release.version : null;
@@ -402,7 +436,9 @@ export function createUpdateService(require, config, host, createToolConfig) {
       install.state === "installing"
         ? "installing"
         : restart
-          ? "restart"
+          ? restarting
+            ? "restarting"
+            : "restart"
           : !latest
             ? "none"
             : install.state === "failed"
@@ -451,6 +487,10 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
     if (action === "status" && request.method === "GET") return check().then(snapshot, snapshot).then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
+    if (action === "restart" && request.method === "POST")
+      return Promise.resolve()
+        .then(startRestart)
+        .catch((error) => json({ error: String(error?.message ?? error) }, 500));
     if (action === "settings" && request.method === "GET") return Promise.resolve(json(settings(toolConfig().read())));
     if (action === "settings" && request.method === "POST")
       return request
@@ -474,6 +514,6 @@ export function createUpdateService(require, config, host, createToolConfig) {
       };
     },
     handle,
-    internals: { isNewer, parseRelease, check, snapshot, startInstall, installedVersion, toolConfig },
+    internals: { isNewer, parseRelease, check, snapshot, startInstall, startRestart, installedVersion, toolConfig },
   };
 }

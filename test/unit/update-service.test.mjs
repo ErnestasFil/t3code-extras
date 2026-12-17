@@ -145,6 +145,52 @@ test("Update downloads the release, verifies it and runs its install with T3 Cod
   assert.equal(after.latest, "1.1.0");
 });
 
+test("Restart T3 Code: only after an installed update, POST only, the app's own pages only", async () => {
+  const s = service({ routes: publicRelease("1.1.0"), run: installs() });
+  await s.status();
+  const restart = (options = {}) => s.handle(appRequest("restart", { method: "POST", ...options }));
+  // An update is available but not installed: T3 Code is not quit.
+  const refused = await restart();
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /no installed update/);
+  await s.handle(appRequest("install", { method: "POST" }));
+  assert.equal((await s.handle(appRequest("restart"))).status, 404, "GET is not enough");
+  assert.equal((await restart({ headers: {} })).status, 403, "needs the page's header");
+  assert.equal(
+    (await restart({ headers: { "x-t3code-extras": "1", "sec-fetch-site": "cross-site" } })).status,
+    403,
+    "another site can't restart T3 Code",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(s.fake.calls.app, [], "nothing refused reached Electron");
+
+  const answer = await (await restart()).json();
+  assert.equal(answer.status, "restarting");
+  assert.equal((await s.status()).status, "restarting", "other windows see it too");
+  // A second click while quitting asks once only.
+  await restart();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.deepEqual(s.fake.calls.app, ["relaunch", "quit"], "Electron relaunches after T3's own quit");
+});
+
+test("Restart T3 Code without a usable Electron app says so and quits nothing", async () => {
+  const s = service({ routes: publicRelease("1.1.0"), run: installs() });
+  await s.status();
+  await s.handle(appRequest("install", { method: "POST" }));
+  const realRequire = s.fake.require;
+  const broken = createUpdateService(
+    (name) => (name === "electron" ? {} : realRequire(name)),
+    { repository: REPOSITORY, version: CURRENT, route: ROUTE },
+    s.fake.host,
+    createToolConfig,
+  );
+  await broken.handle(appRequest("status"));
+  const response = await broken.handle(appRequest("restart", { method: "POST" }));
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /quit and reopen/);
+  assert.equal((await (await broken.handle(appRequest("status"))).json()).status, "restart", "still offered");
+});
+
 test("a damaged download, or one of another version, is not installed", async () => {
   for (const [release, reason] of [
     [publicRelease("1.1.0", { sum: checksum("something else") }), /checksum mismatch/],
