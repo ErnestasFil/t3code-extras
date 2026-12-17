@@ -400,6 +400,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
   // The answer goes back to the page first; the quit follows a moment later, so the dialog can show
   // that T3 Code is restarting. If T3 hasn't quit after RESTART_RETRY_MS (its quit was held up), the
   // button is offered again. relaunch() is called once only: each call would start one more instance.
+  // Its mark can't be undone, so if the quit was held up, T3 Code also reopens after the next quit.
   const RESTART_DELAY_MS = 300;
   const RESTART_RETRY_MS = 60 * 1000;
   let restarting = false;

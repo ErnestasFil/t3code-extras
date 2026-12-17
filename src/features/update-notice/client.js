@@ -7,7 +7,7 @@
 // the bottom of the sidebar. Clicking it opens a dialog in the style of T3's "Update N machines?";
 // Update asks the main process (service.js) to download, verify and install the release. Nothing is
 // installed without that click. Once installed, the same dialog offers Restart T3 Code, which asks
-// the main process to relaunch the app the way T3's own "restart to update" does. Page and main
+// the main process to relaunch the app the way T3 relaunches itself after some settings changes. Page and main
 // process talk through T3's app protocol (`ROUTE`);
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
 // fail and nothing is shown.

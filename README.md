@@ -44,8 +44,8 @@ macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
       <b>Update notice</b><br>
       When a new T3 Code Extras release is out, an update button appears at the bottom of the sidebar, next to
       T3 Code's own. Click it, then <b>Update</b>: the release is downloaded, its checksum checked and it is
-      installed. Then <b>Restart T3 Code</b> in the same dialog loads it: T3 Code quits the way it does for its
-      own updates (running agents and terminal commands stop) and opens again. Nothing is installed or restarted
+      installed. Then <b>Restart T3 Code</b> in the same dialog loads it: T3 Code quits as usual (running agents
+      and terminal commands stop) and opens again. Nothing is installed or restarted
       until you click.
     </td>
     <td valign="top">
