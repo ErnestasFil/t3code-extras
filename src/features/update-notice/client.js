@@ -12,8 +12,10 @@
 export function createUpdateNoticeClient(getPage, flags, config) {
   const FEATURE = "update-notice";
   const ROUTE = "/__t3code-extras/update/";
-  // The main process caches GitHub's answer for hours; asking it this often costs nothing.
-  const REFRESH_MS = 30 * 60 * 1000;
+  // Asking the main process is local and cheap: it answers from its cache, and checks GitHub only
+  // when asked and at most every 10 minutes. With a 5-minute refresh, a new release shows up 10–15
+  // minutes after it is published.
+  const REFRESH_MS = 5 * 60 * 1000;
 
   let page = null;
   const bindings = () => (page ??= getPage());

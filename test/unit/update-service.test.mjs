@@ -110,7 +110,7 @@ test("the public API says 404 and there is no gh, or gh is not signed in: nothin
   );
 });
 
-test("the check is cached on disk for hours; offline it is retried after an hour, silently", async () => {
+test("the check is cached on disk for ten minutes; offline it is retried after half an hour, silently", async () => {
   const first = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
   await first.status();
   const second = service(); // offline, after a restart of T3 Code
@@ -119,7 +119,7 @@ test("the check is cached on disk for hours; offline it is retried after an hour
 
   const cache = path.join(home, "update-check.json");
   const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
-  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: Date.now() - 7 * 3600_000 }));
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: Date.now() - 11 * 60_000 }));
   const offline = service();
   assert.equal((await offline.status()).latest, "1.1.0", "a failed check keeps what was known");
   assert.equal(offline.fake.calls.fetch.length, 1);
@@ -127,10 +127,10 @@ test("the check is cached on disk for hours; offline it is retried after an hour
   assert.equal(offline.fake.calls.fetch.length, 1, "not retried right away");
   fs.writeFileSync(
     cache,
-    JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: Date.now() - 3700_000 }),
+    JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: Date.now() - 31 * 60_000 }),
   );
   await service().status();
-  assert.ok(JSON.parse(fs.readFileSync(cache, "utf8")).checkedAt > Date.now() - 60_000, "retried after an hour");
+  assert.ok(JSON.parse(fs.readFileSync(cache, "utf8")).checkedAt > Date.now() - 60_000, "retried after half an hour");
 });
 
 test("Update downloads the release, verifies it and runs its install with T3 Code's runtime", async () => {
@@ -206,7 +206,137 @@ test("only the app's own pages can ask; everything else goes to T3 Code's handle
   assert.equal((await handler(appRequest("install"))).status, 404, "install takes POST only");
 });
 
-test("rate limited without gh: the known release is kept, and the check is tried again after an hour", async () => {
+test("the intervals: a success is kept for ten minutes, a failure for half an hour", async () => {
+  const cache = path.join(home, "update-check.json");
+  const write = (fields) =>
+    fs.writeFileSync(cache, JSON.stringify({ release: null, failed: false, repository: REPOSITORY, ...fields }));
+  const fetches = (fields) => {
+    write(fields);
+    const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+    return s.status().then(() => s.fake.calls.fetch.length);
+  };
+  assert.equal(await fetches({ checkedAt: Date.now() - 9 * 60_000 }), 0, "success, 9 minutes ago");
+  assert.equal(await fetches({ checkedAt: Date.now() - 11 * 60_000 }), 1, "success, 11 minutes ago");
+  assert.equal(await fetches({ checkedAt: Date.now() - 29 * 60_000, failed: true }), 0, "failure, 29 minutes ago");
+  assert.equal(await fetches({ checkedAt: Date.now() - 31 * 60_000, failed: true }), 1, "failure, 31 minutes ago");
+});
+
+test("rate limited: GitHub's reset time is respected, gh is asked instead meanwhile", async () => {
+  const cache = path.join(home, "update-check.json");
+  const resetIn = 20 * 60; // seconds
+  const limited = () =>
+    new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: {
+        "content-type": "application/json",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + resetIn),
+      },
+    });
+  const gh = ghFolder();
+  const viaGh = () => ({ stdout: JSON.stringify(fakeRelease("1.2.0")) });
+  const first = service({ routes: { [apiUrl()]: limited }, path: gh, run: viaGh });
+  assert.equal((await first.status()).latest, "1.2.0", "found with gh");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  assert.ok(Math.abs(saved.publicUntil - (Date.now() + resetIn * 1000)) < 5_000, "paused until the reset");
+  // Ten minutes later the public API is still paused: gh only.
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: Date.now() - 11 * 60_000 }));
+  const second = service({ routes: { [apiUrl()]: limited }, path: gh, run: viaGh });
+  await second.status();
+  assert.equal(second.fake.calls.fetch.length, 0, "the public API is left alone");
+  // Once the reset has passed, it is asked again.
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({ ...saved, checkedAt: Date.now() - 11 * 60_000, publicUntil: Date.now() - 1000 }),
+  );
+  const third = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.2.0")) }, path: gh, run: viaGh });
+  await third.status();
+  assert.equal(third.fake.calls.fetch.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).publicUntil, undefined, "an expired pause is dropped");
+});
+
+test("gh that can't see the repository is not asked again for hours", async () => {
+  const cache = path.join(home, "update-check.json");
+  const routes = { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) };
+  const blind = () => ({ error: new Error("not logged in") });
+  const first = service({ routes, path: ghFolder(), run: blind });
+  assert.equal((await first.status()).status, "none");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  assert.ok(saved.ghUntil > Date.now() + 5 * 3600_000, "gh paused");
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: Date.now() - 11 * 60_000 }));
+  const second = service({ routes, path: path.join(home, "bin"), run: blind });
+  await second.status();
+  assert.equal(second.fake.calls.fetch.length, 1, "the public API is still checked");
+  assert.equal(second.fake.calls.exec.length, 0, "gh is not run");
+});
+
+test("a saved pause is never longer than GitHub or gh could have asked for", async () => {
+  const cache = path.join(home, "update-check.json");
+  const tenDays = Date.now() + 10 * 86400_000;
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({
+      checkedAt: Date.now() - 31 * 60_000,
+      release: null,
+      failed: true,
+      repository: REPOSITORY,
+      publicUntil: tenDays,
+      ghUntil: tenDays,
+    }),
+  );
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  assert.equal((await s.status()).latest, "1.1.0");
+  assert.equal(s.fake.calls.fetch.length, 1, "the public API is asked");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  assert.equal(saved.publicUntil, undefined);
+  assert.equal(saved.ghUntil, undefined);
+});
+
+test("an older cache file never replaces a newer check in memory", async () => {
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  await s.status();
+  const cache = path.join(home, "update-check.json");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  // The file falls behind (as on a disk that can't be written): an hour older than memory.
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: saved.checkedAt - 3600_000 }));
+  s.fake.calls.fetch.length = 0;
+  await s.status();
+  assert.equal(s.fake.calls.fetch.length, 0, "memory says it checked just now");
+});
+
+test("a check made by another T3 Code app (its own main process) is seen through the file", async () => {
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  await s.status();
+  const cache = path.join(home, "update-check.json");
+  // Eleven minutes later this process's own check is old, and another app has just checked and
+  // found 1.3.0.
+  const later = Date.now() + 11 * 60_000;
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({
+      ...saved,
+      checkedAt: later - 1000,
+      release: {
+        ...saved.release,
+        version: "1.3.0",
+        tag: "v1.3.0",
+        url: saved.release.url.replace("v1.1.0", "v1.3.0"),
+      },
+    }),
+  );
+  s.fake.calls.fetch.length = 0;
+  const realNow = Date.now;
+  Date.now = () => later;
+  try {
+    assert.equal((await s.status()).latest, "1.3.0");
+    assert.equal(s.fake.calls.fetch.length, 0, "no request of its own");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("rate limited without gh: the known release is kept, and the check is tried again after half an hour", async () => {
   await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } }).status();
   const cache = path.join(home, "update-check.json");
   const age = (ms) =>
@@ -214,7 +344,7 @@ test("rate limited without gh: the known release is kept, and the check is tried
       cache,
       JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: Date.now() - ms }),
     );
-  age(7 * 3600_000);
+  age(11 * 60_000);
   const limited = () =>
     new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
       status: 403,
@@ -225,10 +355,16 @@ test("rate limited without gh: the known release is kept, and the check is tried
   assert.equal(status.status, "available", "still offered");
   assert.equal(status.latest, "1.1.0");
   assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).failed, true, "counts as a failed check");
-  age(3700_000);
+  // No reset time from GitHub: the public API rests for RETRY_AFTER_MS (half an hour).
+  const paused = JSON.parse(fs.readFileSync(cache, "utf8"));
+  assert.ok(paused.publicUntil > Date.now() + 29 * 60_000);
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({ ...paused, checkedAt: Date.now() - 31 * 60_000, publicUntil: Date.now() - 1000 }),
+  );
   const again = service({ routes: { [apiUrl()]: limited } });
   await again.status();
-  assert.equal(again.fake.calls.fetch.length, 1, "retried after an hour");
+  assert.equal(again.fake.calls.fetch.length, 1, "retried after half an hour");
 });
 
 test("a passing gh failure (network) keeps the known release; gh that can't see the repository shows nothing", async () => {
