@@ -270,6 +270,40 @@ test("gh that can't see the repository is not asked again for hours", async () =
   assert.equal(second.fake.calls.exec.length, 0, "gh is not run");
 });
 
+test("a saved pause is never longer than GitHub or gh could have asked for", async () => {
+  const cache = path.join(home, "update-check.json");
+  const tenDays = Date.now() + 10 * 86400_000;
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({
+      checkedAt: Date.now() - 31 * 60_000,
+      release: null,
+      failed: true,
+      repository: REPOSITORY,
+      publicUntil: tenDays,
+      ghUntil: tenDays,
+    }),
+  );
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  assert.equal((await s.status()).latest, "1.1.0");
+  assert.equal(s.fake.calls.fetch.length, 1, "the public API is asked");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  assert.equal(saved.publicUntil, undefined);
+  assert.equal(saved.ghUntil, undefined);
+});
+
+test("an older cache file never replaces a newer check in memory", async () => {
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  await s.status();
+  const cache = path.join(home, "update-check.json");
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  // The file falls behind (as on a disk that can't be written): an hour older than memory.
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedAt: saved.checkedAt - 3600_000 }));
+  s.fake.calls.fetch.length = 0;
+  await s.status();
+  assert.equal(s.fake.calls.fetch.length, 0, "memory says it checked just now");
+});
+
 test("a check made by another T3 Code app (its own main process) is seen through the file", async () => {
   const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
   await s.status();

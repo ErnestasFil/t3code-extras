@@ -157,7 +157,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
   // `pauses` ({ publicUntil, ghUntil }) is updated in place and kept with the cache:
   //  - publicUntil: GitHub said its unauthenticated limit is used up. Asking again before it resets
   //    would only keep the shared limit at zero for everyone on the same address.
-  //  - ghUntil: gh said it can't see the repository; spawning it every check would gain nothing.
+  //  - ghUntil: gh said it can't see the repository (or that it has no release yet); spawning it
+  //    every check would gain nothing, and the public API is still asked meanwhile.
   async function latestRelease(pauses) {
     const now = Date.now();
     let unseen = false;
@@ -167,8 +168,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
         headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
       });
       if (response.ok) return parseRelease(await response.json(), "public");
-      // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are the
-      // signed-out rate limit. The GitHub CLI may still see it.
+      // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are rate
+      // limited, or refused. The GitHub CLI may still see it.
       unseen = response.status === 404 || response.status === 401;
       const limited = response.status === 403 || response.status === 429;
       if (!unseen && !limited) throw new Error(`GitHub answered ${response.status}`);
@@ -194,7 +195,9 @@ export function createUpdateService(require, config, host, createToolConfig) {
   let cache = null; // { checkedAt, release, failed, publicUntil?, ghUntil? }
   let checking = null;
 
-  const optionalTime = (value) => (Number.isFinite(value) ? value : undefined);
+  // A saved pause is kept only within its longest allowed length: a tampered file or a clock set back
+  // must not silence the check for longer than GitHub or gh asked.
+  const pauseUntil = (value, max) => (Number.isFinite(value) && value <= Date.now() + max ? value : undefined);
 
   // `fresh` re-reads the file: another T3 Code app (each has its own main process) may have checked.
   function loadCache({ fresh = false } = {}) {
@@ -206,14 +209,16 @@ export function createUpdateService(require, config, host, createToolConfig) {
         saved &&
         Number.isFinite(saved.checkedAt) &&
         saved.repository === config.repository &&
-        (saved.release === null || isRelease(saved.release))
+        (saved.release === null || isRelease(saved.release)) &&
+        // Never trade newer knowledge for an older file (an unwritable disk, another app's older check).
+        (!cache || saved.checkedAt >= cache.checkedAt)
       )
         cache = {
           checkedAt: saved.checkedAt,
           release: saved.release,
           failed: saved.failed === true,
-          publicUntil: optionalTime(saved.publicUntil),
-          ghUntil: optionalTime(saved.ghUntil),
+          publicUntil: pauseUntil(saved.publicUntil, RATE_LIMIT_WAIT.max),
+          ghUntil: pauseUntil(saved.ghUntil, GH_BLIND_MS),
         };
     } catch {
       // no cache yet
