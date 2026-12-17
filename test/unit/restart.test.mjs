@@ -15,6 +15,7 @@ import {
   mainProcess,
   parseFrontPid,
   parseHidIdleMs,
+  NOT_REOPENED,
   restartApp,
   restartDecision,
   threadActivity,
@@ -241,19 +242,49 @@ test("busy: waits, then gives up after an hour; never asks twice for the same ar
 });
 
 // ---- the restart
-function fakeRestart({ quits = true, opens = true, leftovers = [] } = {}) {
+const NEW_MAIN = { ...MAIN, pid: 20, startedAt: NOW };
+
+// `startsOn`: which `open` call (1-based) makes a new main process show up; 0 = none ever does.
+// `registeredFor`: how many checks LaunchServices still lists the old instance after it exited.
+// `staleMain`: the old main process still shows in the table after it exited (a slow `ps`).
+// `userOpens`: the user opens T3 Code themselves as soon as the old one has quit.
+function fakeRestart({
+  quits = true,
+  opens = true,
+  startsOn = 1,
+  registeredFor = 0,
+  leftovers = [],
+  staleMain = false,
+  userOpens = false,
+} = {}) {
   const alive = new Set([MAIN.pid]);
   const calls = [];
+  let opened = 0;
+  let registeredChecks = 0;
   return {
     calls,
     deps: {
       alive: (pid) => alive.has(pid),
+      registered: (pid) => {
+        calls.push(["registered?", pid]);
+        return ++registeredChecks <= registeredFor;
+      },
       processes: () => leftovers,
+      // The old main stays in the table until it has quit, as ps would show it.
+      table: () => [
+        ...(alive.has(MAIN.pid) || staleMain ? [MAIN] : []),
+        ...((startsOn && opened >= startsOn) || (userOpens && !alive.has(MAIN.pid)) ? [NEW_MAIN] : []),
+      ],
       terminate: (pid) => {
         calls.push(["SIGTERM", pid]);
         if (quits) alive.delete(pid);
       },
-      open: (appPath) => (calls.push(["open", appPath]), opens),
+      open: (appPath) => {
+        calls.push(["open", appPath]);
+        opened++;
+        return opens;
+      },
+      log: (line) => calls.push(["log", line]),
       wait: async () => {},
       timeoutMs: 2000,
     },
@@ -262,24 +293,88 @@ function fakeRestart({ quits = true, opens = true, leftovers = [] } = {}) {
 
 test("a restart sends SIGTERM to the main process only (never a kill), waits for it, then opens the same app", async () => {
   const fake = fakeRestart();
-  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [] });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [], pid: 20, attempts: 1 });
   assert.deepEqual(fake.calls, [
     ["SIGTERM", 10],
+    ["registered?", 10],
+    ["log", "opening it again (attempt 1 of 3)"],
     ["open", app.path],
   ]);
 });
 
+test("the app is opened only once LaunchServices has let the old instance go", async () => {
+  const fake = fakeRestart({ registeredFor: 3 });
+  assert.equal((await restartApp(app, MAIN, fake.deps)).problem, null);
+  const steps = fake.calls.map(([what]) => what);
+  assert.deepEqual(steps.slice(0, 6), ["SIGTERM", "registered?", "registered?", "registered?", "registered?", "log"]);
+  assert.equal(steps.at(-1), "open");
+
+  const stuck = fakeRestart({ registeredFor: Infinity });
+  assert.equal((await restartApp(app, MAIN, stuck.deps)).problem, null, "still opened when it never lets go");
+});
+
+test("`open` saying it worked is not enough: without a new main process it is tried again", async () => {
+  const fake = fakeRestart({ startsOn: 2 });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [], pid: 20, attempts: 2 });
+  assert.equal(fake.calls.filter(([what]) => what === "open").length, 2);
+  assert.ok(fake.calls.some(([, line]) => line === "`open` succeeded but T3 Code did not start"));
+});
+
+test("the old main process still listed after it quit is not taken for a restarted T3 Code", async () => {
+  const fake = fakeRestart({ staleMain: true, startsOn: 0 });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), {
+    problem: NOT_REOPENED,
+    leftovers: [],
+    pid: null,
+    attempts: 3,
+  });
+});
+
+test("when the user opens T3 Code during the wait, it is not opened again", async () => {
+  const fake = fakeRestart({ userOpens: true, startsOn: 0 });
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [], pid: 20, attempts: 1 });
+  // The one `open` (without -n) only brings the user's T3 Code to the front.
+  assert.equal(fake.calls.filter(([what]) => what === "open").length, 1);
+});
+
+test("when T3 Code never comes back it gives up after three tries and says so", async () => {
+  for (const options of [{ startsOn: 0 }, { opens: false, startsOn: 0 }]) {
+    const fake = fakeRestart(options);
+    const result = await restartApp(app, MAIN, fake.deps);
+    assert.deepEqual(result, { problem: NOT_REOPENED, leftovers: [], pid: null, attempts: 3 });
+    assert.equal(fake.calls.filter(([what]) => what === "open").length, 3, "never more than three");
+  }
+  const failedOpen = fakeRestart({ opens: false, startsOn: 0 });
+  await restartApp(app, MAIN, failedOpen.deps);
+  assert.ok(failedOpen.calls.some(([, line]) => line === "`open` failed"));
+});
+
 test("once the main process is gone, the app is always opened again, even with helpers winding down", async () => {
   const fake = fakeRestart({ leftovers: [SERVER] });
-  assert.deepEqual(await restartApp(app, MAIN, fake.deps), { problem: null, leftovers: [SERVER] });
-  assert.deepEqual(fake.calls.at(-1), ["open", app.path]);
-  assert.match((await restartApp(app, MAIN, fakeRestart({ opens: false }).deps)).problem, /could not be opened/);
+  assert.deepEqual(await restartApp(app, MAIN, fake.deps), {
+    problem: null,
+    leftovers: [SERVER],
+    pid: 20,
+    attempts: 1,
+  });
+  assert.equal(fake.calls.filter(([what]) => what === "open").length, 1);
 });
 
 test("a T3 Code that doesn't quit in time is left alone and not opened again", async () => {
   const fake = fakeRestart({ quits: false });
   assert.match((await restartApp(app, MAIN, fake.deps)).problem, /did not quit in time/);
   assert.deepEqual(fake.calls, [["SIGTERM", 10]], "one polite request, nothing more");
+});
+
+test("the agent running this tool on T3's own binary (also under launchd) is never taken for T3 Code", () => {
+  const agent = {
+    pid: 30,
+    ppid: 1,
+    startedAt: NOW,
+    command: `${EXE} /Users/me/.t3code-extras/t3code-extras.mjs apply --auto`,
+  };
+  assert.equal(mainProcess(app, [agent]), null);
+  assert.equal(mainProcess(app, [agent, NEW_MAIN]), NEW_MAIN);
 });
 
 // ---- after apply --auto
@@ -292,8 +387,9 @@ function run(result, { config = { autoRestart: true }, busy = null, problem = nu
     table: () => table,
     archiveChangedAt: () => CHANGED,
     busy: async (main, processes) => (events.push(`busy? ${main.pid} ${processes.length}`), busy),
-    restart: async (main) => (events.push(`restart ${main.pid}`), { problem, leftovers: [] }),
+    restart: async (main) => (events.push(`restart ${main.pid}`), { problem, leftovers: [], pid: problem ? null : 20 }),
     notify: (text) => events.push(`notify: ${text}`),
+    log: (line) => events.push(`log: ${line}`),
     now: () => NOW,
   }).then((action) => ({ action, events, state: appStoreFor.load() }));
 }
@@ -303,7 +399,9 @@ test("after apply: restarts the main process and says so; nothing when off or wh
   assert.equal(done.action, "restart");
   assert.deepEqual(done.events, [
     "busy? 10 4",
+    "log: T3 Code (Nightly): idle; restarting it to load the extras",
     "restart 10",
+    "log: T3 Code (Nightly): restarted (new pid 20)",
     "notify: T3 Code (Nightly) was restarted to load T3 Code Extras.",
   ]);
   assert.equal(done.state.restartPendingSince, null);
@@ -326,6 +424,14 @@ test("after apply: paused auto-apply is read inside the lock", async () => {
   assert.equal((await run({ status: "current" }, { store })).action, "none");
 });
 
+test("after apply: a T3 Code that quit but did not come back is logged, and the user is asked to open it", async () => {
+  const gone = await run({ status: "applied" }, { problem: NOT_REOPENED, store: appStore(path.join(dir, "gone.app")) });
+  assert.deepEqual(gone.events.slice(-2), [
+    "log: T3 Code (Nightly): not restarted: T3 Code quit but could not be opened again",
+    "notify: T3 Code (Nightly) quit but could not be opened again. Open it yourself.",
+  ]);
+});
+
 test("after apply: while another run holds the app's lock, nothing happens and it waits", async () => {
   const store = appStore(path.join(dir, "locked.app"));
   let inner = null;
@@ -333,7 +439,11 @@ test("after apply: while another run holds the app's lock, nothing happens and i
     inner = await run({ status: "applied" }, { store });
   });
   assert.equal(inner.action, "wait");
-  assert.deepEqual(inner.events, [], "not even checked");
+  assert.deepEqual(
+    inner.events,
+    ["log: T3 Code (Nightly): not restarted yet: another run is working on it"],
+    "not even checked",
+  );
 });
 
 test("after apply: busy waits across runs, then asks the user once", async () => {
