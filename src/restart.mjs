@@ -16,8 +16,9 @@
 //
 // How: SIGTERM to T3 Code's main process only (the app's executable, started by launchd), which T3
 // handles like Quit: it shuts its server, terminals and windows down itself. Once that process is
-// gone, the same app bundle is opened again. Nothing is ever killed: a T3 Code that doesn't quit in
-// time is left alone and the user is told.
+// gone, and LaunchServices has let it go too, the same app bundle is opened again, until a new main
+// process shows up (a few tries; then the user is told to open it). Nothing is ever killed: a T3 Code
+// that doesn't quit in time is left alone and the user is told. Every outcome is logged.
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -32,6 +33,13 @@ export const WAIT_FOR_IDLE_MS = 60 * 60 * 1000;
 export const USER_IDLE_MS = 3 * 60 * 1000;
 const QUIT_TIMEOUT_MS = 60 * 1000;
 const POLL_MS = 500;
+// After T3 quits: how long LaunchServices may take to forget it, how long a new main process may
+// take to show up after `open`, and how often `open` is tried.
+const UNREGISTER_TIMEOUT_MS = 10 * 1000;
+const START_TIMEOUT_MS = 25 * 1000;
+const RETRY_PAUSE_MS = 2 * 1000;
+const OPEN_ATTEMPTS = 3;
+export const NOT_REOPENED = "T3 Code quit but could not be opened again";
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh"]);
 
 export const readToolConfig = () => createToolConfig(fs, path.join(homeDir(), "config.json")).read();
@@ -187,16 +195,41 @@ function isAlive(pid) {
   }
 }
 
+// Is this pid still registered as a running app with LaunchServices? `lsappinfo find pid=N` prints
+// its ASN while it is, and nothing once LaunchServices has let it go. Unknown counts as gone: this
+// only decides how long to wait before opening, never whether to.
+export function isRegistered(pid) {
+  const result = spawnSync("/usr/bin/lsappinfo", ["find", `pid=${pid}`], { encoding: "utf8" });
+  return result.status === 0 && result.stdout.trim() !== "";
+}
+
+// `open` without `-n`: one T3 Code only. true when `open` says it worked (which alone proves little,
+// see restartApp).
+const openApp = (appPath) => spawnSync("/usr/bin/open", [appPath], { stdio: "ignore" }).status === 0;
+
+// Waits until `done()` is truthy or `timeoutMs` has passed; returns done()'s last value.
+async function waitUntil(done, timeoutMs, wait) {
+  for (let waited = 0; ; waited += POLL_MS) {
+    const value = done();
+    if (value || waited >= timeoutMs) return value;
+    await wait(POLL_MS);
+  }
+}
+
 // Quits T3 Code's main process cleanly and, once it is gone, opens the app again.
-// Returns { problem: null or why it didn't restart, leftovers: app processes still there after it quit }.
+// Returns { problem: null or why it didn't restart, leftovers: app processes still there after it
+// quit, pid: the new main process's pid (null without one), attempts: how often `open` ran }.
 export async function restartApp(
   app,
   main,
   {
     alive = isAlive,
+    registered = isRegistered,
     processes = () => macos.runningProcesses(app),
+    table = () => macos.processTable(),
     terminate = (pid) => process.kill(pid, "SIGTERM"),
-    open = (appPath) => spawnSync("/usr/bin/open", [appPath], { stdio: "ignore" }).status === 0,
+    open = openApp,
+    log = () => {},
     wait = sleep,
     timeoutMs = QUIT_TIMEOUT_MS,
   } = {},
@@ -206,13 +239,28 @@ export async function restartApp(
   } catch {
     // already gone
   }
-  for (let waited = 0; alive(main.pid); waited += POLL_MS) {
-    if (waited >= timeoutMs) return { problem: "T3 Code did not quit in time", leftovers: [] };
-    await wait(POLL_MS);
-  }
+  if (!(await waitUntil(() => !alive(main.pid), timeoutMs, wait)))
+    return { problem: "T3 Code did not quit in time", leftovers: [], pid: null, attempts: 0 };
   // T3 has quit: from here on it is always opened again, even if a helper is still winding down.
   const leftovers = processes();
-  return { problem: open(app.path) ? null : "T3 Code quit but could not be opened again", leftovers };
+  // LaunchServices can still list the old instance for a moment after its process exited. `open`
+  // then "activates" that dying instance, exits 0, and nothing launches. So wait until it is
+  // forgotten (bounded: if it never is, opening is still tried).
+  await waitUntil(() => !registered(main.pid), UNREGISTER_TIMEOUT_MS, wait);
+  // `open` succeeding is not proof: a new main process showing up is. Retried a few times.
+  for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
+    log(`opening it again (attempt ${attempt} of ${OPEN_ATTEMPTS})`);
+    const opened = open(app.path);
+    const started = () => {
+      const next = mainProcess(app, table());
+      return next && next.pid !== main.pid ? next : null;
+    };
+    // A failed `open` gets a short pause before the next try instead of the full wait.
+    const next = await waitUntil(started, opened ? START_TIMEOUT_MS : RETRY_PAUSE_MS, wait);
+    if (next) return { problem: null, leftovers, pid: next.pid, attempts: attempt };
+    log(opened ? "`open` succeeded but T3 Code did not start" : "`open` failed");
+  }
+  return { problem: NOT_REOPENED, leftovers, pid: null, attempts: OPEN_ATTEMPTS };
 }
 
 // ---- after apply --auto
@@ -225,7 +273,7 @@ export async function afterApply(app, result, deps = {}) {
     table = () => macos.processTable(),
     archiveChangedAt = () => fs.statSync(app.asar).mtimeMs,
     busy = (main, processes) => busyReason(main, processes),
-    restart = (main) => restartApp(app, main),
+    restart = (main) => restartApp(app, main, { log: (line) => log(`${app.name}: ${line}`) }),
     notify = (text) => macos.notify("T3 Code Extras", text),
     log = () => {},
     now = () => Date.now(),
@@ -263,14 +311,23 @@ export async function afterApply(app, result, deps = {}) {
       if (decision.action === "restart") {
         store.save({ restartPendingSince: null });
         log(`${app.name}: idle; restarting it to load the extras`);
-        const { problem, leftovers } = await restart(main);
+        const { problem, leftovers, pid } = await restart(main);
         if (leftovers.length)
           log(`${app.name}: still winding down after quitting: pids ${leftovers.map((p) => p.pid)}`);
+        // Every outcome is logged, success too: apply.log alone must tell what happened.
         if (problem) {
           store.save({ restartGaveUpFor: changedAt });
           log(`${app.name}: not restarted: ${problem}`);
-          notify(`${app.name}: ${problem}. Restart T3 Code to load the extras.`);
-        } else notify(`${app.name} was restarted to load T3 Code Extras.`);
+          // T3 is closed now and the user has to open it; otherwise it still runs the old code.
+          notify(
+            problem === NOT_REOPENED
+              ? `${app.name} quit but could not be opened again. Open it yourself.`
+              : `${app.name}: ${problem}. Restart T3 Code to load the extras.`,
+          );
+        } else {
+          log(`${app.name}: restarted (new pid ${pid})`);
+          notify(`${app.name} was restarted to load T3 Code Extras.`);
+        }
       }
       return decision.action;
     });

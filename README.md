@@ -115,9 +115,11 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
   restarts only when T3 Code is idle: no agent run is live in its own records (read only), no command is
   running in one of its terminals, and you aren't using it (no input for 3 minutes, or another app in front).
   It asks T3 Code's main process to quit, the same as the Quit menu (T3 closes its terminals and server
-  itself), waits for it to exit and opens the app again; it never forces anything. Shells left idle at their
-  prompt in T3's terminals are closed by the restart. If T3 Code stays busy for an hour, or it can't tell, it
-  doesn't restart and asks you to instead. The setting is kept in `~/.t3code-extras/config.json`, because the
+  itself), waits for it to exit and opens the app again; it never forces anything. It checks that T3 Code
+  really started again and tries a few times; if it still isn't running, you get a notification to open it
+  yourself. Every restart is logged in `~/.t3code-extras/apply.log`. Shells left idle at their prompt in T3's
+  terminals are closed by the restart. If T3 Code stays busy for an hour, or it can't tell, it doesn't restart
+  and asks you to instead. The setting is kept in `~/.t3code-extras/config.json`, because the
   background job runs outside T3 Code.
 
 ## Safety and privacy
