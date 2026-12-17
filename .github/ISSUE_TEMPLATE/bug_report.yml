@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in T3 Code Extras doesn't work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check first that the problem goes away after uninstalling T3 Code Extras; if it doesn't, it belongs to T3 Code.
+
+        Don't paste anything private (tokens, account names, prompts, file paths with your name).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Usage page
+        2. Choose "Custom…"
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: extras-version
+    attributes:
+      label: T3 Code Extras version
+      description: The release you installed. If you don't know, the `version` line of `status` (below) is enough.
+      placeholder: v0.1.1
+    validations:
+      required: true
+  - type: input
+    id: t3-version
+    attributes:
+      label: T3 Code Nightly version
+      description: T3 Code → About T3 Code.
+    validations:
+      required: true
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version
+      description: Apple menu → About This Mac.
+      placeholder: macOS 27.3
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `status`
+      description: |
+        Run this in Terminal (change the app name or path if yours differs, e.g. `~/Applications/…`) and paste the output:
+
+        `ELECTRON_RUN_AS_NODE=1 "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)" ~/.t3code-extras/t3code-extras.mjs status`
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        If the install failed, paste the error from Terminal. If the automatic re-apply after a T3 Code update failed, paste the end of `~/.t3code-extras/apply.log`. Remove anything private first.
+      render: text

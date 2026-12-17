@@ -14,7 +14,22 @@ Extra features for the [T3 Code](https://t3.codes) desktop app, **Nightly** chan
 
 You need [T3 Code Nightly](https://t3.codes) in `/Applications` (or `~/Applications`). Nothing else: the tool runs on T3 Code's own runtime, so no Node.js is needed.
 
-1. Get `t3code-extras-v<version>.zip` (from the release, or from whoever shared it with you) and double-click it to unzip. You get a folder named `t3code-extras`.
+In Terminal:
+
+```sh
+curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/install.sh | bash
+```
+
+Then restart T3 Code. Run the same command again to update.
+
+> While this repository is private, `curl` can't reach its releases. With access to it and the [GitHub CLI](https://cli.github.com) signed in, use `gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash` instead (`uninstall.sh` likewise).
+
+T3 Code Nightly updates itself often, and each update replaces the patched files, so T3 Code Extras re-applies itself after every update. You get a notification; restart T3 Code to load the extras again.
+
+<details>
+<summary>Install from the zip instead</summary>
+
+1. Download `t3code-extras-v<version>.zip` from the [latest release](https://github.com/ErnestasFil/t3code-extras/releases/latest) and double-click it. You get a folder named `t3code-extras`.
 2. In Terminal (change the path if the folder isn't in Downloads):
 
    ```sh
@@ -23,21 +38,15 @@ You need [T3 Code Nightly](https://t3.codes) in `/Applications` (or `~/Applicati
 
 3. Restart T3 Code.
 
-T3 Code Nightly updates itself often, and each update replaces the patched files, so T3 Code Extras re-applies itself after every update. You get a notification; restart T3 Code to load the extras again.
-
-To update T3 Code Extras itself, do the same with the newer zip.
-
-With access to this repository and the [GitHub CLI](https://cli.github.com) signed in, you can also install straight from the latest release:
-
-```sh
-gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash
-```
+</details>
 
 ## Uninstall
 
 ```sh
-bash ~/Downloads/t3code-extras/uninstall.sh
+curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/uninstall.sh | bash
 ```
+
+From the unzipped release folder instead: `bash ~/Downloads/t3code-extras/uninstall.sh`.
 
 This puts back the original T3 Code from the backup made at install time, removes the background job and deletes `~/.t3code-extras`. Restart T3 Code afterwards. (The installed copy does the work, so the `uninstall.sh` of any version will do.)
 
@@ -88,7 +97,7 @@ ELECTRON_RUN_AS_NODE=1 "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Co
 
 - **"cannot write into the app … App Management".** macOS lets only allowed apps change other apps. Open System Settings → Privacy & Security → App Management, switch on Terminal (or the terminal app you use), then run the install command again.
 - **A feature is missing after a T3 Code update.** Run `status` (above). If it says "skipped", that T3 Code build changed something the feature depends on, and a new T3 Code Extras release is needed. T3 Code itself is unaffected.
-- **Something looks wrong.** Uninstall (above): it restores the original T3 Code. Please open an issue with the output of `status`.
+- **Something looks wrong.** Uninstall (above): it restores the original T3 Code. Please [open an issue](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) with the output of `status`.
 
 ## Development
 
@@ -104,8 +113,8 @@ npm run build     # dist/t3code-extras.mjs, the release bundle
 
 `node bin/t3code-extras.mjs <command>` runs the tool from a checkout. `--app <path>` points it at another copy of the app, for example a test copy.
 
-Releases are published by the repository owner pressing **Run workflow** in Actions → Release, on `main`, and choosing which part of the version to raise (patch, minor or major). The workflow tests, writes the release notes from the pull requests merged since the previous release (the "Changes" section of each; it stops if nothing was merged), raises the version in `package.json`, builds, commits "Release v<version>" to `main`, tags it and publishes the release (see `.github/workflows/release.yml`). Pull `main` afterwards: the release adds that commit. If publishing fails after the commit, press the button again; it releases that version without raising it again. Other people can only run it to a skipped run; keep collaborators at Read or Triage access, since anyone with Write access could create releases or tags directly.
+Bugs and ideas go to issues (see [CONTRIBUTING.md](CONTRIBUTING.md)); see [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## License
 
-[MIT](LICENSE). T3 Code is a product of T3 Tools.
+[MIT](LICENSE). T3 Code is made by [T3 Tools](https://t3.codes) and is itself MIT-licensed. T3 Code Extras is a separate project that changes the copy of T3 Code installed on your Mac.

@@ -3,11 +3,12 @@
 #
 #   bash ~/Downloads/t3code-extras/install.sh
 #
-# or straight from GitHub, with access to the repository:
+# or straight from GitHub:
 #
-#   gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash
+#   curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/install.sh | bash
 #
-# (With a public repository: curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/install.sh | bash)
+# (While the repository is private, with the GitHub CLI signed in instead:
+#   gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash)
 #
 # It takes the release bundle (next to it, or downloaded), checks its checksum and runs
 # `t3code-extras install`, which patches every T3 Code Nightly app it finds and keeps them patched
@@ -56,7 +57,8 @@ runtime="${T3CODE_EXTRAS_RUNTIME:-$runtime}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Downloads one release file. A private repository needs the GitHub CLI, signed in.
+# Downloads one release file. The GitHub CLI is the fallback for a private repository (or a
+# release that curl can't reach), signed in.
 download() {
   if curl -fsSL "$DOWNLOADS/$1" -o "$work/$1" 2>/dev/null; then return 0; fi
   if command -v gh >/dev/null 2>&1; then
@@ -67,7 +69,7 @@ download() {
       gh release download "$VERSION" --repo "$REPO" --pattern "$1" --dir "$work" --clobber 2>/dev/null && return 0
     fi
   fi
-  fail "could not download $1 from $DOWNLOADS. The repository is private: install the GitHub CLI and run \`gh auth login\` first, or install from the release zip."
+  fail "could not download $1 from $DOWNLOADS. Check your internet connection (or, while the repository is private, install the GitHub CLI and run \`gh auth login\`), or install from the release zip."
 }
 
 # From the release zip, the bundle sits next to this script; piped in (curl | bash, gh | bash)

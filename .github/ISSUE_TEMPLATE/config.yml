@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ErnestasFil/t3code-extras/security/policy
+    about: Please report security problems privately, not in a public issue.
+  - name: A problem in T3 Code itself
+    url: https://t3.codes
+    about: Problems that also happen without T3 Code Extras installed belong to T3 Code.

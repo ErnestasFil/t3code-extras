@@ -1,10 +1,10 @@
 name: Release
 
-# One button for a release: Actions > Release > Run workflow, choosing which part of the version to
-# raise (patch by default). On main, started by the repository owner only, it:
+# Publishes a release from main, raising the chosen part of the version (patch by default). It runs
+# only for the repository owner, on main:
 #   1. tests main as it is,
-#   2. writes the release notes: every pull request merged since the previous release, with its
-#      "Changes" section (scripts/release-notes.mjs); with nothing merged since, it stops here,
+#   2. writes the release notes: one line per pull request merged since the previous release
+#      (scripts/release-notes.mjs); with nothing merged since, it stops here,
 #   3. raises the version in package.json (and package-lock.json),
 #   4. builds the release from that,
 #   5. commits "Release v<version>" to main,
@@ -12,7 +12,7 @@ name: Release
 #      (t3code-extras-v<version>.zip) and its parts for installing straight from the release (the
 #      bundle, its checksum, install.sh and uninstall.sh).
 # If main moved on while it ran, the push in step 5 fails and nothing is published. If publishing
-# fails after the push, pressing the button again releases that version (it is not raised again).
+# fails after the push, running it again releases that version (it is not raised again).
 on:
   workflow_dispatch:
     inputs:
@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: write
-  pull-requests: read # the release notes quote the merged pull requests
 
 jobs:
   release:
@@ -48,8 +47,6 @@ jobs:
       - run: npm run lint
       - run: npm test
       - name: Release notes (stops when nothing changed since the previous release)
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: node scripts/release-notes.mjs "$RUNNER_TEMP/release-notes.md"
       - name: Raise the version
         id: version
