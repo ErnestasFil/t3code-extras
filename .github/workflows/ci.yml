@@ -7,9 +7,12 @@ on:
 
 jobs:
   test:
+    # Checks read "Tests on Node 22" rather than GitHub's default "test (22)".
+    name: Tests on Node ${{ matrix.node }}
     runs-on: macos-latest
     strategy:
       matrix:
+        # The oldest supported version (package.json engines) and the release workflow's version.
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4
