@@ -105,7 +105,6 @@ export function createQuickActionsClient(getPage, flags) {
   const restoreDefaults = () => setState({ actions: null });
 
   // ---------------------------------------------------------------- sending
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const normalize = (text) =>
     String(text ?? "")
       .replace(/\s+/g, " ")
@@ -132,11 +131,20 @@ export function createQuickActionsClient(getPage, flags) {
   //   { sent: false, unconfirmed: true }  submitted, but T3 did not clear the composer in time
   // Only an empty composer is used: a draft the user is writing (text or attachments) is never
   // touched, so it can't be sent along by mistake.
+  // `setTimer` schedules every wait: the self-test passes a virtual clock, so its outcome can't
+  // depend on how busy the machine running `apply` is.
   async function send(
     target,
     text,
-    { doc = globalThis.document, win = globalThis.window, showTimeout = 2500, sendTimeout = 4000 } = {},
+    {
+      doc = globalThis.document,
+      win = globalThis.window,
+      showTimeout = 2500,
+      sendTimeout = 4000,
+      setTimer = globalThis.setTimeout,
+    } = {},
   ) {
+    const wait = (ms) => new Promise((resolve) => setTimer(resolve, ms));
     const store = bindings().store;
     const draft = store.getState().getComposerDraft(target);
     if (normalize(draft?.prompt) !== "" || hasAttachments(draft))
@@ -175,7 +183,7 @@ export function createQuickActionsClient(getPage, flags) {
     try {
       form.requestSubmit();
     } finally {
-      setTimeout(() => win?.removeEventListener("submit", blockReload), 0);
+      setTimer(() => win?.removeEventListener("submit", blockReload), 0);
     }
 
     for (let waited = 0; waited < sendTimeout; waited += 100) {

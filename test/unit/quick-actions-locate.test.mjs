@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planQuickActions, CLIENT } from "../../src/features/quick-actions/locate.mjs";
+import { buildQuickActionsPatch } from "../../src/features/quick-actions/index.mjs";
 import { applyEdits } from "../../src/ast.mjs";
 
 // The parts every chat chunk has: React, the panel's section component, the composer's draft store
@@ -67,4 +68,23 @@ test("an Automations render site under any other key is not used", () => {
     `return { servers: t === "full" ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null };`,
   );
   assert.throws(() => planQuickActions(source), /Automations render site found 0x/);
+});
+
+// `apply --auto` runs as a background process, where macOS may hold timers back for a long time.
+// A self-test racing real timers then failed at random and skipped the feature (seen on 0.1.17
+// nightly 6373), so the sending checks run on a virtual clock and must not need a real timer at all.
+test("the patched panel passes the self-test, even with every real timer stalled", async () => {
+  const source = chunk(
+    `return (0, $.jsxs)("div", { children: [t === "full" && !e.draftId ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null] });`,
+  );
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = () => {
+    throw new Error("a real timer was used");
+  };
+  try {
+    const { report } = await buildQuickActionsPatch(source);
+    assert.ok(report.includes("sending: ok"), report.join("\n"));
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });

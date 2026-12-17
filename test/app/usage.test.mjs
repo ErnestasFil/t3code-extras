@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { usageFeature, buildUsagePatch, importReader } from "../../src/features/usage/index.mjs";
 import { planUsagePatch } from "../../src/features/usage/locate.mjs";
 import { realDataBuilder } from "../../src/features/usage/selftest.mjs";
-import { serverSourceOf } from "../../src/features/usage/index.mjs";
+import { aggregatorOf } from "../../src/features/usage/aggregator.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
@@ -28,11 +28,22 @@ test("every part is located and the self-test passes", skipWithoutApp, () => {
   assert.deepEqual(plan.warnings, []);
 });
 
+// Checked on its own: the real-data test below is skipped without a usage cache, which would hide a
+// build where the aggregator can no longer be copied.
+test("T3 Code's usage aggregator is copied from its server bundle", skipWithoutApp, () => {
+  const { code, problem } = aggregatorOf(archive);
+  assert.ok(code, problem);
+  assert.match(
+    code,
+    /\bclass\b[\s\S]*return \{UsageAggregator,parseRateTable,createOverrideRateTable,resolveModelAliases\};$/,
+  );
+});
+
 // Needs T3 Code's usage cache (~/.t3/userdata) for real numbers to compare with its own aggregator.
 const hasUsageData =
   archive &&
   realDataBuilder({
-    serverSource: serverSourceOf(archive),
+    aggregatorCode: aggregatorOf(archive).code,
     contractVersion: planUsagePatch(source, { readImport }).contractVersion,
   }) !== null;
 test(

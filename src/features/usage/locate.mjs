@@ -21,6 +21,7 @@ import {
   Tally,
   comparedToString,
   containsString,
+  declarationClosure,
   getProperty,
   isFunction,
   isIdentifier,
@@ -35,6 +36,7 @@ import {
   parseModule,
   propertyKey,
   stringValue,
+  topLevelDeclarations,
   uiText,
   walk,
 } from "../../ast.mjs";
@@ -763,16 +765,11 @@ function locateImportedMerge({ ast, imports, importedNames, readImport }) {
     if (!other?.includes("contractMismatches") || !other.includes("serverBehind")) continue;
     const otherAst = parseModule(other);
     const text = (node) => other.slice(node.start, node.end);
-    const declarations = new Map(); // name -> { node, code }
+    const declarations = topLevelDeclarations(otherAst, other);
     const exportedAs = new Map(); // local name -> exported names
     const otherImports = new Set();
     for (const node of otherAst.body) {
       if (node.type === "ImportDeclaration") for (const s of node.specifiers) otherImports.add(s.local.name);
-      if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id)
-        declarations.set(node.id.name, { node, code: text(node) });
-      if (node.type === "VariableDeclaration")
-        for (const d of node.declarations)
-          if (isIdentifier(d.id)) declarations.set(d.id.name, { node: d, code: `${node.kind} ${text(d)};` });
       if (node.type === "ExportNamedDeclaration" && !node.source)
         for (const s of node.specifiers)
           exportedAs.set(s.local.name, [...(exportedAs.get(s.local.name) ?? []), s.exported.name ?? s.exported.value]);
@@ -789,38 +786,14 @@ function locateImportedMerge({ ast, imports, importedNames, readImport }) {
   if (found.length !== 1) throw new Error(`locate: expected 1 usage merge function, found ${found.length} imported`);
   const { name, local, declarations, otherImports, otherAst } = found[0];
 
-  // The function and every top-level declaration it uses, in source order.
-  const needed = new Set();
-  const queue = [name];
-  while (queue.length) {
-    const next = queue.pop();
-    if (needed.has(next) || !declarations.has(next)) continue;
-    needed.add(next);
-    // Only names that refer to the declarations: minified locals often reuse their short names.
-    walk.ancestor(declarations.get(next).node, {
-      Identifier(n, _state, ancestors) {
-        const refersToDeclaration = declarations.has(n.name) && !isShadowed(n.name, [otherAst, ...ancestors]);
-        if (refersToDeclaration && !needed.has(n.name)) queue.push(n.name);
-      },
-    });
-  }
-  const code = [...needed]
-    .map((n) => declarations.get(n))
-    .sort((a, b) => a.node.start - b.node.start)
-    .map((d) => d.code)
-    .join("\n");
-  // It must run on its own. A name it reads from its chunk's imports would only fail when the page
-  // renders, so that is checked here; defining it catches anything else missing.
-  for (const n of needed)
-    walk.ancestor(declarations.get(n).node, {
-      Identifier(node, _state, ancestors) {
-        // ancestors start at the declaration; isShadowed expects the Program first
-        if (otherImports.has(node.name) && !isShadowed(node.name, [otherAst, ...ancestors]))
-          throw new Error(
-            `locate: the imported usage merge function can't be copied (it uses ${node.name}, an import)`,
-          );
-      },
-    });
+  // The function and every top-level declaration it uses, in source order. It must run on its own:
+  // a name it reads from its chunk's imports would only fail when the page renders, so that is
+  // checked here; defining it catches anything else missing.
+  const closure = declarationClosure(otherAst, declarations, [name], otherImports);
+  const code = closure.names.map((n) => declarations.get(n).code).join("\n");
+  const [usedImport] = closure.imports;
+  if (usedImport)
+    throw new Error(`locate: the imported usage merge function can't be copied (it uses ${usedImport}, an import)`);
   try {
     if (typeof new Function(`"use strict";${code}\nreturn ${name}`)() !== "function") throw new Error("not a function");
   } catch (error) {
