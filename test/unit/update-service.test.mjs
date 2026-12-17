@@ -87,7 +87,7 @@ test("versions compare by number, not as text", () => {
   assert.equal(isNewer("0.9.10", "1.0.0"), false);
 });
 
-test("private repository: the public API says 404, so the signed-in GitHub CLI is asked", async () => {
+test("the public API says 404, so the signed-in GitHub CLI is asked", async () => {
   const s = service({
     path: ghFolder(),
     routes: { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) },
@@ -99,7 +99,7 @@ test("private repository: the public API says 404, so the signed-in GitHub CLI i
   assert.deepEqual(s.fake.calls.exec[0].args, ["api", `repos/${REPOSITORY}/releases/latest`]);
 });
 
-test("private repository without gh, or gh not signed in: nothing is shown", async () => {
+test("the public API says 404 and there is no gh, or gh is not signed in: nothing is shown", async () => {
   const routes = { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) };
   assert.equal((await service({ routes }).status()).status, "none");
   assert.equal(
@@ -170,7 +170,7 @@ test("a failing install reports its last line", async () => {
   assert.equal(after.error, "cannot write into the app (App Management)");
 });
 
-test("private repository: the release is downloaded with gh", async () => {
+test("a release found with gh is downloaded with gh", async () => {
   const s = service({
     path: ghFolder(),
     routes: { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) },

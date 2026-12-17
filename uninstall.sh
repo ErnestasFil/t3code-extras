@@ -8,9 +8,6 @@
 #
 #   curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/uninstall.sh | bash
 #
-# (While the repository is private, with the GitHub CLI signed in instead:
-#   gh release download --repo ErnestasFil/t3code-extras --pattern uninstall.sh --output - | bash)
-#
 # It runs `t3code-extras uninstall` with the copy that `install` put in ~/.t3code-extras.
 set -euo pipefail
 

@@ -4,9 +4,9 @@
 // T3 Code's handler unchanged. So no network request is made from the page, and the GitHub CLI can
 // be used, which only the main process can run.
 //
-// Where the release comes from: GitHub's public API first (no sign-in needed once the repository is
-// public). While the repository is private that answers 404; then the GitHub CLI (`gh`) is used
-// when it is installed and signed in with access to the repository. Otherwise nothing is shown.
+// Where the release comes from: GitHub's public API first (no sign-in needed). When it doesn't answer
+// with a release (rate limited, no release yet, or a repository it can't see), the GitHub CLI (`gh`)
+// is asked if it is installed and signed in. Otherwise nothing is shown.
 //
 // This function runs inside T3 Code's main process (its source is injected with
 // Function.prototype.toString), so it must be self-contained: everything comes in through
@@ -119,8 +119,8 @@ export function createUpdateService(require, config, host) {
   const ghCannotSee = (error) =>
     /not logged in|gh auth login|HTTP 40[14]|Not Found|authentication/i.test(`${error?.stderr ?? ""}${error?.message}`);
 
-  // The latest release, or null when there is none we can see (the repository is private, or has no
-  // release). Throws on anything passing (offline, rate limited, GitHub failing): the check then
+  // The latest release, or null when there is none we can see (no release yet, or a repository it
+  // can't see). Throws on anything passing (offline, rate limited, GitHub failing): the check then
   // counts as failed, keeps what it knew and is tried again sooner.
   async function latestRelease() {
     const api = `https://api.github.com/repos/${config.repository}/releases/latest`;
@@ -128,7 +128,7 @@ export function createUpdateService(require, config, host) {
       headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
     });
     if (response.ok) return parseRelease(await response.json(), "public");
-    // 404 (private, or no release yet) and 401 are answers; 403/429 are the signed-out rate limit.
+    // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are the signed-out rate limit.
     // The GitHub CLI may still see it.
     const unseen = response.status === 404 || response.status === 401;
     if (!unseen && response.status !== 403 && response.status !== 429)
@@ -255,7 +255,7 @@ export function createUpdateService(require, config, host) {
       }
     }
     const gh = findGh();
-    if (!gh) throw new Error("the GitHub CLI (gh) is needed to download from a private repository");
+    if (!gh) throw new Error("the GitHub CLI (gh) found this release but is no longer available to download it");
     await run(
       gh,
       ["release", "download", release.tag, "--repo", config.repository].concat([
