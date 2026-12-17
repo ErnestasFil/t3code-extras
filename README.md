@@ -1,35 +1,64 @@
 # T3 Code Extras
 
-Extra features for the [T3 Code](https://t3.codes) desktop app, **Nightly** channel:
+**Per-account usage, custom time ranges and one-click prompts for the [T3 Code](https://t3.codes) desktop app.**
 
-- **Usage per account.** If you use more than one account of a provider (say, a personal and a work Claude Code), the Usage page shows each one: its own row, chart line and breakdown.
-- **Custom time ranges.** "All time" and a "Custom…" range (dates and hours) next to T3 Code's own periods.
-- **Quick actions.** Saved prompts you send with one click from the thread panel.
+macOS · T3 Code Nightly · MIT · Not affiliated with T3 Tools
 
-> macOS only for now. Windows and Linux are planned.
->
-> Not affiliated with or endorsed by T3 Tools. T3 Code is made by [T3 Tools](https://t3.codes).
+![Usage page with one row and one chart line per account](docs/images/demo-usage-accounts.png)
+
+## Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>Usage per account</b><br>
+      Using a personal and a work Claude Code (or Codex)? The Usage page gets a row, a chart line and a
+      Breakdown tab for each account. Account numbers always add up to the provider total.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/demo-account-breakdown.png" alt="Account tab in the Breakdown section">
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Custom time ranges</b><br>
+      <b>All time</b> and <b>Custom…</b> (dates and hours) next to T3 Code's own periods. Up to 24 hours
+      gets an hourly chart; totals use the exact hours.
+    </td>
+    <td valign="top">
+      <img src="docs/images/demo-custom-range.png" alt="Custom range picker">
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <b>Quick actions</b><br>
+      Saved prompts in the thread panel: one click sends one to the current thread. Edit the defaults or add
+      your own. A draft you are typing is never sent along.
+    </td>
+    <td valign="top">
+      <img src="docs/images/quick-actions.png" width="240" alt="Quick actions block in the thread panel">
+    </td>
+  </tr>
+</table>
 
 ## Install
 
-You need [T3 Code Nightly](https://t3.codes) in `/Applications` (or `~/Applications`). Nothing else: the tool runs on T3 Code's own runtime, so no Node.js is needed.
-
-In Terminal:
+Needs [T3 Code Nightly](https://t3.codes) in `/Applications` or `~/Applications`. Nothing else (no Node.js).
 
 ```sh
-curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/install.sh \
+  | bash
 ```
 
-Then restart T3 Code. Run the same command again to update.
+Then **restart T3 Code**. To update, run the same command again.
 
-> While this repository is private, `curl` can't reach its releases. With access to it and the [GitHub CLI](https://cli.github.com) signed in, use `gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash` instead (`uninstall.sh` likewise).
-
-T3 Code Nightly updates itself often, and each update replaces the patched files, so T3 Code Extras re-applies itself after every update. You get a notification; restart T3 Code to load the extras again.
+<sub>While the repository is private, `curl` can't reach it: with the [GitHub CLI](https://cli.github.com) signed
+in, use `gh release download --repo ErnestasFil/t3code-extras --pattern install.sh --output - | bash`.</sub>
 
 <details>
 <summary>Install from the zip instead</summary>
 
-1. Download `t3code-extras-v<version>.zip` from the [latest release](https://github.com/ErnestasFil/t3code-extras/releases/latest) and double-click it. You get a folder named `t3code-extras`.
+1. Download `t3code-extras-v<version>.zip` from the [latest release](https://github.com/ErnestasFil/t3code-extras/releases/latest) and double-click it.
 2. In Terminal (change the path if the folder isn't in Downloads):
 
    ```sh
@@ -43,65 +72,93 @@ T3 Code Nightly updates itself often, and each update replaces the patched files
 ## Uninstall
 
 ```sh
-curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/uninstall.sh | bash
+curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download/uninstall.sh \
+  | bash
 ```
 
-From the unzipped release folder instead: `bash ~/Downloads/t3code-extras/uninstall.sh`.
-
-This puts back the original T3 Code from the backup made at install time, removes the background job and deletes `~/.t3code-extras`. Restart T3 Code afterwards. (The installed copy does the work, so the `uninstall.sh` of any version will do.)
-
-## What you get
-
-### Usage per account
-
-T3 Code's Usage page adds up everything per provider. With several provider instances (Settings → Providers, each with its own home folder), T3 Code Extras splits each provider into its accounts: a row each, a chart line each in the account's color, and an **Account** tab in the Breakdown section.
-
-![Usage page with one row and one chart line per account](docs/images/demo-usage-accounts.png)
-
-![Account tab in the Breakdown section](docs/images/demo-account-breakdown.png)
-
-The provider totals don't change: account numbers always add up to them. Usage that can't be tied to a folder is shown as "Unattributed".
-
-### Custom time ranges
-
-**All time** and **Custom…** in the period selector. A custom range takes dates and hours. Ranges up to 24 hours get an hourly chart, longer ones a daily chart, and totals use the exact hours.
-
-![Custom range picker](docs/images/demo-custom-range.png)
-
-### Quick actions
-
-A **Quick actions** block in the thread panel, under Automations. Click an action to send its prompt in the current thread. The defaults (Implement, Review, Open PR, Address PR comments) are a starting point: edit them, remove them or add your own with the pencil and **+ Add action**. They are saved on your Mac and used in every thread.
-
-<img src="docs/images/quick-actions.png" width="280" alt="Quick actions block in the thread panel">
-
-An action is only sent into an empty composer, so a draft you are writing is never sent along.
+This restores the original T3 Code, removes the background job and deletes `~/.t3code-extras` (if an app can't
+be restored, its backup is kept and the command says where). Restart T3 Code afterwards. From the zip: `bash ~/Downloads/t3code-extras/uninstall.sh`.
 
 ## How it works
 
-T3 Code's interface is JavaScript inside the app (`Contents/Resources/app.asar`). T3 Code Extras finds the right places in that code by its structure, not by names (those change in every build). It adds the extras there and writes the archive back.
+- T3 Code's interface is JavaScript inside the app (`app.asar`). T3 Code Extras finds the right places in it by
+  structure, not by names (those change every build), adds the extras and writes the archive back.
+- Each feature checks itself on the patched code first. If a T3 Code build changed too much, that feature is
+  skipped and T3 Code keeps working without it.
+- T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch
+  agent) re-applies the extras and shows a notification: restart T3 Code to load them.
 
-- **Backups.** Before the first change, the original archive is backed up to `~/.t3code-extras`. Uninstalling restores it.
-- **Checked before writing.** Each feature runs a self-test on the patched code. If T3 Code changed so much that a feature can't be placed safely, that feature is skipped and T3 Code keeps working without it. `status` shows what is applied.
-- **Re-applied after updates.** A launch agent (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`) runs when the app changes, at login and every two minutes, and re-applies to a freshly updated T3 Code.
-- **Nothing leaves your Mac.** The tool only reads and writes T3 Code's files, its own folder and the launch agent's file. It makes no network requests (the install script downloads it from GitHub).
+## Safety and privacy
 
-The installed tool is a single file, so you can run its commands yourself:
-
-```sh
-ELECTRON_RUN_AS_NODE=1 "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)" ~/.t3code-extras/t3code-extras.mjs status
-```
-
-`status` shows what is applied and whether T3 Code needs a restart. `plan` is a dry run that changes nothing. `apply` applies now, and `revert` restores the original until the next `apply`.
+- **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
+  puts it back.
+- **Nothing leaves your Mac.** No telemetry, no accounts. The only network requests are the install and
+  uninstall scripts fetching releases from GitHub.
+- **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
+  agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions are saved in T3 Code's own
+  settings storage.
 
 ## Troubleshooting
 
-- **"cannot write into the app … App Management".** macOS lets only allowed apps change other apps. Open System Settings → Privacy & Security → App Management, switch on Terminal (or the terminal app you use), then run the install command again.
-- **A feature is missing after a T3 Code update.** Run `status` (above). If it says "skipped", that T3 Code build changed something the feature depends on, and a new T3 Code Extras release is needed. T3 Code itself is unaffected.
-- **Something looks wrong.** Uninstall (above): it restores the original T3 Code. Please [open an issue](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) with the output of `status`.
+<details>
+<summary><b>T3 Code updated and the extras are gone</b></summary>
+
+They are re-applied automatically within a couple of minutes, and you get a notification. Restart T3 Code.
+
+</details>
+
+<details>
+<summary><b>A feature is missing</b></summary>
+
+Check the status (below). If the feature isn't listed under `features`, run `plan`: a feature marked
+`skipped` means that T3 Code build changed something it relies on, and a new T3 Code Extras release is needed.
+T3 Code itself is unaffected.
+
+</details>
+
+<details>
+<summary><b>macOS says T3 Code "is damaged"</b></summary>
+
+This should never happen: T3 Code Extras updates the app's integrity check along with the patch. If you see it,
+uninstall (restores the original) and [open an issue](https://github.com/ErnestasFil/t3code-extras/issues/new/choose).
+
+</details>
+
+<details>
+<summary><b>"cannot write into the app … App Management"</b></summary>
+
+macOS lets only allowed apps change other apps. Open System Settings → Privacy & Security → App Management,
+switch on your terminal app, then run the install command again.
+
+</details>
+
+### Check the status
+
+```sh
+ELECTRON_RUN_AS_NODE=1 \
+  "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)" \
+  ~/.t3code-extras/t3code-extras.mjs status
+```
+
+If T3 Code is in `~/Applications`, use `"$HOME/Applications/T3 Code (Nightly).app/…"` instead.
+
+`status` shows what is applied and whether T3 Code needs a restart. Replace it with `plan` for a dry run,
+`apply` to apply now or `revert` to restore the original until the next `apply`.
+
+Something still wrong? [Open an issue](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) with the
+output of `status`.
+
+## Compatibility
+
+| Platform | T3 Code         | Status    |
+| -------- | --------------- | --------- |
+| macOS    | Nightly channel | Supported |
+| Windows  | —               | Planned   |
+| Linux    | —               | Planned   |
 
 ## Development
 
-Requires Node.js 22 or later.
+Requires Node.js 22+.
 
 ```sh
 npm ci
@@ -111,10 +168,14 @@ npm run lint
 npm run build     # dist/t3code-extras.mjs, the release bundle
 ```
 
-`node bin/t3code-extras.mjs <command>` runs the tool from a checkout. `--app <path>` points it at another copy of the app, for example a test copy.
+`node bin/t3code-extras.mjs <command> [--app <path>]` runs the tool from a checkout, optionally against a test
+copy of the app.
 
-Bugs and ideas go to issues (see [CONTRIBUTING.md](CONTRIBUTING.md)); see [SECURITY.md](SECURITY.md) to report a vulnerability.
+Bugs and ideas: [issues](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) (see
+[CONTRIBUTING.md](CONTRIBUTING.md)). Security reports: [SECURITY.md](SECURITY.md).
 
 ## License
 
-[MIT](LICENSE). T3 Code is made by [T3 Tools](https://t3.codes) and is itself MIT-licensed. T3 Code Extras is a separate project that changes the copy of T3 Code installed on your Mac.
+[MIT](LICENSE). T3 Code is made by [T3 Tools](https://t3.codes) and is MIT-licensed. T3 Code Extras is a
+separate project, not affiliated with or endorsed by T3 Tools; it changes only the copy of T3 Code installed on
+your Mac.
