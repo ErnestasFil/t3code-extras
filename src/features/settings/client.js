@@ -14,7 +14,12 @@
 // outside T3 Code and can't read localStorage, needs it. It lives in ~/.t3code-extras/config.json,
 // read and written by T3's main process (the update service) through T3's app protocol (`route`).
 // Where the main process doesn't answer (T3 Code in a browser), the row is disabled.
-export function createSettingsClient(getPage, flags, config) {
+//
+// Under the "Review reminders" switch come its options (config.reviews: { available, route }):
+// `reviewSettings` (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws
+// the timer style previews exactly as the sidebar does. The projects found and where the working
+// hours come from are asked from the review service in T3's main process.
+export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews) {
   const SECTION_ID = "t3code-extras";
 
   let page = null;
@@ -86,7 +91,7 @@ export function createSettingsClient(getPage, flags, config) {
 
   // ---------------------------------------------------------------- error boundary
   let Boundary = null;
-  function safely(Component, props) {
+  function safely(Component, props, key) {
     const { React, jsx } = bindings();
     Boundary ??= class extends React.Component {
       constructor(boundaryProps) {
@@ -104,7 +109,237 @@ export function createSettingsClient(getPage, flags, config) {
         return this.state.failed ? null : jsx(this.props.component, this.props.props);
       }
     };
-    return jsx(Boundary, { component: Component, props });
+    return jsx(Boundary, { component: Component, props }, key);
+  }
+
+  // ---------------------------------------------------------------- review reminders' options
+  // { loaded, projects, hours, gh, unreachable }: from the review service.
+  let reviewStatus = { loaded: false, projects: [], hours: null, gh: true, unreachable: false };
+  const reviewListeners = new Set();
+  const subscribeReviews = (listener) => {
+    reviewListeners.add(listener);
+    return () => reviewListeners.delete(listener);
+  };
+  const getReviewStatus = () => reviewStatus;
+  async function loadReviewStatus() {
+    let next;
+    try {
+      const response = await globalThis.fetch(`${config.reviews.route}status`, {
+        cache: "no-store",
+        headers: { "x-t3code-extras": "1" },
+      });
+      const answer = (response.headers.get("content-type") ?? "").includes("application/json")
+        ? await response.json()
+        : null;
+      next =
+        answer?.t3codeExtrasReviews === 1
+          ? {
+              loaded: true,
+              projects: answer.projects ?? [],
+              hours: answer.hours ?? null,
+              gh: answer.gh !== false,
+              unreachable: false,
+            }
+          : { loaded: true, projects: [], hours: null, gh: true, unreachable: true };
+    } catch {
+      next = { loaded: true, projects: [], hours: null, gh: true, unreachable: true };
+    }
+    reviewStatus = next;
+    for (const listener of [...reviewListeners]) listener();
+  }
+
+  const WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+  const SHORT_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  // Worky's working hours as one line: "Mon–Fri 09:00–17:00 · Europe/London".
+  function hoursText(hours) {
+    const zone =
+      (hours?.found && typeof hours.timeZone === "string" && hours.timeZone) ||
+      Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!hours?.found) return `Mon–Fri 09:00–17:00 · ${zone}`;
+    const days = WEEKDAYS.map((day) => String(hours.workingHours?.[day] ?? "").trim());
+    const parts = [];
+    for (let i = 0; i < 7;) {
+      let j = i;
+      while (j + 1 < 7 && days[j + 1] === days[i]) j++;
+      if (days[i])
+        parts.push(`${SHORT_DAYS[i]}${j > i ? `–${SHORT_DAYS[j]}` : ""} ${days[i].replace(/\s*-\s*/g, "–")}`);
+      i = j + 1;
+    }
+    return `${parts.join(", ") || "no working hours"} · ${zone}`;
+  }
+
+  const minutesText = (m) => (m < 60 ? `${m}m` : `${m / 60}h`);
+
+  function Segmented({ value, options, onChange, label }) {
+    const { jsx } = bindings();
+    return jsx("div", {
+      className: "t3x-rr-seg",
+      role: "radiogroup",
+      "aria-label": label,
+      children: options.map((option) =>
+        jsx(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": option.value === value,
+            className: option.value === value ? "t3x-rr-seg-on" : "",
+            onClick: () => onChange(option.value),
+            children: option.label,
+          },
+          String(option.value),
+        ),
+      ),
+    });
+  }
+
+  function ReviewOptions() {
+    const { React, jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
+    const on = React.useSyncExternalStore(
+      flags.subscribe,
+      () => flags.isEnabled("review-reminders"),
+      () => flags.isEnabled("review-reminders"),
+    );
+    const prefs = React.useSyncExternalStore(reviewSettings.subscribe, reviewSettings.get, reviewSettings.get);
+    const status = React.useSyncExternalStore(subscribeReviews, getReviewStatus, getReviewStatus);
+    React.useEffect(() => {
+      if (!getReviewStatus().loaded) void loadReviewStatus();
+    }, []);
+    if (!on) return null;
+    const set = (key) => (value) => reviewSettings.set({ [key]: value });
+    const toggle = (key, title, description, disabled = false) =>
+      jsx(
+        Row,
+        {
+          title,
+          description,
+          control: jsx(Switch, {
+            ...(scopedSwitch ? { settingKeys: [] } : {}),
+            checked: !disabled && prefs[key] === true,
+            disabled,
+            onCheckedChange: (checked) => reviewSettings.set({ [key]: checked }),
+            "aria-label": title,
+          }),
+          "data-t3code-extras-review-option": key,
+        },
+        key,
+      );
+    const choice = (key, title, description, options) =>
+      jsx(
+        Row,
+        {
+          title,
+          description,
+          control: jsx(Segmented, { value: prefs[key], options, onChange: set(key), label: title }),
+          "data-t3code-extras-review-option": key,
+        },
+        key,
+      );
+    const found = status.projects.filter((p) => !p.error).map((p) => p.repo ?? p.root.split("/").at(-1));
+    const broken = status.projects.filter((p) => p.error);
+    const projectsText = !status.loaded
+      ? "Looking for projects…"
+      : status.unreachable
+        ? "Only in the T3 Code desktop app."
+        : `${found.length ? `${found.length} project${found.length === 1 ? "" : "s"} found: ${found.join(", ")}` : "No project has a worky.json with reviewTimeHours yet."}${broken.length ? ` · ${broken.length} with a worky.json error` : ""}${status.gh ? "" : " · the GitHub CLI (gh) isn't installed"}`;
+    const h = { jsx, jsxs };
+    const previews = jsx("div", {
+      className: "t3x-rr t3x-rr-styles",
+      role: "radiogroup",
+      "aria-label": "Timer style",
+      children: reviewViews.STYLES.map((style) =>
+        jsxs(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": prefs.style === style.id,
+            className: `t3x-rr-opt${prefs.style === style.id ? " t3x-rr-opt-on" : ""}`,
+            onClick: () => reviewSettings.set({ style: style.id }),
+            "data-t3code-extras-review-style": style.id,
+            children: [
+              jsxs("span", {
+                className: "t3x-rr-opt-nm",
+                children: [
+                  jsx("span", { children: style.title }),
+                  jsx("span", { children: prefs.style === style.id ? "●" : "○" }),
+                ],
+              }),
+              ...reviewViews.SAMPLES.map((sample) =>
+                jsx(
+                  "span",
+                  {
+                    style: { display: "block" },
+                    children: reviewViews.row(h, sample, style.id, { tabIndex: -1, role: "presentation" }),
+                  },
+                  sample.key,
+                ),
+              ),
+            ],
+          },
+          style.id,
+        ),
+      ),
+    });
+    const hoursSource = status.hours?.found
+      ? "From Worky's VS Code settings (worky.reviews.workingHours)."
+      : "The default. Set worky.reviews.workingHours and worky.reviews.timeZone in VS Code to change it.";
+    return jsxs("div", {
+      "data-t3code-extras-review-options": "",
+      children: [
+        jsx("style", { children: reviewViews.CSS }, "css"),
+        jsx(
+          Row,
+          { title: "Projects", description: projectsText, "data-t3code-extras-review-option": "projects" },
+          "projects",
+        ),
+        jsx(
+          Row,
+          {
+            title: "Timer style",
+            description: "Changes right away, no restart.",
+            children: previews,
+            "data-t3code-extras-review-option": "style",
+          },
+          "style",
+        ),
+        choice("team", "Team requests", "PRs that ask your team, not you.", [
+          { value: "rows", label: "Rows" },
+          { value: "folded", label: "Folded" },
+          { value: "hide", label: "Hide" },
+        ]),
+        toggle("mine", "Show my PRs", "Your own open PRs: changes requested, new comments, approved, CI."),
+        toggle("popups", "Pop-ups", "A toast, and a macOS notification while T3 Code is in the background."),
+        toggle(
+          "popupsReviews",
+          "Pop-ups for reviews",
+          "When a review is requested, when it turns amber and when it's overdue.",
+          !prefs.popups,
+        ),
+        toggle("popupsMine", "Pop-ups for my PRs", "When a review or a comment arrives.", !prefs.popups || !prefs.mine),
+        choice(
+          "warnMinutes",
+          "Warn earlier",
+          "When the stripe turns amber.",
+          reviewSettings.CHOICES.warnMinutes.map((m) => ({ value: m, label: `${minutesText(m)} left` })),
+        ),
+        jsx(
+          Row,
+          {
+            title: "Working hours",
+            description: `${hoursText(status.hours)}. ${hoursSource}`,
+            "data-t3code-extras-review-option": "hours",
+          },
+          "hours",
+        ),
+        choice(
+          "intervalMinutes",
+          "Check GitHub every",
+          "Also when T3 Code's window comes back to the front, and on ⟳.",
+          reviewSettings.CHOICES.intervalMinutes.map((m) => ({ value: m, label: `${m} min` })),
+        ),
+      ],
+    });
   }
 
   // ---------------------------------------------------------------- UI
@@ -163,6 +398,10 @@ export function createSettingsClient(getPage, flags, config) {
         item.id,
       ),
     );
+    // The review reminders' options, right under their switch.
+    const reviewIndex = config.switches.findIndex((item) => item.id === "review-reminders" && item.available);
+    if (reviewIndex >= 0 && config.reviews?.available && reviewSettings && reviewViews)
+      rows.splice(reviewIndex + 1, 0, safely(ReviewOptions, {}, "review-options"));
     rows.push(jsx(RestartRow, {}, "auto-restart"));
     return jsx(Section, {
       id: SECTION_ID,
@@ -174,6 +413,16 @@ export function createSettingsClient(getPage, flags, config) {
 
   return {
     Section: (props) => safely(Extras, props),
-    internals: { Extras, RestartRow, snapshot, loadTool, saveAutoRestart, getTool },
+    internals: {
+      Extras,
+      RestartRow,
+      ReviewOptions,
+      snapshot,
+      loadTool,
+      saveAutoRestart,
+      getTool,
+      loadReviewStatus,
+      hoursText,
+    },
   };
 }

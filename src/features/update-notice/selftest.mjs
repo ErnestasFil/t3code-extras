@@ -197,8 +197,20 @@ export const textOf = (node) =>
     .filter((c) => typeof c === "string")
     .join(" ");
 
+// Timers the client starts (the re-check after a restart) are cleared when the page goes, so they
+// can't fire later into another test's fetch.
 async function withPage(fn) {
-  const saved = { fetch: globalThis.fetch, localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage") };
+  const saved = {
+    fetch: globalThis.fetch,
+    setTimeout: globalThis.setTimeout,
+    localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+  };
+  const timers = new Set();
+  globalThis.setTimeout = (...args) => {
+    const timer = saved.setTimeout(...args);
+    timers.add(timer);
+    return timer;
+  };
   const data = new Map();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -207,6 +219,8 @@ async function withPage(fn) {
   try {
     return await fn(data);
   } finally {
+    for (const timer of timers) clearTimeout(timer);
+    globalThis.setTimeout = saved.setTimeout;
     globalThis.fetch = saved.fetch;
     if (saved.localStorage) Object.defineProperty(globalThis, "localStorage", saved.localStorage);
     else delete globalThis.localStorage;

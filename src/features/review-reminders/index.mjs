@@ -1,0 +1,67 @@
+// Features "review-service" and "review-reminders": Worky-style review time in T3 Code's sidebar
+// (see the README). Two files, so two features:
+//   review-service    T3 Code's desktop main process (main.cjs): worky.json, branches, Worky's
+//                     working hours and the GitHub CLI (service.js)
+//   review-reminders  the main web chunk: "Reviews" and "My PRs" at the top of the sidebar, under
+//                     Search (client.js), with pop-ups
+// Either one alone shows nothing (the section gets no answer), and T3 Code works as before.
+import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
+import { createFeatureFlags } from "../../client/feature-flags.js";
+import { findClientChunk } from "../assets.mjs";
+import { findMainProcessScript } from "../update-notice/index.mjs";
+import { createReviewRemindersClient } from "./client.js";
+import { ROUTE, clientPrelude, planReviewReminders, planReviewService, servicePrelude } from "./locate.mjs";
+import { createReviewRules } from "./rules.js";
+import { selfTestReviewService, selfTestReviews } from "./selftest.mjs";
+import { createReviewService } from "./service.js";
+import { createReviewSettings } from "./settings-store.js";
+import { createReviewViews } from "./views.js";
+
+// The main web chunk: the one with the sidebar (and its update widget).
+const isSidebarChunk = (source) => source.includes("data-sidebar-update") && source.includes("searchInputRef");
+
+export async function buildReviewRemindersPatch(source) {
+  const plan = planReviewReminders(source);
+  const prelude = clientPrelude(plan.bindings, {
+    clientSource: createReviewRemindersClient.toString(),
+    featureFlagsSource: createFeatureFlags.toString(),
+    settingsSource: createReviewSettings.toString(),
+    rulesSource: createReviewRules.toString(),
+    viewsSource: createReviewViews.toString(),
+    config: { route: ROUTE },
+  });
+  const at = afterImports(parseModule(source));
+  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
+  parseModule(code); // throws on a syntax error
+  const report = await selfTestReviews(code, plan);
+  const missing = ["draftStore", "toasts", "mutation"].filter((key) => !plan.bindings[key]);
+  if (missing.length) report.push(`without ${missing.join(", ")}: the closest fallback is used`);
+  return { code, plan, report };
+}
+
+export async function buildReviewServicePatch(source) {
+  const plan = planReviewService(source);
+  const prelude = servicePrelude({
+    serviceSource: createReviewService.toString(),
+    rulesSource: createReviewRules.toString(),
+    config: { route: ROUTE },
+  });
+  const code = applyEdits(source, [...plan.edits, { start: plan.at, end: plan.at, text: prelude }]);
+  parseModule(code);
+  const report = await selfTestReviewService(code);
+  return { code, plan, report };
+}
+
+export const reviewServiceFeature = {
+  id: "review-service",
+  title: "Review reminders: worky.json, working hours and GitHub (main process)",
+  findTarget: findMainProcessScript,
+  build: (source) => buildReviewServicePatch(source),
+};
+
+export const reviewRemindersFeature = {
+  id: "review-reminders",
+  title: "Review reminders and My PRs in the sidebar",
+  findTarget: (archive) => findClientChunk(archive, "the sidebar", isSidebarChunk),
+  build: (source) => buildReviewRemindersPatch(source),
+};

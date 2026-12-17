@@ -1,0 +1,573 @@
+// Self-tests of the patched files. `apply` writes nothing unless they pass.
+//
+// selfTestReviewService runs the emitted main-process code with a fake gh (no process is started)
+// and a made-up project folder, and checks that T3 Code's own requests still reach its handler.
+// selfTestReviews runs the emitted sidebar client with stand-ins for React and T3's hooks, and
+// checks what it shows and what it asks T3 to do. All data is made up.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
+import { CLIENT, ROUTE, SERVICE } from "./locate.mjs";
+
+const ORIGIN = "t3code://app";
+export const VIEWER = "dev-sam";
+export const REPO = "acme/storefront";
+
+// ---- made-up GitHub data
+const iso = (time) => new Date(time).toISOString();
+
+// A pull request as GitHub's GraphQL search returns it (the fields service.js asks for).
+export function fakePullRequest({
+  number = 412,
+  title = "Fix checkout rounding",
+  author = "dev-kim",
+  requested = [VIEWER],
+  teams = [],
+  requestedAt,
+  labels = [],
+  head = "fix/checkout-rounding",
+  repo = REPO,
+  mine = null,
+} = {}) {
+  const user = (login) => ({ __typename: "User", login });
+  const node = {
+    id: `PR_${number}`,
+    number,
+    title,
+    url: `https://github.com/${repo}/pull/${number}`,
+    isDraft: false,
+    createdAt: requestedAt,
+    updatedAt: requestedAt,
+    headRefName: head,
+    isCrossRepository: false,
+    author: { login: author },
+    repository: { nameWithOwner: repo },
+    labels: { nodes: labels.map((name) => ({ name })) },
+    reviewRequests: {
+      nodes: [...requested.map(user), ...teams.map((slug) => ({ __typename: "Team", slug }))].map((r) => ({
+        requestedReviewer: r,
+      })),
+    },
+    timelineItems: {
+      nodes: requested.map((login) => ({
+        __typename: "ReviewRequestedEvent",
+        createdAt: requestedAt,
+        requestedReviewer: user(login),
+      })),
+    },
+  };
+  if (!mine) return node;
+  return {
+    ...node,
+    merged: false,
+    mergedAt: null,
+    reviewDecision: mine.decision ?? null,
+    mergeable: "MERGEABLE",
+    latestReviews: {
+      nodes: (mine.reviews ?? []).map((r) => ({ author: { login: r.author }, state: r.state, submittedAt: r.at })),
+    },
+    reviews: { nodes: [] },
+    comments: {
+      nodes: (mine.comments ?? []).map((c) => ({
+        author: { login: c.author },
+        createdAt: c.at,
+        body: c.body,
+        url: `${node.url}#c`,
+      })),
+    },
+    reviewThreads: { nodes: [] },
+    commits: {
+      nodes: [
+        { commit: { statusCheckRollup: { state: mine.ci ?? "SUCCESS", contexts: { totalCount: 2, nodes: [] } } } },
+      ],
+    },
+  };
+}
+
+// What `gh api graphql -i` prints: the status line, headers, a blank line and the body.
+export const ghOutput = (body, { status = 200, headers = {} } = {}) =>
+  [
+    `HTTP/2.0 ${status} ${status === 200 ? "OK" : "Error"}`,
+    ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`),
+    "",
+    JSON.stringify(body),
+  ].join("\r\n");
+
+export function graphqlBody({ requests = [], mine = [], viewer = VIEWER, repos = 1 } = {}) {
+  const data = {
+    viewer: { login: viewer },
+    rateLimit: { remaining: 4900, resetAt: iso(Date.now() + 3600e3), cost: 1 },
+  };
+  for (let i = 0; i < repos; i++) {
+    data[`r${i}`] = { nodes: i === 0 ? requests : [] };
+    data[`m${i}`] = { nodes: i === 0 ? mine : [] };
+    data[`g${i}`] = { nodes: [] };
+  }
+  return { data };
+}
+
+// A made-up project folder: a git checkout of `repo` on `branch`, with a worky.json unless `worky` is null.
+export function fakeProject(parent, name, { repo = REPO, worky = { reviewTimeHours: 8 }, branch = "main" } = {}) {
+  const root = path.join(parent, name);
+  fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".git", "HEAD"), `ref: refs/heads/${branch}\n`);
+  fs.writeFileSync(path.join(root, ".git", "config"), `[remote "origin"]\n\turl = git@github.com:${repo}.git\n`);
+  if (worky !== null)
+    fs.writeFileSync(path.join(root, "worky.json"), typeof worky === "string" ? worky : JSON.stringify(worky));
+  return root;
+}
+
+// What the service gets from T3 Code's main process: a child_process whose gh answers with `gh`
+// (args -> { stdout, stderr, error }), a temp folder holding a fake gh and VS Code settings, and
+// an electron whose shell records openPath().
+export function fakeMainProcess({ dir, gh = () => ({ stdout: ghOutput(graphqlBody()) }), vscode = null }) {
+  const realRequire = createRequire(import.meta.url);
+  const calls = { exec: [], openPath: [] };
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const settings = path.join(dir, "vscode-settings.json");
+  if (vscode !== null) fs.writeFileSync(settings, vscode);
+  else fs.rmSync(settings, { force: true });
+  const childProcess = {
+    execFile(file, args, options, callback) {
+      calls.exec.push({ file, args, options });
+      Promise.resolve()
+        .then(() => gh(args))
+        .then(
+          ({ error = null, stdout = "", stderr = "" } = {}) => callback(error, stdout, stderr),
+          (error) => callback(error, "", ""),
+        );
+    },
+  };
+  const electron = { shell: { openPath: async (p) => (calls.openPath.push(p), "") } };
+  const host = {
+    process: { env: { PATH: bin, T3CODE_EXTRAS_GH_FOLDERS: "", T3CODE_EXTRAS_VSCODE_SETTINGS: settings } },
+    setTimeout,
+    clearTimeout,
+    Response,
+  };
+  const require = (name) =>
+    name === "node:child_process" ? childProcess : name === "electron" ? electron : realRequire(name);
+  return { host, require, calls, gh: path.join(bin, "gh") };
+}
+
+export const appRequest = (action, { method = "GET", body, headers = { "x-t3code-extras": "1" } } = {}) =>
+  new Request(`${ORIGIN}${ROUTE}${action}`, {
+    method,
+    headers: body ? { ...headers, "content-type": "application/json" } : headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+export function loadService(patchedSource, fake) {
+  return evaluatePrelude(
+    patchedSource,
+    SERVICE,
+    new Map([
+      ["require", fake.require],
+      ["globalThis", fake.host],
+    ]),
+  );
+}
+
+export async function selfTestReviewService(patchedSource) {
+  const report = [];
+  assert.match(patchedSource, new RegExp(`${SERVICE}\\.protocolHandler\\(`));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3code-extras-reviews-selftest-"));
+  try {
+    const original = [];
+    const t3Handler = (request) => {
+      original.push(request.url);
+      return Promise.resolve(new Response("index"));
+    };
+    const good = fakeProject(dir, "storefront", { worky: { reviewTimeHours: 8, reviewTimeLabels: { Hotfix: 2 } } });
+    const broken = fakeProject(dir, "billing", { repo: "acme/billing", worky: '{ "reviewTimeHours": 8, }' });
+    const plain = fakeProject(dir, "docs", { repo: "acme/docs", worky: null });
+    const requestedAt = iso(Date.now() - 3600e3);
+    const pr = fakePullRequest({ requestedAt, labels: ["hotfix"] });
+
+    let fake = fakeMainProcess({ dir, gh: () => ({ stdout: ghOutput(graphqlBody({ requests: [pr] })) }) });
+    let handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
+    // T3 Code's own requests are untouched; ours need the page's header and origin.
+    assert.equal(await (await handler(new Request(`${ORIGIN}/assets/main.js`))).text(), "index");
+    assert.deepEqual(original, [`${ORIGIN}/assets/main.js`]);
+    assert.equal((await handler(appRequest("status", { headers: {} }))).status, 403, "needs the page's header");
+    assert.equal(
+      (await handler(appRequest("status", { headers: { "x-t3code-extras": "1", origin: "https://example.com" } })))
+        .status,
+      403,
+      "other origins are refused",
+    );
+    assert.deepEqual(fake.calls.exec, [], "gh is not run for T3's own or refused requests");
+    report.push("T3 Code's app protocol: ok");
+
+    // One gh call for all projects; a broken worky.json is that project's error; projects without
+    // worky.json are left out.
+    const body = { projects: [good, broken, plain].map((root) => ({ key: root, root })), paths: [good], mine: true };
+    const answer = await (await handler(appRequest("check", { method: "POST", body }))).json();
+    assert.equal(answer.t3codeExtrasReviews, 1);
+    assert.equal(answer.status, "ok");
+    assert.equal(answer.viewer, VIEWER);
+    assert.equal(fake.calls.exec.length, 1, "one gh call");
+    assert.equal(fake.calls.exec[0].file, fake.gh);
+    assert.deepEqual(fake.calls.exec[0].args.slice(0, 3), ["api", "graphql", "-i"]);
+    assert.equal(fake.calls.exec[0].options.env.GH_PROMPT_DISABLED, "1");
+    assert.deepEqual(
+      answer.projects.map((p) => [path.basename(p.root), p.repo, Boolean(p.error)]),
+      [
+        ["storefront", REPO, false],
+        ["billing", null, true],
+      ],
+    );
+    assert.match(answer.projects[1].error.message, /worky\.json/);
+    assert.equal(answer.projects[0].config.reviewTimeHours, 8);
+    assert.deepEqual(
+      answer.byRepo[REPO].requests.map((r) => [r.number, r.labels, r.requested[0].login]),
+      [[412, ["hotfix"], VIEWER]],
+    );
+    assert.equal(answer.branches[good], "main");
+    assert.equal(answer.hours.found, false, "no Worky settings: the default hours");
+    // Asked again right away: the same answer, gh not run again.
+    await handler(appRequest("check", { method: "POST", body }));
+    assert.equal(fake.calls.exec.length, 1, "answers are shared for a while");
+    report.push("check: ok");
+
+    // "Open file" only opens worky.json of a project the check saw.
+    assert.equal((await handler(appRequest("open-file", { method: "POST", body: { root: "/etc" } }))).status, 404);
+    await handler(appRequest("open-file", { method: "POST", body: { root: broken } }));
+    assert.deepEqual(fake.calls.openPath, [path.join(broken, "worky.json")]);
+
+    // Not signed in: a status, not a failure.
+    fake = fakeMainProcess({
+      dir,
+      gh: () => ({
+        error: Object.assign(new Error("exit 4"), { code: 4 }),
+        stderr: "To get started with GitHub CLI, please run:  gh auth login",
+      }),
+      vscode:
+        '{ // Worky\n "worky.reviews.workingHours": { "monday": "10:00-18:00" }, "worky.reviews.timeZone": "Europe/Vilnius", }',
+    });
+    handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
+    const auth = await (await handler(appRequest("check", { method: "POST", body }))).json();
+    assert.equal(auth.status, "auth");
+    assert.equal(auth.hours.found, true, "Worky's VS Code settings are read (JSONC)");
+    assert.equal(auth.hours.timeZone, "Europe/Vilnius");
+    report.push("signed out and Worky's hours: ok");
+
+    // Rate limited: gh is not run again until the reset.
+    const reset = Math.floor(Date.now() / 1000) + 600;
+    fake = fakeMainProcess({
+      dir,
+      gh: () => ({
+        stdout: ghOutput(
+          { message: "API rate limit exceeded" },
+          { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } },
+        ),
+        error: new Error("exit 1"),
+      }),
+    });
+    handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
+    const limited = await (
+      await handler(appRequest("check", { method: "POST", body: { ...body, force: true } }))
+    ).json();
+    assert.equal(limited.status, "limited");
+    assert.ok(Math.abs(limited.pausedUntil - reset * 1000) < 5000, "waits for GitHub's reset time");
+    await handler(appRequest("check", { method: "POST", body: { ...body, force: true } }));
+    assert.equal(fake.calls.exec.length, 1, "not asked again while limited");
+    report.push("rate limit: ok");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return report;
+}
+
+// ---- the sidebar
+const jsx = (type, props, key) => ({ type, props, key });
+const component = (name) => Object.defineProperty(function () {}, "name", { value: name });
+
+export const fakeReact = {
+  useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+  useState: (initial) => [initial, () => {}],
+  useEffect: () => {},
+  Component: class {
+    constructor(props) {
+      this.props = props;
+    }
+  },
+};
+
+// Stand-ins for T3's page bindings. `t3` records what the client asked T3 to do.
+export function pageStubs(bindings, t3) {
+  const stubs = new Map([
+    [bindings.jsx, { jsx, jsxs: jsx, Fragment: "Fragment" }],
+    [bindings.React, fakeReact],
+    [
+      bindings.useNewThread,
+      () => ({
+        handleNewThread: async (ref, options) => {
+          t3.newThreads.push({ ref, options });
+          return { draftId: "draft-1", threadId: "thread-new" };
+        },
+      }),
+    ],
+    [bindings.useRouter, () => ({ navigate: (to) => t3.navigations.push(to) })],
+  ]);
+  if (bindings.draftStore)
+    stubs.set(bindings.draftStore, {
+      getState: () => ({
+        getComposerDraft: () => ({ prompt: "" }),
+        setPrompt: (target, text) => t3.prompts.push({ target, text }),
+        setDraftThreadContext: (draftId, context) => t3.contexts.push({ draftId, context }),
+      }),
+    });
+  if (bindings.toasts)
+    stubs.set(bindings.toasts, {
+      add: (options) => (t3.toasts.push(options), `toast-${t3.toasts.length}`),
+      update: (id, options) => t3.toasts.push({ id, ...options }),
+      close: () => {},
+    });
+  if (bindings.ProjectIcon) stubs.set(bindings.ProjectIcon, component("ProjectIcon"));
+  if (bindings.ReactDOM)
+    stubs.set(bindings.ReactDOM, { createPortal: (children) => ({ type: "Portal", props: { children } }) });
+  const m = bindings.mutation;
+  if (m) {
+    stubs.set(m.tags, { gitPreparePullRequestThread: "git.preparePullRequestThread" });
+    stubs.set(m.registry, { registry: true });
+    stubs.set(m.factory, (registry, options) => ({ registry, ...options }));
+    stubs.set(m.hook, (mutation) => async (input) => {
+      t3.prepared.push({ mutation, input });
+      return { _tag: "Success", value: { branch: "fix/checkout-rounding", worktreePath: "/work/storefront-412" } };
+    });
+  }
+  return stubs;
+}
+
+export function elements(node, out = []) {
+  if (Array.isArray(node)) for (const child of node) elements(child, out);
+  else if (node && typeof node === "object" && "props" in node) {
+    out.push(node);
+    for (const value of Object.values(node.props ?? {})) elements(value, out);
+  }
+  return out;
+}
+export const textOf = (node) =>
+  elements(node)
+    .flatMap((e) => [e.props.children].flat(Infinity))
+    .filter((c) => typeof c === "string")
+    .join(" ");
+
+export async function withPage(fn) {
+  const saved = {
+    fetch: globalThis.fetch,
+    localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+  };
+  const data = new Map();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k) => data.get(k) ?? null,
+      setItem: (k, v) => data.set(k, String(v)),
+      removeItem: (k) => data.delete(k),
+    },
+  });
+  try {
+    return await fn(data);
+  } finally {
+    globalThis.fetch = saved.fetch;
+    if (saved.localStorage) Object.defineProperty(globalThis, "localStorage", saved.localStorage);
+    else delete globalThis.localStorage;
+  }
+}
+
+const newT3 = () => ({ newThreads: [], navigations: [], prompts: [], contexts: [], toasts: [], prepared: [] });
+
+// A made-up sidebar: one T3 project with review time, one thread on another PR's branch.
+export function fakeSidebar() {
+  const project = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+  const thread = {
+    id: "t1",
+    environmentId: "local",
+    projectId: "p1",
+    title: "Search filters",
+    branch: "feat/search-filters",
+    worktreePath: null,
+  };
+  return { projects: [project], threads: [thread] };
+}
+
+export function fakeAnswer(now = Date.now()) {
+  const hoursAgo = (h) => iso(now - h * 3600e3);
+  const normal = (node) => ({
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    repo: REPO,
+    author: node.author.login,
+    isDraft: false,
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt,
+    headRefName: node.headRefName,
+    labels: node.labels.nodes.map((l) => l.name),
+    requested: node.reviewRequests.nodes
+      .filter((r) => r.requestedReviewer.login)
+      .map((r) => ({ login: r.requestedReviewer.login })),
+    requestedTeams: node.reviewRequests.nodes
+      .filter((r) => r.requestedReviewer.slug)
+      .map((r) => r.requestedReviewer.slug),
+    events: node.timelineItems.nodes.map((e) => ({
+      type: "requested",
+      at: e.createdAt,
+      login: e.requestedReviewer.login,
+    })),
+  });
+  return {
+    t3codeExtrasReviews: 1,
+    status: "ok",
+    viewer: VIEWER,
+    checkedAt: now,
+    // All day, every day, so the countdowns don't depend on when the test runs.
+    hours: {
+      found: true,
+      timeZone: "UTC",
+      workingHours: Object.fromEntries(
+        ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((d) => [d, "00:00-24:00"]),
+      ),
+    },
+    branches: { "/work/storefront": "main" },
+    projects: [
+      {
+        key: "local:p1",
+        root: "/work/storefront",
+        repo: REPO,
+        config: { reviewTimeHours: 8, reviewTimeLabels: { hotfix: 2 } },
+        error: null,
+      },
+    ],
+    byRepo: {
+      [REPO]: {
+        requests: [
+          normal(
+            fakePullRequest({
+              number: 412,
+              title: "Fix checkout rounding",
+              requestedAt: hoursAgo(1),
+              labels: ["Hotfix"],
+            }),
+          ),
+          normal(
+            fakePullRequest({
+              number: 418,
+              title: "Search filters",
+              head: "feat/search-filters",
+              requestedAt: hoursAgo(10),
+            }),
+          ),
+          normal(
+            fakePullRequest({
+              number: 420,
+              title: "Team only",
+              requested: [],
+              teams: ["web"],
+              requestedAt: hoursAgo(1),
+            }),
+          ),
+        ],
+        mine: [],
+      },
+    },
+  };
+}
+
+export async function selfTestReviews(patchedSource, plan) {
+  const report = [];
+  const inserted = checkInsertedProps(patchedSource, CLIENT);
+  assert.equal(inserted, 1, "one section in the sidebar");
+  report.push(`emitted code: ${inserted} inserted section wired correctly`);
+  await withPage(async (storage) => {
+    const t3 = newT3();
+    const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, t3));
+    const { Reviews, setState } = client.internals;
+    const sidebar = fakeSidebar();
+    const now = Date.now();
+    assert.equal(Reviews(sidebar), null, "nothing before the main process answered");
+
+    // The section: one project, sorted by urgency (the overdue one first), the team request folded.
+    setState({ answer: fakeAnswer(now) });
+    const section = Reviews(sidebar);
+    const text = textOf(section);
+    assert.match(text, /Reviews/);
+    assert.match(text, /acme\/storefront/);
+    const rows = elements(section).filter((e) => e.props?.["data-t3x-review"]);
+    assert.deepEqual(
+      rows.map((r) => r.props["data-t3x-review"]),
+      [`https://github.com/${REPO}/pull/418`, `https://github.com/${REPO}/pull/412`],
+      "overdue first, team request folded",
+    );
+    assert.match(text, /hotfix/i, "the label that set the limit");
+    assert.match(text, /1 team request/);
+    assert.match(text, /● thread/, "the PR with a thread on its branch");
+    report.push("section: ok");
+
+    // Click with a thread: opens it. Without: a new thread on a worktree of the head branch.
+    rows[0].props.onClick({});
+    assert.deepEqual(t3.navigations, [
+      { to: "/$environmentId/$threadId", params: { environmentId: "local", threadId: "t1" } },
+    ]);
+    rows[1].props.onClick({});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(t3.newThreads.length, 1);
+    assert.deepEqual(t3.newThreads[0].ref, { environmentId: "local", projectId: "p1" });
+    if (plan.bindings.mutation) {
+      assert.equal(t3.prepared.length, 1, "T3's pull request checkout");
+      assert.deepEqual(t3.prepared[0].input.input, {
+        cwd: "/work/storefront",
+        reference: `https://github.com/${REPO}/pull/412`,
+        mode: "worktree",
+        threadId: "thread-new",
+      });
+      assert.equal(t3.contexts[0]?.context.worktreePath, "/work/storefront-412");
+    } else assert.deepEqual(t3.newThreads[0].options, { branch: "fix/checkout-rounding", envMode: "worktree" });
+    report.push("open and new thread: ok");
+
+    // Pop-ups: the first answer only takes note; a new request afterwards pops up once.
+    client.internals.notifyChanges();
+    const before = t3.toasts.length;
+    const answer = fakeAnswer(now);
+    answer.byRepo[REPO].requests.push({
+      ...answer.byRepo[REPO].requests[0],
+      number: 430,
+      url: `https://github.com/${REPO}/pull/430`,
+    });
+    setState({ answer });
+    client.internals.notifyChanges();
+    client.internals.notifyChanges();
+    const popups = t3.toasts.slice(before);
+    if (plan.bindings.toasts) {
+      assert.ok(
+        popups.some((t) => /New review request · #430/.test(t.title)),
+        "a pop-up for the new request",
+      );
+      assert.equal(popups.filter((t) => /#430/.test(t.title) && /New review/.test(t.title)).length, 1, "once");
+      report.push("pop-ups: ok");
+    } else
+      assert.ok(
+        client.internals.getLocal().fired[`https://github.com/${REPO}/pull/430@${now - 3600e3}:requested`],
+        "noted",
+      );
+
+    // Signed out of gh: says how to sign in.
+    setState({ answer: { ...fakeAnswer(), status: "auth", byRepo: {} } });
+    assert.match(textOf(Reviews(sidebar)), /gh auth login/);
+
+    // Switched off: nothing.
+    storage.set("t3code-extras:features:v1", JSON.stringify({ "review-reminders": false }));
+    const off = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, newT3()));
+    off.internals.setState({ answer: fakeAnswer() });
+    assert.equal(off.internals.Reviews(sidebar), null, "switched off");
+    report.push("states and switch: ok");
+  });
+  return report;
+}
