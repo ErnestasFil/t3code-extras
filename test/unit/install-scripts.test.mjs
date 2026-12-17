@@ -108,7 +108,7 @@ test("a damaged download is refused before anything runs", () => {
 test("a download that fails says what to do, and changes nothing", () => {
   const result = run("install.sh", tempDir()); // nothing to download there, and no GitHub CLI on PATH
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /could not download t3code-extras\.mjs.*gh auth login.*release zip/s);
+  assert.match(result.stderr, /could not download t3code-extras\.mjs.*internet connection.*release zip/s);
   assert.ok(!fs.existsSync(agent()));
 });
 
