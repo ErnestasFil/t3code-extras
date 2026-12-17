@@ -7,6 +7,10 @@ on:
 
 jobs:
   test:
+    # Named after the Node.js version it checks, so the checks read "Tests on Node 22" rather
+    # than GitHub's default "test (22)". Node 22 is the oldest supported version (package.json
+    # engines), and the release workflow builds on 24.
+    name: Tests on Node ${{ matrix.node }}
     runs-on: macos-latest
     strategy:
       matrix:
