@@ -76,8 +76,8 @@ curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download
   | bash
 ```
 
-This restores the original T3 Code, removes the background job and deletes `~/.t3code-extras`. Restart T3 Code
-afterwards. From the zip: `bash ~/Downloads/t3code-extras/uninstall.sh`.
+This restores the original T3 Code, removes the background job and deletes `~/.t3code-extras` (if an app can't
+be restored, its backup is kept and the command says where). Restart T3 Code afterwards. From the zip: `bash ~/Downloads/t3code-extras/uninstall.sh`.
 
 ## How it works
 
@@ -95,7 +95,8 @@ afterwards. From the zip: `bash ~/Downloads/t3code-extras/uninstall.sh`.
 - **Nothing leaves your Mac.** No telemetry, no accounts. The only network requests are the install and
   uninstall scripts fetching releases from GitHub.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
-  agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`).
+  agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions are saved in T3 Code's own
+  settings storage.
 
 ## Troubleshooting
 
@@ -109,8 +110,9 @@ They are re-applied automatically within a couple of minutes, and you get a noti
 <details>
 <summary><b>A feature is missing</b></summary>
 
-Check the status (below). If a feature says "skipped", that T3 Code build changed something it relies on and a
-new T3 Code Extras release is needed. T3 Code itself is unaffected.
+Check the status (below). If the feature isn't listed under `features`, run `plan`: a feature marked
+`skipped` means that T3 Code build changed something it relies on, and a new T3 Code Extras release is needed.
+T3 Code itself is unaffected.
 
 </details>
 
@@ -137,6 +139,8 @@ ELECTRON_RUN_AS_NODE=1 \
   "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)" \
   ~/.t3code-extras/t3code-extras.mjs status
 ```
+
+If T3 Code is in `~/Applications`, use `"$HOME/Applications/T3 Code (Nightly).app/…"` instead.
 
 `status` shows what is applied and whether T3 Code needs a restart. Replace it with `plan` for a dry run,
 `apply` to apply now or `revert` to restore the original until the next `apply`.
