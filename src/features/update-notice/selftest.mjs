@@ -57,7 +57,11 @@ export function fakeMainProcess({ routes = {}, home, run = () => ({ error: new E
       if (!route) throw new TypeError("fetch failed");
       return typeof route === "function" ? route() : route.clone();
     },
-    process: { env: { T3CODE_EXTRAS_HOME: home, PATH: "" }, pid: 1, execPath: "/fake/T3 Code" },
+    process: {
+      env: { T3CODE_EXTRAS_HOME: home, T3CODE_EXTRAS_GH_FOLDERS: "", PATH: "" },
+      pid: 1,
+      execPath: "/fake/T3 Code",
+    },
     setTimeout,
     clearTimeout,
     Response,

@@ -203,3 +203,139 @@ test("only the app's own pages can ask; everything else goes to T3 Code's handle
   assert.equal((await ask({ origin: "https://example.com" })).status, 403);
   assert.equal((await handler(appRequest("install"))).status, 404, "install takes POST only");
 });
+
+test("rate limited without gh: the known release is kept, and the check is tried again after an hour", async () => {
+  await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } }).status();
+  const cache = path.join(home, "update-check.json");
+  const age = (ms) =>
+    fs.writeFileSync(
+      cache,
+      JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: Date.now() - ms }),
+    );
+  age(7 * 3600_000);
+  const limited = () =>
+    new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+      status: 403,
+      headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" },
+    });
+  const s = service({ routes: { [apiUrl()]: limited } });
+  const status = await s.status();
+  assert.equal(status.status, "available", "still offered");
+  assert.equal(status.latest, "1.1.0");
+  assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).failed, true, "counts as a failed check");
+  age(3700_000);
+  const again = service({ routes: { [apiUrl()]: limited } });
+  await again.status();
+  assert.equal(again.fake.calls.fetch.length, 1, "retried after an hour");
+});
+
+test("a passing gh failure (network) keeps the known release; gh that can't see the repository shows nothing", async () => {
+  await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } }).status();
+  const cache = path.join(home, "update-check.json");
+  fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: 0 }));
+  const routes = { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) };
+  const flaky = service({
+    routes,
+    path: ghFolder(),
+    run: () => ({ error: new Error("exit 1"), stderr: "error connecting to api.github.com" }),
+  });
+  assert.equal((await flaky.status()).latest, "1.1.0");
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: 0, failed: false }),
+  );
+  const signedOut = service({
+    routes,
+    path: path.join(home, "bin"),
+    run: () => ({ error: new Error("exit 4"), stderr: "To get started with GitHub CLI, please run:  gh auth login" }),
+  });
+  assert.equal((await signedOut.status()).status, "none");
+});
+
+test("a malformed or tampered cache is ignored, not trusted", async () => {
+  const cache = path.join(home, "update-check.json");
+  const base = { checkedAt: Date.now(), failed: false, repository: REPOSITORY };
+  const good = { version: "1.1.0", tag: "v1.1.0", url: "", source: "public" };
+  for (const saved of [
+    "not json",
+    JSON.stringify({ ...base, release: { ...good, version: "../../x" } }),
+    JSON.stringify({ ...base, release: { ...good, tag: "v9.9.9" } }),
+    JSON.stringify({ ...base, release: { ...good, source: "elsewhere" } }),
+    JSON.stringify({ ...base, release: { ...good, url: "https://example.com/" } }),
+    JSON.stringify({ ...base, checkedAt: "soon", release: good }),
+  ]) {
+    fs.writeFileSync(cache, saved);
+    const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.0.1")) } });
+    const status = await s.status();
+    assert.equal(status.latest, "1.0.1", saved);
+    assert.equal(s.fake.calls.fetch.length, 1, "checked again");
+  }
+});
+
+test("downloads come from this repository's release address, never from GitHub's answer, and are size-capped", async () => {
+  const release = fakeRelease("1.1.0");
+  for (const asset of release.assets) asset.browser_download_url = `https://example.com/${asset.name}`;
+  const routes = {
+    ...publicRelease("1.1.0"),
+    [apiUrl()]: jsonResponse({ ...release, html_url: "https://example.com/x" }),
+  };
+  const s = service({ routes, run: installs() });
+  const status = await s.status();
+  assert.equal(status.url, null, "a release page elsewhere is not linked");
+  assert.equal((await (await s.handle(appRequest("install", { method: "POST" }))).json()).status, "restart");
+  assert.ok(s.fake.calls.fetch.every((url) => !url.startsWith("https://example.com")));
+
+  fs.rmSync(path.join(home, "update-check.json"));
+  fs.rmSync(path.join(home, "t3code-extras.mjs"));
+  const big = service({
+    routes: {
+      ...publicRelease("1.1.0"),
+      [assetUrl("1.1.0", "t3code-extras.mjs")]: () =>
+        new Response("x", { headers: { "content-length": String(50 * 1024 * 1024) } }),
+    },
+    run: installs(),
+  });
+  await big.status();
+  const after = await (await big.handle(appRequest("install", { method: "POST" }))).json();
+  assert.equal(after.status, "failed");
+  assert.match(after.error, /larger than expected/);
+  assert.deepEqual(big.fake.calls.exec, []);
+});
+
+test("gh is only looked for in absolute folders", async () => {
+  ghFolder();
+  const s = service({
+    routes: { [apiUrl()]: jsonResponse({}, 404) },
+    path: "bin:./bin",
+    run: () => ({ stdout: "{}" }),
+  });
+  const cwd = process.cwd();
+  process.chdir(home);
+  try {
+    await s.status();
+  } finally {
+    process.chdir(cwd);
+  }
+  assert.ok(s.fake.calls.exec.every((call) => path.isAbsolute(call.file) && !call.file.startsWith(home)));
+});
+
+test("an error while looking at T3 Code's own requests still reaches T3's handler; no header, no answer", async () => {
+  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const handler = s.protocolHandler(() => "T3");
+  const broken = {
+    get url() {
+      throw new Error("boom");
+    },
+  };
+  assert.equal(handler(broken), "T3");
+  const odd = {
+    url: "t3code://app/settings",
+    get headers() {
+      throw new Error("boom");
+    },
+  };
+  assert.equal(handler(odd), "T3");
+  const refused = await handler(appRequest("status", { headers: {} }));
+  assert.equal(refused.status, 403);
+  assert.deepEqual(s.fake.calls.fetch, [], "nothing checked");
+});

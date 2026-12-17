@@ -26,6 +26,10 @@ export function createUpdateService(require, config, host) {
   const BUNDLE = "t3code-extras.mjs";
   const CHECKSUM = `${BUNDLE}.sha256`;
   const VERSION = /^\d+\.\d+\.\d+$/;
+  const TAG = /^v?\d+\.\d+\.\d+$/;
+  // The bundle is about 1 MB; anything far bigger is not what we expect.
+  const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+  const RELEASES = `https://github.com/${config.repository}/releases/`;
   // A GUI app gets a minimal PATH; Homebrew and the official installer put gh in these folders.
   const GH_FOLDERS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 
@@ -55,7 +59,12 @@ export function createUpdateService(require, config, host) {
   }
 
   function findGh() {
-    const folders = [...String(host.process.env.PATH || "").split(":"), ...GH_FOLDERS].filter(Boolean);
+    // Relative PATH entries would resolve against the app's working folder: never used.
+    // (Tests replace the usual folders with T3CODE_EXTRAS_GH_FOLDERS, so a real gh is never found.)
+    const usual = host.process.env.T3CODE_EXTRAS_GH_FOLDERS?.split(":") ?? GH_FOLDERS;
+    const folders = [...String(host.process.env.PATH || "").split(":"), ...usual].filter((folder) =>
+      path.isAbsolute(folder),
+    );
     for (const folder of folders) {
       const file = path.join(folder, "gh");
       try {
@@ -68,16 +77,29 @@ export function createUpdateService(require, config, host) {
     return null;
   }
 
-  // GitHub's release JSON -> { version, url, assets: { name: download url }, source }, or null when
-  // it is not a usable t3code-extras release.
+  // Only pages of this repository's releases are linked from the dialog.
+  const releasePage = (url) => (typeof url === "string" && url.startsWith(RELEASES) ? url : "");
+  // Download addresses are built here, never taken from GitHub's answer.
+  const downloadUrl = (release, name) => `${RELEASES}download/${release.tag}/${name}`;
+
+  // A release as kept in memory and in the cache: { version, tag, url, source }.
+  const isRelease = (release) =>
+    Boolean(release) &&
+    typeof release.version === "string" &&
+    VERSION.test(release.version) &&
+    typeof release.tag === "string" &&
+    TAG.test(release.tag) &&
+    release.tag.replace(/^v/, "") === release.version &&
+    (release.source === "public" || release.source === "gh") &&
+    releasePage(release.url) === release.url;
+
+  // GitHub's release JSON -> a release, or null when it is not a usable t3code-extras release.
   function parseRelease(json, source) {
-    const version = String(json?.tag_name ?? "").replace(/^v/, "");
-    if (!VERSION.test(version) || json.draft || json.prerelease) return null;
-    const assets = {};
-    for (const asset of Array.isArray(json.assets) ? json.assets : [])
-      if (typeof asset?.name === "string") assets[asset.name] = String(asset.browser_download_url ?? "");
-    if (!assets[BUNDLE] || !assets[CHECKSUM]) return null;
-    return { version, tag: String(json.tag_name), url: String(json.html_url ?? ""), assets, source };
+    const tag = String(json?.tag_name ?? "");
+    if (!TAG.test(tag) || json.draft || json.prerelease) return null;
+    const names = new Set((Array.isArray(json.assets) ? json.assets : []).map((asset) => asset?.name));
+    if (!names.has(BUNDLE) || !names.has(CHECKSUM)) return null;
+    return { version: tag.replace(/^v/, ""), tag, url: releasePage(json.html_url), source };
   }
 
   async function fetchWithTimeout(url, options = {}) {
@@ -90,22 +112,35 @@ export function createUpdateService(require, config, host) {
     }
   }
 
-  // The latest release, or null when there is none we can see. Throws when GitHub can't be reached.
+  // gh's answer when it can't see the repository at all (not signed in, no access, no release),
+  // as opposed to a passing failure (network, rate limit).
+  const ghCannotSee = (error) =>
+    /not logged in|gh auth login|HTTP 40[14]|Not Found|authentication/i.test(`${error?.stderr ?? ""}${error?.message}`);
+
+  // The latest release, or null when there is none we can see (the repository is private, or has no
+  // release). Throws on anything passing (offline, rate limited, GitHub failing): the check then
+  // counts as failed, keeps what it knew and is tried again sooner.
   async function latestRelease() {
     const api = `https://api.github.com/repos/${config.repository}/releases/latest`;
     const response = await fetchWithTimeout(api, {
       headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
     });
     if (response.ok) return parseRelease(await response.json(), "public");
-    // 404: the repository is private (or has no release yet); 401/403: signed-out limits. The
-    // GitHub CLI may still see it.
-    if (![401, 403, 404].includes(response.status)) throw new Error(`GitHub answered ${response.status}`);
+    // 404 (private, or no release yet) and 401 are answers; 403/429 are the signed-out rate limit.
+    // The GitHub CLI may still see it.
+    const unseen = response.status === 404 || response.status === 401;
+    if (!unseen && response.status !== 403 && response.status !== 429)
+      throw new Error(`GitHub answered ${response.status}`);
     const gh = findGh();
-    if (!gh) return null;
+    if (!gh) {
+      if (unseen) return null;
+      throw new Error(`GitHub answered ${response.status} (rate limited)`);
+    }
     try {
       return parseRelease(JSON.parse(await run(gh, ["api", `repos/${config.repository}/releases/latest`])), "gh");
-    } catch {
-      return null; // not signed in, or no access
+    } catch (error) {
+      if (unseen && ghCannotSee(error)) return null;
+      throw error;
     }
   }
 
@@ -117,7 +152,14 @@ export function createUpdateService(require, config, host) {
     if (cache) return cache;
     try {
       const saved = JSON.parse(fs.readFileSync(cacheFile(), "utf8"));
-      if (saved && typeof saved.checkedAt === "number" && saved.repository === config.repository) cache = saved;
+      // A file from an older version, edited or damaged, is ignored: the next check rewrites it.
+      if (
+        saved &&
+        Number.isFinite(saved.checkedAt) &&
+        saved.repository === config.repository &&
+        (saved.release === null || isRelease(saved.release))
+      )
+        cache = { checkedAt: saved.checkedAt, release: saved.release, failed: saved.failed === true };
     } catch {
       // no cache yet
     }
@@ -173,17 +215,23 @@ export function createUpdateService(require, config, host) {
   let install = { state: "idle", error: null }; // state: idle | installing | failed
   let installing = null;
 
+  const tooBig = (name) =>
+    Object.assign(new Error(`${name} is larger than expected; nothing was changed`), { final: true });
+
   async function download(release, dir) {
     if (release.source === "public") {
       try {
         for (const name of [BUNDLE, CHECKSUM]) {
-          const response = await fetchWithTimeout(release.assets[name]);
+          const response = await fetchWithTimeout(downloadUrl(release, name));
           if (!response.ok) throw new Error(`${name}: GitHub answered ${response.status}`);
-          fs.writeFileSync(path.join(dir, name), Buffer.from(await response.arrayBuffer()));
+          if (Number(response.headers.get("content-length")) > MAX_DOWNLOAD_BYTES) throw tooBig(name);
+          const data = Buffer.from(await response.arrayBuffer());
+          if (data.length > MAX_DOWNLOAD_BYTES) throw tooBig(name);
+          fs.writeFileSync(path.join(dir, name), data);
         }
         return;
       } catch (error) {
-        if (!findGh()) throw error;
+        if (error.final || !findGh()) throw error;
       }
     }
     const gh = findGh();
@@ -205,6 +253,8 @@ export function createUpdateService(require, config, host) {
 
   // The bundle must match the checksum published with it, and be the release's version.
   function verify(release, dir) {
+    for (const name of [BUNDLE, CHECKSUM])
+      if (fs.statSync(path.join(dir, name)).size > MAX_DOWNLOAD_BYTES) throw tooBig(name);
     const [expected, name] = fs.readFileSync(path.join(dir, CHECKSUM), "utf8").trim().split(/\s+/);
     if (!/^[0-9a-f]{64}$/.test(expected ?? "") || name?.replace(/^\*/, "") !== BUNDLE)
       throw new Error("the release's checksum file is not valid");

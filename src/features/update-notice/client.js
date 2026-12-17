@@ -1,6 +1,7 @@
 // The update notice in T3 Code's sidebar, running inside T3 Code. Injected with
 // Function.prototype.toString, so it must stay self-contained: page bindings come in through
-// `getPage()` (found by locate.mjs) and the on/off switch through `flags`.
+// `getPage()` (found by locate.mjs), the on/off switch through `flags` and the repository through
+// `config` ({ repository }).
 //
 // When a newer t3code-extras release exists, an update button like T3 Code's own sits next to it at
 // the bottom of the sidebar. Clicking it opens a dialog in the style of T3's "Update N machines?";
@@ -8,7 +9,7 @@
 // installed without that click. Page and main process talk through T3's app protocol (`ROUTE`);
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
 // fail and nothing is shown.
-export function createUpdateNoticeClient(getPage, flags) {
+export function createUpdateNoticeClient(getPage, flags, config) {
   const FEATURE = "update-notice";
   const ROUTE = "/__t3code-extras/update/";
   // The main process caches GitHub's answer for hours; asking it this often costs nothing.
@@ -53,16 +54,26 @@ export function createUpdateNoticeClient(getPage, flags) {
     }
   }
 
+  // One poll for the page, however many indicators are mounted (T3 may render the sidebar twice,
+  // e.g. while switching layouts); it stops when the last one unmounts.
   let timer = null;
+  let mounted = 0;
   function start() {
+    mounted++;
     if (timer !== null) return;
     refresh();
     timer = globalThis.setInterval(refresh, REFRESH_MS);
   }
   function stop() {
+    mounted = Math.max(0, mounted - 1);
+    if (mounted > 0) return;
     globalThis.clearInterval(timer);
     timer = null;
   }
+
+  // Only this repository's release pages are linked.
+  const releasePage = (url) =>
+    typeof url === "string" && url.startsWith(`https://github.com/${config.repository}/`) ? url : null;
 
   async function install() {
     if (!state || state.status === "installing") return;
@@ -145,9 +156,9 @@ export function createUpdateNoticeClient(getPage, flags) {
               "whitespace-nowrap",
             ),
             cell(
-              s.url
+              releasePage(s.url)
                 ? jsx("a", {
-                    href: s.url,
+                    href: releasePage(s.url),
                     target: "_blank",
                     rel: "noreferrer",
                     className: "underline underline-offset-2 hover:text-foreground",
@@ -263,6 +274,18 @@ export function createUpdateNoticeClient(getPage, flags) {
 
   return {
     Indicator: (props) => safely(Notice, props),
-    internals: { Notice, Dialog, texts, refresh, install, setState, getState, stop, ROUTE },
+    internals: {
+      Notice,
+      Dialog,
+      texts,
+      refresh,
+      install,
+      setState,
+      getState,
+      start,
+      stop,
+      isPolling: () => timer !== null,
+      ROUTE,
+    },
   };
 }

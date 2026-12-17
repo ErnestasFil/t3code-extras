@@ -126,13 +126,25 @@ test("the app protocol's handler is wrapped, and the service created after the d
 });
 
 test("no handler, or several: refused", () => {
-  assert.throws(() => planUpdateService(main("handlerFromElsewhere")), /found 0x/);
+  assert.throws(
+    () => planUpdateService(main().replace("electron.protocol.handle", "electron.protocol.other")),
+    /found 0x/,
+  );
+  assert.throws(() => planUpdateService(main("handlerFromElsewhere")), /not a function/);
   assert.throws(
     () =>
       planUpdateService(
         main().replace("register(input) {", 'register(input) {\n  electron.protocol.handle("other", () => null);'),
       ),
     /found 2x/,
+  );
+  assert.throws(
+    () =>
+      planUpdateService(
+        main().replace("register(input) {", "register(input) {\n  electron.protocol.handle(input.other, serve);"),
+      ),
+    /found 2x/,
+    "a second call with a handler passed by name counts too",
   );
 });
 

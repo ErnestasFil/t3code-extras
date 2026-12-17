@@ -185,7 +185,7 @@ export function planUpdateNotice(source) {
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
-export function clientPrelude(bindings, { clientSource, featureFlagsSource }) {
+export function clientPrelude(bindings, { clientSource, featureFlagsSource, config }) {
   const getter = (key, expression) => `get ${key}(){return ${expression}}`;
   const object = (parts) =>
     `{${Object.entries(parts)
@@ -201,22 +201,23 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource }) {
     getter("Dialog", object(bindings.Dialog)),
     getter("Tooltip", bindings.Tooltip ? object(bindings.Tooltip) : "null"),
   ].join(",");
-  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})());\n`;
+  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)});\n`;
 }
 
 // ---- the main process
 export function planUpdateService(source) {
   const ast = parseModule(source);
-  const handlers = [];
+  // Every protocol.handle(...) call counts: with a second one (another scheme, a handler passed by
+  // name) it would be unclear which one serves the app's pages.
+  const calls = [];
   walk.simple(ast, {
     CallExpression(node) {
-      const [scheme, handler] = node.arguments;
-      if (isMember(node.callee, "handle") && isMember(node.callee.object, "protocol") && scheme && isFunction(handler))
-        handlers.push(handler);
+      if (isMember(node.callee, "handle") && isMember(node.callee.object, "protocol")) calls.push(node);
     },
   });
-  if (handlers.length !== 1) fail(`the app protocol's handler (protocol.handle) found ${handlers.length}x (need 1)`);
-  const [handler] = handlers;
+  if (calls.length !== 1) fail(`the app protocol's handler (protocol.handle) found ${calls.length}x (need 1)`);
+  const [scheme, handler] = calls[0].arguments;
+  if (!scheme || !isFunction(handler)) fail("the app protocol's handler is not a function written at the call");
   // Before the first statement, after a "use strict" directive if there is one.
   const directives = ast.body.filter((node) => node.directive !== undefined);
   const at = directives.length ? directives.at(-1).end : 0;

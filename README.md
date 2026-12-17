@@ -105,8 +105,10 @@ be restored, its backup is kept and the command says where). Restart T3 Code aft
 - **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
   puts it back.
 - **Nothing about you leaves your Mac.** No telemetry, no accounts. The only network requests are fetching
-  releases from GitHub: the install and uninstall scripts, the update check (at most every six hours, quiet
-  when GitHub can't be reached) and the download when you click Update.
+  releases from GitHub: the install and uninstall scripts, the update check (about every six hours, hourly
+  after a failure, quiet when GitHub can't be reached; while the repository is private it runs the GitHub CLI
+  if installed) and the download when you click Update. The check can't be switched off in Settings yet; the
+  `update-notice` feature flag turns it off.
 - **Small footprint.** It only touches T3 Code's app files, its own folder `~/.t3code-extras` and one launch
   agent file (`~/Library/LaunchAgents/dev.t3code-extras.apply.plist`). Quick actions are saved in T3 Code's own
   settings storage.

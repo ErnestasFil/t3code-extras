@@ -21,6 +21,7 @@ export async function buildUpdateNoticePatch(source) {
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createUpdateNoticeClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
+    config: { repository: REPOSITORY },
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
