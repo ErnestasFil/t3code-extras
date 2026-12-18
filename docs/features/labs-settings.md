@@ -7,10 +7,12 @@ right under **Labs** (with a puzzle icon). It opens a page inside T3's settings,
 page is back to just T3's own switches, plus one **T3 Code Extras settings** row with **Open ›** leading to the new
 page.
 
-![T3 Code Extras settings, with a switch per feature](../images/extras-settings.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-dark.png">
+  <img src="../images/extras-settings.png" width="800" alt="Settings with the T3 Code Extras entry under Labs, open on its Overview tab with a switch per feature">
+</picture>
 
-_The picture shows an earlier layout, on the Labs page and before the tabs: the switches are now on the Overview
-tab of the T3 Code Extras page._
+_Rendered with made-up settings: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ## The layout
 
@@ -45,7 +47,7 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 | Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)             |
 | Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                       |
 | Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)           |
-| Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-labs) |
+| Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings) |
 | Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart) |
 
 ## How it behaves

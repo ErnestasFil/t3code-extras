@@ -43,7 +43,10 @@ re-applies the extras and shows a notification: restart T3 Code to load them.
 **Restart T3 Code automatically** (Settings → T3 Code Extras → Updates tab) does that restart for you, after a
 re-apply and after an update from the sidebar.
 
-<img src="../images/extras-settings-restart.png" width="600" alt="T3 Code Extras settings with the Restart T3 Code automatically switch">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dark.png">
+  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab of the T3 Code Extras settings, with the Restart T3 Code automatically switch">
+</picture>
 
 How it behaves:
 
