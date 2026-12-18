@@ -161,8 +161,14 @@ export function createPicker() {
         : enabled.some((item) => item.value === value)
           ? value
           : (enabled[0]?.value ?? null);
+      // Rows get ids by position, so two rows with one value can't share an id; the value's
+      // highlighted (and ticked) row is its first one that can be picked, else its first one.
+      const firstOf = (itemValue) => {
+        const at = items.findIndex((item) => item.value === itemValue && !item.disabled);
+        return at < 0 ? items.findIndex((item) => item.value === itemValue) : at;
+      };
       const optionId = (itemValue) => {
-        const at = items.findIndex((item) => item.value === itemValue);
+        const at = firstOf(itemValue);
         return at < 0 ? undefined : `${id}-o${at}`;
       };
 
@@ -199,10 +205,14 @@ export function createPicker() {
           const below = vh - box.bottom - gap - margin;
           const above = box.top - gap - margin;
           const up = below < 260 && above > below;
-          const maxHeight = Math.max(140, Math.min(400, up ? above : below));
+          // Never taller than the window; where there's little room either way, it overlaps the
+          // trigger rather than leave the window.
+          const room = Math.max(0, vh - 2 * margin);
+          const maxHeight = Math.min(400, room, Math.max(up ? above : below, Math.min(140, room)));
+          const clamp = (edge) => Math.min(Math.max(edge, margin), Math.max(margin, vh - margin - maxHeight));
           const next = up
-            ? { left, width, maxHeight, bottom: vh - box.top + gap }
-            : { left, width, maxHeight, top: box.bottom + gap };
+            ? { left, width, maxHeight, bottom: clamp(vh - box.top + gap) }
+            : { left, width, maxHeight, top: clamp(box.bottom + gap) };
           setPos((before) => (before && JSON.stringify(before) === JSON.stringify(next) ? before : next));
         };
         place();
@@ -235,6 +245,8 @@ export function createPicker() {
       }, [open, current, query]);
 
       function onKeyDown(event) {
+        // Keys that compose text in an input method (Japanese, Chinese, …) are the input's own.
+        if (event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
         const key = event.key;
         if (key === "ArrowDown" || key === "ArrowUp") {
           event.preventDefault();
@@ -252,13 +264,16 @@ export function createPicker() {
         } else if (key === "Tab") close(false);
       }
 
+      let rowIndex = 0;
       function row(item) {
-        const selected = item.value === value;
-        const highlighted = item.value === current;
+        const index = rowIndex++;
+        const first = index === firstOf(item.value);
+        const selected = first && item.value === value;
+        const highlighted = first && item.value === current;
         return jsxs(
           "div",
           {
-            id: optionId(item.value),
+            id: `${id}-o${index}`,
             role: "option",
             className: "t3x-pk-item",
             "aria-selected": selected,

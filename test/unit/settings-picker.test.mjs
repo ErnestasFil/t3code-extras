@@ -323,3 +323,92 @@ test("the settings fall back to a native select when the dropdown can't be made"
     console.warn = warn;
   }
 });
+
+test("two rows with one value: ids by position, only the first one that can be picked is highlighted and ticked", () => {
+  fakeDom();
+  const options = [
+    { value: "x", label: "Top x" },
+    {
+      group: "G",
+      items: [
+        { value: "x", label: "Grey x", disabled: true },
+        { value: "y", label: "Y" },
+      ],
+    },
+  ];
+  const p = mount({ value: "x", options });
+  p.trigger().props.onClick();
+  const ids = p.rows().map((r) => r.props.id);
+  assert.equal(new Set(ids).size, 3, "no shared id");
+  const marked = p.rows().filter((r) => r.props["data-highlighted"] !== undefined || r.props["aria-selected"]);
+  assert.deepEqual(
+    marked.map((r) => textOf(r)),
+    ["Top x"],
+  );
+  assert.equal(p.input().props["aria-activedescendant"], ids[0]);
+});
+
+test("in a short window the popover stays inside it, shrinking its list", () => {
+  fakeDom({ width: 1000, height: 200 });
+  const rect = { left: 20, top: 90, bottom: 118, width: 180 };
+  const p = mount({ value: "", options: OPTIONS }, { triggerRect: rect });
+  p.trigger().props.onClick();
+  const { top, bottom, maxHeight } = p.popover().props.style;
+  assert.ok(maxHeight <= 184, `maxHeight ${maxHeight}`);
+  const edge = top ?? bottom;
+  assert.ok(edge >= 8 && edge + maxHeight <= 192, `edge ${edge}, maxHeight ${maxHeight}`);
+  Object.assign(rect, { top: 400, bottom: 428 }); // scrolled below the window
+  listeners.window.get("scroll")();
+  const after = p.popover().props.style;
+  assert.ok((after.top ?? after.bottom) + after.maxHeight <= 192);
+});
+
+test("keys typed while an input method composes text are left to it", () => {
+  fakeDom();
+  const changes = [];
+  const p = mount({ value: "", options: OPTIONS, onChange: (v) => changes.push(v) });
+  p.trigger().props.onClick();
+  const before = textOf(p.highlighted());
+  for (const composing of [{ isComposing: true }, { nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
+    let prevented = false;
+    for (const key of ["Enter", "ArrowDown"])
+      p.popover().props.onKeyDown({
+        key,
+        ...composing,
+        preventDefault: () => (prevented = true),
+        stopPropagation() {},
+      });
+    assert.equal(prevented, false);
+  }
+  assert.deepEqual(changes, []);
+  assert.ok(p.popover(), "still open");
+  assert.equal(textOf(p.highlighted()), before);
+});
+
+test("a saved choice of an instance that is off is marked in its group, not listed twice", async () => {
+  const { createSettingsClient } = await import("../../src/features/settings/client.js");
+  const client = createSettingsClient(
+    () => ({ jsx, jsxs: jsx, React: {} }),
+    { isEnabled: () => true, subscribe: () => () => {} },
+    { switches: [], restart: {}, reviews: {} },
+  );
+  const providers = [
+    { instanceId: "work", name: "Work Claude", available: false, models: [{ slug: "opus", name: "Opus" }] },
+  ];
+  const saved = { instanceId: "work", model: "opus" };
+  const state = { value: "work\u0000opus", providers, saved, missing: true };
+  let options = client.internals.providerOptions({ state, first: [["", "T3 default"]] });
+  assert.deepEqual(
+    options.map((o) => o.group ?? o.label),
+    ["T3 default", "Work Claude"],
+  );
+  assert.equal(options[1].items[0].invalid, true);
+  // Gone altogether: a row of its own at the top.
+  const gone = { value: "old\u0000x", providers, saved: { instanceId: "old", model: "x" }, missing: true };
+  options = client.internals.providerOptions({ state: gone, first: [["", "T3 default"]] });
+  assert.deepEqual(
+    options.map((o) => o.group ?? o.label),
+    ["T3 default", "old · x", "Work Claude"],
+  );
+  assert.equal(options[2].items[0].invalid, undefined);
+});

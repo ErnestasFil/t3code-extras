@@ -743,19 +743,26 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   function providerOptions({ state, first }) {
     const { value, providers, saved, missing } = state;
     const options = first.map(([v, text]) => ({ value: v, label: text }));
-    if (saved && missing)
+    // A saved choice whose instance and model are still listed (the instance is off) is marked
+    // there; only one that is gone gets a row of its own at the top.
+    const listed = (v) => providers.some((p) => p.models.some((m) => `${p.instanceId}${SEP}${m.slug}` === v));
+    if (saved && missing && !listed(value))
       options.push({ value, label: choiceName(saved, providers), hint: "unavailable", invalid: true });
     for (const p of providers)
       options.push({
         group: p.name,
         hint: p.available ? undefined : "unavailable",
-        items: p.models.map((m) => ({
-          value: `${p.instanceId}${SEP}${m.slug}`,
-          label: m.name,
-          display: `${p.name} · ${m.name}`,
-          disabled: !p.available,
-          keywords: [p.instanceId, m.slug],
-        })),
+        items: p.models.map((m) => {
+          const v = `${p.instanceId}${SEP}${m.slug}`;
+          return {
+            value: v,
+            label: m.name,
+            display: `${p.name} · ${m.name}`,
+            disabled: !p.available,
+            invalid: missing && v === value ? true : undefined,
+            keywords: [p.instanceId, m.slug],
+          };
+        }),
       });
     return options;
   }
