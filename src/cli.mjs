@@ -112,6 +112,8 @@ function applyAll(apps, { auto }) {
     apps,
     async (app) => {
       const result = await apply(app, features, { auto, log });
+      // Already reported for this T3 Code build and this version of the extras: stays quiet.
+      if (result.status === "failed-before") return false;
       if (result.status === "failed") {
         log(`${app.name}: NOT applied: ${result.error}`);
         if (auto)

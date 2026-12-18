@@ -22,6 +22,7 @@ import path from "node:path";
 import { headerHash, openArchive, readHeader, verifyArchive, writeArchive } from "./archive.mjs";
 import { build } from "./build-info.mjs";
 import * as macos from "./macos.mjs";
+import { mainProcess, runsOldCode } from "./restart.mjs";
 import { appStore, sha256File } from "./state.mjs";
 
 export const markerFor = (featureIds, codeHash = build.codeHash) =>
@@ -280,11 +281,23 @@ export async function apply(app, features, { auto = false, log = console.log, se
     // Fast path for the launch agent's regular check: nothing changed since the last apply.
     const unchanged = sameBundle(state.bundle, before);
     if (auto && unchanged && state.codeHash === build.codeHash && state.patched) return { status: "current" };
+    // The same failure again (same bundle, same code): not rebuilt or notified every two minutes.
+    // A T3 Code update, an extras update, or a manual apply tries again.
+    if (
+      auto &&
+      state.failedFor &&
+      state.failedFor.codeHash === build.codeHash &&
+      sameBundle(state.failedFor.bundle, before)
+    )
+      return { status: "failed-before" };
 
     const current = inspect(app.asar);
     const version = current.version;
     const fail = (message) => {
-      store.save({ lastError: `${new Date().toISOString()} ${version}: ${message}` });
+      store.save({
+        lastError: `${new Date().toISOString()} ${version}: ${message}`,
+        failedFor: { bundle: before, codeHash: build.codeHash },
+      });
       return { status: "failed", version, error: message };
     };
     const fuse = macos.asarIntegrityFuse(app);
@@ -360,8 +373,11 @@ export async function apply(app, features, { auto = false, log = console.log, se
       appliedAt: new Date().toISOString(),
       originalSha256: originalSha,
       lastError: null,
+      failedFor: null,
     });
-    const running = macos.runningProcesses(app).length > 0;
+    // T3 Code's main process started before the new archive: it runs the old code. Leftover helpers
+    // of a closed T3 Code don't count (the same test as status and the automatic restart).
+    const running = runsOldCode(mainProcess(app, macos.processTable()), fs.statSync(app.asar).mtimeMs);
     const updated = state.version !== undefined && state.version !== version;
     return { status: "applied", version, built, skipped, running, updated };
   });

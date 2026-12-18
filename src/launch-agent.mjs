@@ -7,7 +7,8 @@
 // keeps it on the efficiency cores with throttled disk access, and the re-apply after an update took
 // minutes instead of seconds: long enough for the user to reopen T3 Code before the patch landed,
 // and get the unpatched app. The regular two-minute check stays cheap at any priority: it compares
-// the bundle with the last apply and exits without reading the archive (see apply in patcher.mjs).
+// the bundle with the last apply, or with the last failed one, and exits without reading the
+// archive (see apply in patcher.mjs). A failure is tried again only after an update.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "./fs.mjs";
 import os from "node:os";
