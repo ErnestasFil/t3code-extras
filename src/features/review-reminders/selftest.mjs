@@ -372,7 +372,7 @@ export function pageStubs(bindings, t3) {
   if (bindings.draftStore)
     stubs.set(bindings.draftStore, {
       getState: () => ({
-        getComposerDraft: () => ({ prompt: "" }),
+        getComposerDraft: () => t3.composerDraft ?? { prompt: "" },
         setPrompt: (target, text) => t3.prompts.push({ target, text }),
         setDraftThreadContext: (draftId, context) => t3.contexts.push({ draftId, context }),
         setModelSelection: (draftId, selection, options) => (t3.models ??= []).push({ draftId, selection, options }),
@@ -707,6 +707,13 @@ export async function selfTestReviews(patchedSource, plan) {
       assert.equal(client.internals.applyModel("local", "draft-1"), false, "the instance is gone");
       assert.equal(t3.models.length, 1, "T3's default stays");
       t3.providers = saved;
+      // A reused draft where the user picked a model themselves: theirs stays.
+      t3.composerDraft = { prompt: "my prompt", modelSelectionExplicit: true };
+      assert.equal(client.internals.applyModel("local", "draft-1"), false, "the user's pick stays");
+      assert.equal(t3.models.length, 1);
+      t3.composerDraft = null;
+      assert.equal(client.internals.applyModel("local", "draft-1"), true);
+      t3.models.pop();
       report.push("provider: a new thread gets the one chosen in Labs");
     }
 

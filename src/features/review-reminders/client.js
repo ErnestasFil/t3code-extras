@@ -800,7 +800,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     if (!p || !usable(p) || !(Array.isArray(p.models) && p.models.some((m) => m?.slug === want.model))) return null;
     return { instanceId: want.instanceId, model: want.model };
   }
-  // True when the draft got the chosen provider; false leaves T3's default.
+  // True when the draft got the chosen provider; false leaves T3's default (or the user's pick).
   function applyModel(environmentId, draftId) {
     if (!draftId) return false;
     const selection = chosenModel(environmentId);
@@ -808,6 +808,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     try {
       const state = bindings().draftStore?.getState?.();
       if (typeof state?.setModelSelection !== "function") return false;
+      // T3 reuses the project's unsent draft. If the user picked a model in it themselves (T3's
+      // own new-thread code never marks the choice explicit), theirs is kept.
+      if (state.getComposerDraft?.(draftId)?.modelSelectionExplicit === true) return false;
       state.setModelSelection(draftId, selection, { explicit: true });
       return true;
     } catch (error) {
