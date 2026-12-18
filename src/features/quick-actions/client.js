@@ -88,6 +88,21 @@ export function createQuickActionsClient(getPage, flags) {
       () => flags.isEnabled(FEATURE),
     );
 
+  // A thread that Review reminders just made is locked while its setup script runs (the store is
+  // review-reminders/setup-lock-store.js, on globalThis); its actions are off meanwhile. Read
+  // lazily: without Review reminders there is no store, and nothing is ever locked.
+  const lockStore = () => globalThis.__t3xSetupLockStore ?? null;
+  const subscribeLock = (listener) => lockStore()?.subscribe?.(listener) ?? (() => {});
+  const lockVersion = () => lockStore()?.version?.() ?? 0;
+  const useSetupLocked = (threadId, draftId) => {
+    bindings().React.useSyncExternalStore(subscribeLock, lockVersion, lockVersion);
+    try {
+      return Boolean(lockStore()?.get?.(threadId ?? null, draftId ?? null));
+    } catch {
+      return false;
+    }
+  };
+
   const actions = () => getState().actions ?? DEFAULT_ACTIONS;
   const defaultOf = (id) => DEFAULT_ACTIONS.find((a) => a.id === id);
 
@@ -234,13 +249,14 @@ export function createQuickActionsClient(getPage, flags) {
   function QuickActions({ environmentId, threadId, draftId }) {
     const { jsx, jsxs, Section } = bindings();
     const current = useQuickActionsState();
+    const locked = useSetupLocked(threadId, draftId);
     const target = draftId ? draftId : environmentId && threadId ? { environmentId, threadId } : null;
     const threadKey = draftId ?? `${environmentId}/${threadId}`;
     const status = current.status[threadKey];
     const setStatus = (value) => setState({ status: { ...getState().status, [threadKey]: value } });
 
     const run = async (action) => {
-      if (!target || status?.busy) return;
+      if (!target || status?.busy || locked) return;
       setStatus({ busy: true, text: `Sending ${action.label}…` });
       let result;
       try {
@@ -272,11 +288,11 @@ export function createQuickActionsClient(getPage, flags) {
           children: [
             jsx("button", {
               type: "button",
-              disabled: !target || !!status?.busy,
+              disabled: !target || !!status?.busy || locked,
               // Inline: T3 Code's stylesheet only has the utility classes T3 itself uses.
-              style: !target || status?.busy ? { opacity: 0.5 } : undefined,
+              style: !target || status?.busy || locked ? { opacity: 0.5 } : undefined,
               onClick: () => run(action),
-              title: action.prompt,
+              title: locked ? "Running setup… You can use it once it's done." : action.prompt,
               className:
                 "min-w-0 flex-1 truncate rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-accent hover:text-foreground",
               children: action.label,

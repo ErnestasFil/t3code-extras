@@ -17,11 +17,17 @@
 //               `H(mutation, { reportFailure: false })`. With them the client makes T3's own
 //               "prepare pull request thread" (T.gitPreparePullRequestThread), as T3's pull request
 //               checkout does; without them, a new thread asks T3 for a worktree of the branch.
+//   threadCommands (optional) T3's thread commands X of its "Rename thread", H(X.updateMetadata, ...):
+//               a thread made from a row is renamed to the pull request through it (with `mutation`).
 //   checkout    (optional) the scheduler, concurrency and onSettled T3's own pull request actions
 //               pass to that mutation (planCheckoutOptions): read from the chunk that defines it,
 //               they are exports of a shared chunk, so they are imported into the main chunk too.
 //               With them checkouts are serialised per folder and refresh T3's branch state as T3's
 //               own do; without them the client serialises them itself.
+//   setupWatch  (optional) T3's atom registry and terminal atoms, as its terminal drawer reads them
+//               (planSetupWatch), imported into the main chunk too. With them a new thread opens once
+//               the project's setup script has finished in the thread's setup-* terminal; without
+//               them, right after the checkout.
 //   ProjectIcon (optional) the component rendered with JSX props project + fallbackProjects
 //   ReactDOM    (optional) for the hover card's portal (createPortal)
 //
@@ -125,6 +131,7 @@ export function planReviewReminders(source) {
   const factories = new Tally();
   const registries = new Tally();
   const hooks = new Tally();
+  const threadCommands = new Tally();
   const sites = [];
 
   walk.fullAncestor(ast, (node, _state, ancestors) => {
@@ -181,6 +188,15 @@ export function planReviewReminders(source) {
       if (arg?.type === "CallExpression") arg = arg.arguments[0];
       if (getProperty(arg, "title") && getProperty(arg, "type")) toastAdds.add(callee.object.name);
     }
+    // T3's "Rename thread": H(X.updateMetadata, options), X its thread commands.
+    const first = node.arguments[0];
+    if (
+      node.arguments.length === 2 &&
+      isMember(first, "updateMetadata") &&
+      moduleLevel(first.object, ancestors) &&
+      isIdentifier(node.callee)
+    )
+      threadCommands.add(first.object.name);
     // H(mutation, { reportFailure: false }) or H(mutation, v) with v = { reportFailure: false }
     if (
       moduleLevel(callee, ancestors) &&
@@ -249,6 +265,7 @@ export function planReviewReminders(source) {
   bindings.ReactDOM = domNamespaces.top();
   const mutation = { factory: factories.top(), registry: registries.top(), tags: tags.top(), hook: hooks.top() };
   bindings.mutation = Object.values(mutation).every(Boolean) ? mutation : null;
+  bindings.threadCommands = bindings.mutation ? threadCommands.top() : null;
 
   const ns = bindings.jsx;
   const value = site.children.value;
@@ -263,7 +280,7 @@ export function planReviewReminders(source) {
 // The client object, created right after the imports; page bindings are read lazily (getters).
 export function clientPrelude(
   bindings,
-  { clientSource, featureFlagsSource, settingsSource, rulesSource, viewsSource, config },
+  { clientSource, featureFlagsSource, settingsSource, rulesSource, viewsSource, lockStoreSource, config },
 ) {
   const getter = (key, expression) => `get ${key}(){return ${expression ?? "null"}}`;
   const m = bindings.mutation;
@@ -279,6 +296,11 @@ export function clientPrelude(
     getter("ProjectIcon", bindings.ProjectIcon),
     getter("ReactDOM", bindings.ReactDOM),
     getter("useMutation", m ? m.hook : null),
+    // T3's thread commands: their updateMetadata is T3's "Rename thread".
+    getter("threadCommands", bindings.threadCommands),
+    // T3's atom registry and terminal atoms: when a new thread's setup script is done.
+    getter("atomRegistry", bindings.setupWatch?.registry),
+    getter("terminals", bindings.setupWatch?.terminals),
     // T3's preparePullRequestThread, made the way its own pull request actions make it.
     getter(
       "makePrepareMutation",
@@ -293,7 +315,7 @@ export function clientPrelude(
   ].join(",");
   return (
     `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),(${settingsSource})(),` +
-    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)});\n`
+    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)}${lockStoreSource ? `,(${lockStoreSource})` : ""});\n`
   );
 }
 
@@ -438,4 +460,79 @@ export function planCheckoutOptions(archive, mainSource) {
       settled: CHECKOUT_NAMES.settled,
     },
   };
+}
+
+// Where a new thread's setup script runs: T3's terminal metadata (every terminal of an environment,
+// with whether it runs a command now), read from T3's atom registry. T3's terminal drawer reads it so:
+//   R.get(T.metadata({ environmentId: e, input: null }))
+// R (the registry) and T (the terminal atoms) must be imports there, from chunks the main chunk
+// imports too; they are imported into `mainSource` under names of our own. Returns
+// { edits, setupWatch: { registry, terminals } }. Throws "locate: ..." otherwise.
+const SETUP_NAMES = { registry: "__t3xRrRegistry", terminals: "__t3xRrTerminals" };
+export function planSetupWatch(archive, mainSource) {
+  const hits = archive
+    .findScripts(CLIENT_ASSETS, (source) => source.includes(".metadata({environmentId:"))
+    .map((relPath) => archive.readText(relPath));
+  const found = new Map();
+  for (const source of hits) {
+    const ast = parseModule(source);
+    const imports = importsOf(ast);
+    walk.simple(ast, {
+      CallExpression(node) {
+        if (!isMember(node.callee, "get") || !isIdentifier(node.callee.object) || node.arguments.length !== 1) return;
+        const inner = node.arguments[0];
+        if (inner?.type !== "CallExpression" || !isMember(inner.callee, "metadata")) return;
+        if (!isIdentifier(inner.callee.object) || inner.arguments.length !== 1) return;
+        const arg = inner.arguments[0];
+        if (!getProperty(arg, "environmentId") || getProperty(arg, "input")?.value?.type !== "Literal") return;
+        if (getProperty(arg, "input").value.value !== null) return;
+        const registry = imports.get(node.callee.object.name);
+        const terminals = imports.get(inner.callee.object.name);
+        if (!registry || !terminals) return;
+        const key = JSON.stringify([registry, terminals]);
+        found.set(key, { registry, terminals });
+      },
+    });
+  }
+  if (found.size !== 1) fail(`T3's terminal metadata (R.get(T.metadata(...))) found ${found.size}x (need 1)`);
+  const { registry, terminals } = [...found.values()][0];
+  const ast = parseModule(mainSource);
+  const used = moduleBindings(ast);
+  if (Object.values(SETUP_NAMES).some((name) => used.has(name))) fail("our import names are taken");
+  const edits = [];
+  for (const [what, spec] of [
+    ["registry", registry],
+    ["terminals", terminals],
+  ]) {
+    const target = importOf(ast, spec.from);
+    if (!target) fail(`the main chunk doesn't import ${spec.from.split("/").at(-1)}`);
+    const last = target.specifiers.at(-1);
+    edits.push({ start: last.end, end: last.end, text: `,${spec.name} as ${SETUP_NAMES[what]}` });
+  }
+  return { edits, setupWatch: { ...SETUP_NAMES } };
+}
+
+// A module's named imports: local name -> { name, from }.
+function importsOf(ast) {
+  const imports = new Map();
+  for (const node of ast.body)
+    if (node.type === "ImportDeclaration")
+      for (const spec of node.specifiers)
+        if (spec.type === "ImportSpecifier" && spec.imported.type === "Identifier")
+          imports.set(spec.local.name, { name: spec.imported.name, from: node.source.value });
+  return imports;
+}
+
+// The main chunk's import of the chunk file `from` names (named specifiers only), or null.
+function importOf(ast, from) {
+  const file = String(from).split("/").at(-1);
+  return (
+    ast.body.find(
+      (node) =>
+        node.type === "ImportDeclaration" &&
+        String(node.source.value).split("/").at(-1) === file &&
+        node.specifiers.length > 0 &&
+        node.specifiers.every((spec) => spec.type === "ImportSpecifier"),
+    ) ?? null
+  );
 }

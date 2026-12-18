@@ -42,6 +42,11 @@ export function createReviewViews() {
 .t3x-rr-num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--c);flex:none}
 .t3x-rr-m{font-size:11px;color:var(--t3x-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .t3x-rr-thr{color:var(--t3x-info)}
+.t3x-rr-pend{color:var(--t3x-info);display:inline-flex;align-items:center;gap:4px}
+.t3x-rr-spin{width:8px;height:8px;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;animation:t3x-rr-spin .8s linear infinite;flex:none}
+@keyframes t3x-rr-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.t3x-rr-spin{animation:none;border-right-color:currentColor;opacity:.6}}
+.t3x-rr-busy{cursor:progress}
 .t3x-rr-lab{font-size:9.5px;border-radius:4px;padding:0 4px;font-weight:600;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c)}
 .t3x-rr-bar{height:3px;border-radius:2px;background:var(--secondary);margin-top:5px;overflow:hidden}
 .t3x-rr-bar>i{display:block;height:100%;background:var(--c);border-radius:2px}
@@ -108,7 +113,8 @@ export function createReviewViews() {
 
   // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
   //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, author,
-  //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge? }
+  //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge?,
+  //     pending? (a new thread's checkout or setup under way: "Preparing…", "Running setup…") }
   // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
   function row(h, m, style, handlers = {}) {
     const { jsx, jsxs } = h;
@@ -122,10 +128,18 @@ export function createReviewViews() {
       }
       return children.length ? jsxs("div", { className: "t3x-rr-m", children }) : null;
     };
-    const threadMark = m.thread ? span("t3x-rr-thr", "● thread", "thread") : null;
+    const threadMark = m.pending
+      ? jsxs(
+          "span",
+          { className: "t3x-rr-pend", children: [jsx("i", { className: "t3x-rr-spin" }), m.pending] },
+          "pending",
+        )
+      : m.thread
+        ? span("t3x-rr-thr", "● thread", "thread")
+        : null;
     const team = m.tone === "team";
     const timer = m.timer?.short ?? "";
-    const base = `t3x-rr-row t3x-rr-${m.tone}`;
+    const base = `t3x-rr-row t3x-rr-${m.tone}${m.pending ? " t3x-rr-busy" : ""}`;
     // A div with the button role, as T3's own sidebar rows: a <button> can't hold block content.
     const button = (className, children) =>
       jsxs("div", {
@@ -133,6 +147,7 @@ export function createReviewViews() {
         tabIndex: 0,
         className: `${base} ${className}`,
         "data-t3x-review": m.key,
+        ...(m.pending ? { "aria-busy": "true" } : {}),
         onKeyDown: (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
@@ -189,7 +204,7 @@ export function createReviewViews() {
             span("t3x-rr-t t3x-rr-m", [
               `#${m.number}`,
               m.author ? ` · ${m.author}` : "",
-              m.thread ? " · " : "",
+              m.thread || m.pending ? " · " : "",
               threadMark,
             ]),
             team

@@ -347,6 +347,13 @@ export const fakeReact = {
 
 // Stand-ins for T3's page bindings. `t3` records what the client asked T3 to do.
 export function pageStubs(bindings, t3) {
+  // One router, as T3 has: its "new thread" opens the draft through it.
+  const router = {
+    navigate: (to) => {
+      t3.navigations.push(to);
+      return Promise.resolve();
+    },
+  };
   const stubs = new Map([
     [bindings.jsx, { jsx, jsxs: jsx, Fragment: "Fragment" }],
     [bindings.React, fakeReact],
@@ -355,11 +362,12 @@ export function pageStubs(bindings, t3) {
       () => ({
         handleNewThread: async (ref, options) => {
           t3.newThreads.push({ ref, options });
+          await router.navigate({ to: "/draft/$draftId", params: { draftId: "draft-1" } });
           return { draftId: "draft-1", threadId: "thread-new" };
         },
       }),
     ],
-    [bindings.useRouter, () => ({ navigate: (to) => t3.navigations.push(to) })],
+    [bindings.useRouter, () => router],
   ]);
   if (bindings.draftStore)
     stubs.set(bindings.draftStore, {
@@ -383,12 +391,35 @@ export function pageStubs(bindings, t3) {
     stubs.set(bindings.checkout.concurrency, "t3-concurrency");
     stubs.set(bindings.checkout.settled, (result, scope) => (t3.settled ??= []).push({ result, scope }));
   }
+  if (bindings.setupWatch) {
+    // T3's terminal metadata: t3.emitTerminals(list) is what T3's stream would bring.
+    const subscribers = new Set();
+    t3.terminalList = [];
+    t3.emitTerminals = (list) => {
+      t3.terminalList = list;
+      for (const cb of [...subscribers]) cb({ _tag: "Success", value: list });
+    };
+    stubs.set(bindings.setupWatch.registry, {
+      subscribe: (atom, cb, options) => {
+        (t3.watched ??= []).push(atom);
+        subscribers.add(cb);
+        if (options?.immediate) cb({ _tag: "Success", value: t3.terminalList });
+        return () => subscribers.delete(cb);
+      },
+    });
+    stubs.set(bindings.setupWatch.terminals, { metadata: (key) => ({ metadataOf: key }) });
+  }
   const m = bindings.mutation;
   if (m) {
     stubs.set(m.tags, { gitPreparePullRequestThread: "git.preparePullRequestThread" });
     stubs.set(m.registry, { registry: true });
     stubs.set(m.factory, (registry, options) => ({ registry, ...options }));
+    if (bindings.threadCommands) stubs.set(bindings.threadCommands, { updateMetadata: "thread.updateMetadata" });
     stubs.set(m.hook, (mutation) => async (input) => {
+      if (mutation === "thread.updateMetadata") {
+        (t3.renames ??= []).push(input);
+        return { _tag: "Success", value: {} };
+      }
       t3.prepared.push({ mutation, input });
       return { _tag: "Success", value: { branch: "fix/checkout-rounding", worktreePath: "/work/storefront-412" } };
     });
@@ -414,7 +445,10 @@ export async function withPage(fn) {
   const saved = {
     fetch: globalThis.fetch,
     localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+    lockStore: Object.getOwnPropertyDescriptor(globalThis, "__t3xSetupLockStore"),
   };
+  // The setup lock store lives on globalThis: one of its own here, gone afterwards.
+  delete globalThis.__t3xSetupLockStore;
   const data = new Map();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -430,10 +464,14 @@ export async function withPage(fn) {
     globalThis.fetch = saved.fetch;
     if (saved.localStorage) Object.defineProperty(globalThis, "localStorage", saved.localStorage);
     else delete globalThis.localStorage;
+    if (saved.lockStore) Object.defineProperty(globalThis, "__t3xSetupLockStore", saved.lockStore);
+    else delete globalThis.__t3xSetupLockStore;
   }
 }
 
 const newT3 = () => ({ newThreads: [], navigations: [], prompts: [], contexts: [], toasts: [], prepared: [] });
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+const draftOpened = (t3) => t3.navigations.some((n) => n?.to === "/draft/$draftId");
 
 // A made-up sidebar: one T3 project with review time, one thread on another PR's branch.
 export function fakeSidebar() {
@@ -568,7 +606,7 @@ export async function selfTestReviews(patchedSource, plan) {
       { to: "/$environmentId/$threadId", params: { environmentId: "local", threadId: "t1" } },
     ]);
     rows[1].props.onClick({});
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
     assert.equal(t3.newThreads.length, 1);
     assert.deepEqual(t3.newThreads[0].ref, { environmentId: "local", projectId: "p1" });
     if (plan.bindings.mutation) {
@@ -580,6 +618,33 @@ export async function selfTestReviews(patchedSource, plan) {
         threadId: "thread-new",
       });
       assert.equal(t3.contexts[0]?.context.worktreePath, "/work/storefront-412");
+      // The new thread opens at once.
+      assert.ok(draftOpened(t3), "opened at once");
+      if (plan.bindings.setupWatch) {
+        // The setup script runs in the thread's terminal: the thread is locked until it's done.
+        const locks = client.internals.lockStore();
+        assert.ok(locks, "the lock store");
+        assert.deepEqual(t3.watched?.[0], { metadataOf: { environmentId: "local", input: null } });
+        t3.emitTerminals([
+          { threadId: "thread-new", terminalId: "setup-install", status: "running", hasRunningSubprocess: true },
+        ]);
+        await tick();
+        assert.ok(locks.get("thread-new"), "locked while the setup script runs");
+        assert.match(textOf(Reviews(sidebar)), /Running setup…/, "the row says so");
+        const opened = t3.navigations.length;
+        rows[1].props.onClick({});
+        await tick();
+        assert.equal(t3.newThreads.length, 1, "a second click meanwhile makes no second thread");
+        assert.equal(t3.prepared.length, 1);
+        assert.deepEqual(t3.navigations.slice(opened), [{ to: "/draft/$draftId", params: { draftId: "draft-1" } }]);
+        t3.emitTerminals([
+          { threadId: "thread-new", terminalId: "setup-install", status: "exited", hasRunningSubprocess: false },
+        ]);
+        await tick();
+        assert.equal(locks.get("thread-new"), null, "unlocked once the setup script is done");
+        assert.doesNotMatch(textOf(Reviews(sidebar)), /Running setup…/);
+        report.push("setup: the new thread is locked until its setup script is done");
+      } else await tick();
       if (plan.bindings.checkout) {
         // T3's own options: serialised per folder, the branch state refreshed when it's done.
         const made = t3.prepared[0].mutation;
@@ -591,6 +656,35 @@ export async function selfTestReviews(patchedSource, plan) {
       }
     } else assert.deepEqual(t3.newThreads[0].options, { branch: "fix/checkout-rounding", envMode: "worktree" });
     report.push("open and new thread: ok");
+
+    // Once T3 has made the thread (named "pnpm" from its setup terminal, say), it gets the pull
+    // request's title, through T3's "Rename thread"; and it still matches the pull request.
+    if (plan.bindings.mutation && plan.bindings.threadCommands) {
+      const made = {
+        id: "thread-new",
+        environmentId: "local",
+        projectId: "p1",
+        title: "pnpm",
+        branch: "fix/checkout-rounding",
+        worktreePath: "/work/storefront-412",
+      };
+      Reviews({ ...sidebar, threads: [...sidebar.threads, { ...made, titleRegeneration: { requestId: "r" } }] });
+      await tick();
+      assert.equal(t3.renames, undefined, "not while T3 names it itself");
+      Reviews({ ...sidebar, threads: [...sidebar.threads, made] });
+      await tick();
+      assert.deepEqual(t3.renames, [
+        { environmentId: "local", input: { threadId: "thread-new", title: "#412 Fix checkout rounding" } },
+      ]);
+      const renamed = { ...sidebar, threads: [...sidebar.threads, { ...made, title: "#412 Fix checkout rounding" }] };
+      const row = elements(Reviews(renamed)).find((e) => e.props?.["data-t3x-review"]?.endsWith("/pull/412"));
+      t3.navigations.length = 0;
+      row.props.onClick({});
+      assert.deepEqual(t3.navigations, [
+        { to: "/$environmentId/$threadId", params: { environmentId: "local", threadId: "thread-new" } },
+      ]);
+      report.push("title: a new thread is named after the pull request");
+    }
 
     // Pop-ups: the first answer only takes note; a new request afterwards pops up once.
     client.internals.notifyChanges();
