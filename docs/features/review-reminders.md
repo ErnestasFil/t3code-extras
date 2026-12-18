@@ -297,6 +297,9 @@ projects it covers.
 - **My PRs**: My PRs for this repository.
 - **New thread provider**: see above.
 
+These settings line up from row to row, also when they wrap onto a second line in a narrow window. A long
+provider name is cut short; point at it to see all of it.
+
 New repositories get the defaults, with no restart (the extras settings reload their list every 30 seconds). The settings of a
 repository you haven't had for 30 days are removed. Settings saved by earlier versions are kept as they are.
 

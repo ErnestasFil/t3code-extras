@@ -821,13 +821,13 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       });
     return options;
   }
-  function providerSelect({ state, first, label, onPick }) {
+  function providerSelect({ state, first, label, title = label, onPick }) {
     const { value, missing } = state;
     return dropdown({
       value,
       options: providerOptions({ state, first }),
       label,
-      title: label,
+      title,
       invalid: missing,
       placeholder: "Search providers and models…",
       className: "t3x-x-provider",
@@ -855,13 +855,18 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   }
   function RepoProviderSelect({ prefs, repo }) {
     const state = repoProviderState(prefs, repo);
+    const defaultText = `Default (${state.global.text})`;
+    // The trigger has the same width in every row and cuts a long name: the tooltip has all of it.
+    const shown =
+      state.value === "" ? defaultText : state.value === "t3" ? T3_DEFAULT : choiceName(state.saved, state.providers);
     return providerSelect({
       state,
       first: [
-        ["", `Default (${state.global.text})`],
+        ["", defaultText],
         ["t3", T3_DEFAULT],
       ],
       label: `New thread provider for ${repo}`,
+      title: shown,
       onPick: (picked) => reviewSettings.setProject(repo, { model: picked === "" ? undefined : picked }),
     });
   }
@@ -885,7 +890,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       jsxs(
         "div",
         {
-          className: "t3x-x-field",
+          className: `t3x-x-field t3x-x-col-${id}`,
           "data-t3code-extras-review-field": id,
           children: [
             jsx("span", { className: "t3x-x-label", children: label }),
@@ -914,7 +919,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       className: e.enabled ? undefined : "t3x-x-off",
       "data-t3code-extras-review-project": key,
       children: jsxs("div", {
-        className: `t3x-rr t3x-x-fields${e.enabled ? "" : " t3x-x-fields-off"}`,
+        className: `t3x-rr t3x-x-fields t3x-x-cols${e.enabled ? "" : " t3x-x-fields-off"}`,
         children: [
           field(
             "interval",
@@ -1616,6 +1621,14 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--foreground)}
 .t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
 .t3x-x-off .t3x-x-repo{opacity:.6}
+.t3x-x-cols .t3x-x-field{flex:0 0 auto;max-width:100%}
+.t3x-x-cols .t3x-x-col-interval{width:13rem;flex-wrap:wrap}
+.t3x-x-cols .t3x-x-col-interval .t3x-rr-min{flex-wrap:wrap}
+.t3x-x-cols .t3x-x-col-mine{width:5.5rem}
+.t3x-x-cols .t3x-x-col-provider{flex:0 1 auto;flex-wrap:wrap;min-width:0}
+.t3x-x-cols .t3x-x-col-provider .t3x-pk{display:inline-flex;min-width:0;max-width:100%}
+.t3x-x-cols .t3x-x-col-provider .t3x-pk-trigger,.t3x-x-cols select.t3x-x-provider{width:15rem;min-width:0;max-width:100%}
+.t3x-x-fields-off .t3x-x-col-provider>.t3x-x-label{opacity:.5}
 @media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
 `;
 
