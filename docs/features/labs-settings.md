@@ -44,6 +44,8 @@ their own to the sidebar, which would mean changing T3 Code's navigation.
 - A feature this T3 Code version couldn't get shows as unavailable: its switch is off and disabled, with "Not
   added to this T3 Code version". The [`status` command](../../README.md#troubleshooting) says why.
 - T3 Code Extras has no switch of its own, so it can't hide itself.
+- A setting with many choices (**New thread provider**) is a dropdown in T3 Code's own style, with a search field.
+  It follows T3 Code's light or dark theme.
 
 ## Where the settings are kept
 
@@ -57,5 +59,8 @@ their own to the sidebar, which would mean changing T3 Code's navigation.
 - The settings are per Mac. They are not synced to other machines.
 - **Restart T3 Code automatically** works only in the T3 Code desktop app. If it is on but the background job is
   missing, the row says so: run the [install command](../../README.md#install) again.
+- The dropdowns are drawn by the extras, styled with T3 Code's colours: T3 Code's own select has no search, and its
+  searchable model picker can't be reused on this page. If the dropdown can't be shown, a plain system list with
+  the same choices is used.
 
 [Back to README](../../README.md)
