@@ -19,3 +19,9 @@ body:
     attributes:
       label: Alternatives
       description: Anything you tried or considered instead.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to open a pull request for this (see CONTRIBUTING.md and docs/design.md).

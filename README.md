@@ -25,7 +25,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 
 [Features](#features) · [Install](#install) · [Settings](#settings) · [Updating](#updating) ·
 [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) · [Compatibility](#compatibility) ·
-[Development](#development) · [License](#license)
+[Development](#development) · [Contributing](#contributing) · [License](#license)
 
 ## Features
 
@@ -197,8 +197,11 @@ npm run build     # dist/t3code-extras.mjs, the release bundle
 `node bin/t3code-extras.mjs <command> [--app <path>]` runs the tool from a checkout, optionally against a test copy
 of the app.
 
-Bugs and ideas: [issues](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) (see
-[CONTRIBUTING.md](CONTRIBUTING.md)). Security reports: [SECURITY.md](SECURITY.md).
+## Contributing
+
+Bugs and ideas: [issues](https://github.com/ErnestasFil/t3code-extras/issues/new/choose). Pull requests from forks
+are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md) (setup, checks, rules for patches) and the
+[design guidelines](docs/design.md) for UI changes. Security reports: [SECURITY.md](SECURITY.md).
 
 ## License
 

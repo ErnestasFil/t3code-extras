@@ -36,8 +36,9 @@ body:
   - type: input
     id: t3-version
     attributes:
-      label: T3 Code Nightly version
+      label: T3 Code Nightly version and build
       description: T3 Code → About T3 Code.
+      placeholder: 0.1.17-nightly, build 6373
     validations:
       required: true
   - type: input
@@ -56,7 +57,16 @@ body:
         Run this in Terminal (change the app name or path if yours differs, e.g. `~/Applications/…`) and paste the output:
 
         `ELECTRON_RUN_AS_NODE=1 "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)" ~/.t3code-extras/t3code-extras.mjs status`
+
+        With Node.js 22+ installed, `node ~/.t3code-extras/t3code-extras.mjs status` does the same.
       render: text
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots
+      description: For something that looks wrong. Drag images here; say whether T3 Code uses the light or the dark theme.
   - type: textarea
     id: logs
     attributes:

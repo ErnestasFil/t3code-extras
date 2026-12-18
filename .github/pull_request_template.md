@@ -1,23 +1,33 @@
-<!-- Use bullet points when possible instead of a wall of text. -->
+<!-- Title: "Area: what changes for the user", e.g. "Reviews: a clear chevron shows whether a section is open or collapsed". It becomes the line in the release notes. See CONTRIBUTING.md. -->
 
-## Changes
+## What and why
 
-<!-- What problem are we solving? -->
-<!-- Why this approach? -->
-<!-- Any other approaches that were rejected? -->
+<!-- What problem does this solve, and why this approach? Bullet points are fine. -->
 
-<!-- If the change is visible in T3 Code, include screenshots. -->
+## How it was tested
 
-## How did you test this code?
+- [ ] `npm test`
+- [ ] `npm run lint`
+- [ ] `npm run test:app` against these T3 Code Nightly builds (version and build number):
+- [ ] Applied to a copy of T3 Code and checked by hand (`node bin/t3code-extras.mjs apply --app <copy>`)
 
-<!-- Briefly describe the steps you took. -->
+<!-- Anything else you tried, and what you couldn't test. -->
+
+## Screenshots
+
+<!-- For a visible change: light and dark theme. No private data (accounts, repositories, prompts, tokens). -->
+
+| Light | Dark |
+| ----- | ---- |
+|       |      |
 
 ## Checklist
 
-- [ ] **Self-review:** I reviewed my own code.
-- [ ] **Readable:** names say what things are; comments explain why, not what.
-- [ ] **Code hygiene:** no `console.log` debugging, commented-out code or leftovers.
-- [ ] **Tests:** `npm test` passes; new logic has tests, including edge cases.
-- [ ] **Real app:** I applied the patch to a copy of T3 Code and checked it (`npm run test:app` when it touches patch sites).
-- [ ] **Safe by default:** if T3 Code changed and a patch site can't be found, the feature is skipped and the app is left working.
-- [ ] **No secrets or personal data:** no tokens, user paths, account names or private prompts.
+- [ ] One feature or fix; no unrelated changes.
+- [ ] Docs updated: `docs/features/<feature>.md`, the README if a feature or setting changed, `docs/how-it-works.md`
+      if network use or stored data changed.
+- [ ] UI follows [docs/design.md](https://github.com/ErnestasFil/t3code-extras/blob/main/docs/design.md): T3's components and CSS variables, SVG icons, light
+      and dark.
+- [ ] Every patch site is located by stable anchors, found exactly once, self-tested, and skipped gracefully (T3
+      keeps working, `plan`/`status` say why) when a T3 build changes.
+- [ ] New logic has unit tests; no secrets, personal data, `console.log` debugging or commented-out code.
