@@ -91,8 +91,8 @@ lists each failed rule and how to fix it in the job summary. Run it before openi
 node scripts/pr-rules.mjs --title "Reviews: …" --body-file description.md   # compares with origin/main
 ```
 
-- **Title (checked)** = the line in the release notes (the squash commit's subject): `Area: what changes for the
-user`, in plain words.
+- **Title (checked)** = the line in the release notes (the squash commit's subject):
+  `Area: what changes for the user`, in plain words.
   - The area is one of `Reviews`, `Labs`, `Usage`, `Quick actions`, `Updates`, `Settings`, `Install`,
     `Patcher`, `Docs`, `README`, `CI`, `Release`, `Security`. A new area goes in `AREAS` in
     `scripts/pr-rules.mjs` and in this list.
@@ -140,5 +140,12 @@ user`, in plain words.
   `scripts/design-lint.mjs` fails until the maintainer has reviewed it and added the `ci-change-reviewed` label.
   The check runs the base branch's copy of its script, but GitHub takes the workflow file from the pull request,
   so a pull request can't change the script without changing the workflow, which the maintainer reviews.
+- **Approval labels are one-shot per head commit.** `no-docs-needed` and `ci-change-reviewed` approve the
+  commits the maintainer reviewed, not later ones. After a passing run the workflow removes them, and the check
+  keeps passing for that head because the pull request's timeline shows the maintainer (write, maintain or admin
+  access) added the label after the latest push. Any new push needs a fresh approval: the maintainer adds the
+  label again. A label someone other than the workflow removes is withdrawn. On a pull request from a fork the
+  workflow can't remove labels; the job summary says so, and the maintainer removes them by hand. The job summary
+  shows each approval as "Approved by @user at time for commit; label removed".
 - **UI code** follows the [design guidelines](docs/design.md); the design lint in `npm run lint` checks the icons.
 - **Comments** explain why, not what. No commented-out code, no debugging `console.log`.

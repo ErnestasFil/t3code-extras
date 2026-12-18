@@ -1,31 +1,42 @@
 name: PR rules
 
 # Checks every pull request against the rules in CONTRIBUTING.md (scripts/pr-rules.mjs): title,
-# description, screenshots, docs with code, no AI attribution. Runs again when the title, the
-# description or the labels change.
+# description, screenshots, docs with code, no AI attribution, CI changes reviewed. Runs again when
+# the title, the description or the labels change.
 #
 # Safe for pull requests from forks: `pull_request` (never `pull_request_target` or
-# `workflow_run`), so a fork's run waits for the maintainer's approval like every other workflow,
-# and the token can only read. The check runs the base branch's copy of the script. GitHub takes
-# this workflow file from the pull request, though, so a pull request can't change the script
-# without changing the workflow, which the maintainer reviews: the script fails on a change to
-# either (or to the design lint) until the maintainer adds the "ci-change-reviewed" label.
+# `workflow_run`), so a fork's run waits for the maintainer's approval like every other workflow.
+# The check runs the base branch's copy of the script with a read-only token. GitHub takes this
+# workflow file from the pull request, though, so a pull request can't change the script without
+# changing the workflow, which the maintainer reviews: the script fails on a change to either (or
+# to the design lint) until the maintainer adds the "ci-change-reviewed" label.
+#
+# Approval labels are one-shot per head commit: after a passing run, `remove-approval-labels`
+# removes the ones it used. The run that removal starts still passes, because the script also
+# counts a label a maintainer added after the latest push (from the issue timeline).
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 concurrency:
   group: pr-rules-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # Don't cancel a run that is removing labels; a newer run waits for it instead.
+  cancel-in-progress: false
 
 jobs:
   rules:
     name: PR rules
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      # The head commit's runs tell when it was pushed (for approvals).
+      actions: read
+    outputs:
+      remove-labels: ${{ steps.check.outputs.remove-labels }}
+      approvals: ${{ steps.check.outputs.approvals }}
     steps:
       # The merge commit and its parents: HEAD^1 is the base branch.
       - uses: actions/checkout@v4
@@ -42,10 +53,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      # No `npm ci`: the script has no dependencies. Title, description, labels, files and commits
-      # come from the GitHub API, so a re-run sees the current ones.
+      # No `npm ci`: the script has no dependencies. Title, description, labels, files, commits and
+      # the timeline come from the GitHub API, so a re-run sees the current ones.
       - name: Check the pull request
+        id: check
         run: node scripts/pr-rules.mjs
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
+  # Removes the approval labels a passing run used. No checkout and no code from the pull request:
+  # only `gh api` with the event's pull request number. A fork's token can't write, so there the
+  # labels stay and the summary says so. Never fails the check.
+  remove-approval-labels:
+    name: Remove approval labels
+    needs: rules
+    if: needs.rules.outputs.remove-labels != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          LABELS: ${{ needs.rules.outputs.remove-labels }}
+          APPROVALS: ${{ needs.rules.outputs.approvals }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          echo "## Approval labels" >> "$GITHUB_STEP_SUMMARY"
+          for label in ${LABELS//,/ }; do
+            who=$(jq -r --arg l "$label" '.[$l] // empty | "Approved by @\(.by) at \(.at) for \(.sha)"' <<<"$APPROVALS" || true)
+            who=${who:-"On the pull request"}
+            if [ "$FORK" = "true" ]; then
+              echo "- \`$label\`: $who; label left in place: fork PR, remove it by hand" >> "$GITHUB_STEP_SUMMARY"
+            elif gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/$label" >/dev/null 2>"$RUNNER_TEMP/err"; then
+              echo "- \`$label\`: $who; label removed" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Couldn't remove $label: $(head -c 200 "$RUNNER_TEMP/err")"
+              echo "- \`$label\`: $who; label left in place: no permission to remove it, remove it by hand" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done

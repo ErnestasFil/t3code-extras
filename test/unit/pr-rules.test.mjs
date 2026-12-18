@@ -9,6 +9,9 @@ import {
   checkDocs,
   checkScreenshots,
   checkTitle,
+  approvalsFromTimeline,
+  headPushedAt,
+  labelsToRemove,
   renderSummary,
   sections,
   workflowCommand,
@@ -211,4 +214,111 @@ test("workflow commands are escaped", () => {
     "::error title=PR rules%3A a%2C b::50%25 done%0D%0A::warning::x",
   );
   assert.equal(workflowCommand("warning", {}, "plain"), "::warning::plain");
+});
+
+// Approval labels: one-shot per head commit.
+const SHA = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567";
+const maintainers = new Set(["maintainer"]);
+const labeled = (at, by = "maintainer", name = "ci-change-reviewed") => ({
+  event: "labeled",
+  created_at: at,
+  actor: { login: by },
+  label: { name },
+});
+const unlabeled = (at, by = "github-actions[bot]", name = "ci-change-reviewed") => ({
+  event: "unlabeled",
+  created_at: at,
+  actor: { login: by },
+  label: { name },
+});
+const committed = (date) => ({ event: "committed", committer: { date } });
+const approvals = (timeline, runs = [{ created_at: "2026-12-18T10:00:00Z" }]) =>
+  approvalsFromTimeline({ timeline, pushedAt: headPushedAt({ runs, timeline }), maintainers, headSha: SHA });
+
+test("the head's push time: the first run for the head, force pushes and commit dates, the latest of them", () => {
+  const runs = [{ created_at: "2026-12-18T10:05:00Z" }, { created_at: "2026-12-18T10:00:00Z" }];
+  assert.equal(headPushedAt({ runs }), Date.parse("2026-12-18T10:00:00Z"));
+  const forced = { event: "head_ref_force_pushed", created_at: "2026-12-18T11:00:00Z" };
+  assert.equal(headPushedAt({ runs, timeline: [forced] }), Date.parse("2026-12-18T11:00:00Z"));
+  assert.equal(
+    headPushedAt({ timeline: [committed("2026-12-18T09:00:00Z")] }),
+    Date.parse("2026-12-18T09:00:00Z"),
+    "a commit dated later than any run",
+  );
+  assert.equal(headPushedAt({}), null);
+});
+
+test("approval: a maintainer's label added after the latest push approves the head", () => {
+  assert.deepEqual(approvals([committed("2026-12-18T09:59:00Z"), labeled("2026-12-18T10:10:00Z")]), {
+    "ci-change-reviewed": { by: "maintainer", at: "2026-12-18T10:10:00Z", sha: SHA },
+  });
+});
+
+test("approval: a label added before a later push doesn't count", () => {
+  assert.deepEqual(approvals([labeled("2026-12-18T09:30:00Z")]), {}, "before the head's first run");
+  const forced = { event: "head_ref_force_pushed", created_at: "2026-12-18T10:20:00Z" };
+  assert.deepEqual(approvals([labeled("2026-12-18T10:10:00Z"), forced]), {}, "before a force push");
+});
+
+test("approval: still counts after the workflow's bot removed the label, not after a person did", () => {
+  const removedByBot = approvals([labeled("2026-12-18T10:10:00Z"), unlabeled("2026-12-18T10:11:00Z")]);
+  assert.equal(removedByBot["ci-change-reviewed"].by, "maintainer");
+  assert.deepEqual(
+    approvals([labeled("2026-12-18T10:10:00Z"), unlabeled("2026-12-18T10:12:00Z", "maintainer")]),
+    {},
+    "withdrawn by hand",
+  );
+  const again = approvals([
+    labeled("2026-12-18T10:10:00Z"),
+    unlabeled("2026-12-18T10:12:00Z", "maintainer"),
+    labeled("2026-12-18T10:15:00Z"),
+  ]);
+  assert.equal(again["ci-change-reviewed"].at, "2026-12-18T10:15:00Z");
+});
+
+test("approval: a label added by someone without write access, or another label, is ignored", () => {
+  assert.deepEqual(approvals([labeled("2026-12-18T10:10:00Z", "contributor")]), {});
+  assert.deepEqual(approvals([labeled("2026-12-18T10:10:00Z", "maintainer", "bug")]), {});
+  assert.deepEqual(approvals([labeled("2026-12-18T10:10:00Z")], []), {}, "no push time known: no timeline approval");
+  const docs = approvals([labeled("2026-12-18T10:10:00Z", "maintainer", "no-docs-needed")]);
+  assert.deepEqual(Object.keys(docs), ["no-docs-needed"]);
+});
+
+test("the run after the bot removed the labels passes on the timeline's approvals", () => {
+  const files = ["scripts/pr-rules.mjs", "src/features/usage/aggregator.mjs"];
+  const input = { title: "CI: approval labels last one push", body: filled, files };
+  const withLabels = checkAll({ ...input, labels: ["ci-change-reviewed", "no-docs-needed"] });
+  assert.ok(withLabels.every((r) => r.ok));
+  assert.deepEqual(labelsToRemove(withLabels, ["ci-change-reviewed", "no-docs-needed", "bug"]), [
+    "ci-change-reviewed",
+    "no-docs-needed",
+  ]);
+  // The unlabeled run: the labels are gone, the timeline still approves this head.
+  const timeline = [
+    labeled("2026-12-18T10:10:00Z"),
+    labeled("2026-12-18T10:10:05Z", "maintainer", "no-docs-needed"),
+    unlabeled("2026-12-18T10:12:00Z"),
+    unlabeled("2026-12-18T10:12:01Z", "github-actions[bot]", "no-docs-needed"),
+  ];
+  const fromTimeline = approvals(timeline);
+  const after = checkAll({ ...input, labels: [], approvals: fromTimeline });
+  assert.ok(
+    after.every((r) => r.ok),
+    after.flatMap((r) => r.problems).join(" "),
+  );
+  assert.deepEqual(labelsToRemove(after, []), [], "nothing left to remove");
+  const summary = renderSummary(after, { labels: [], approvals: fromTimeline });
+  assert.match(summary, /`ci-change-reviewed`: Approved by @maintainer at 2026-12-18T10:10:00Z for 0a1b2c3d/);
+  // A new push: the old approval is gone and the rule fails again.
+  const pushed = approvals(timeline, [{ created_at: "2026-12-18T10:30:00Z" }]);
+  assert.deepEqual(pushed, {});
+  assert.equal(
+    checkAll({ ...input, labels: [], approvals: pushed }).every((r) => r.ok),
+    false,
+  );
+});
+
+test("a failing run removes no labels", () => {
+  const results = checkAll({ title: "nope", body: filled, labels: ["ci-change-reviewed"] });
+  assert.deepEqual(labelsToRemove(results, ["ci-change-reviewed"]), []);
 });

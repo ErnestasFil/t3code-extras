@@ -12,6 +12,12 @@
 // from the pull request. So a pull request can't change the script without changing the workflow,
 // which the maintainer reviews: a change to either (or to the design lint) fails the "CI changes
 // reviewed" rule until the maintainer adds the CI_REVIEWED_LABEL.
+//
+// Approval labels (APPROVAL_LABELS) are one-shot per head commit. A label counts when it is on the
+// pull request now, or when the issue timeline shows a maintainer (write, maintain or admin access)
+// added it after the latest push and no one but the workflow's bot removed it since. After a
+// passing run, the workflow removes the labels it used, so the next push needs a fresh approval and
+// the run that the removal starts still passes.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -39,6 +45,10 @@ export const MAX_TITLE_LENGTH = 90;
 // Labels only the maintainer can set (contributors can't label their own pull requests).
 export const NO_DOCS_LABEL = "no-docs-needed";
 export const CI_REVIEWED_LABEL = "ci-change-reviewed";
+// Labels that approve something for the current head; a new maintainer-approval label goes here too.
+export const APPROVAL_LABELS = [NO_DOCS_LABEL, CI_REVIEWED_LABEL];
+// The workflow's token; its removal of a label doesn't withdraw an approval.
+export const WORKFLOW_BOT = "github-actions[bot]";
 
 // Names whose capitals don't make a title Title Case. Add a name here when a title needs it.
 export const NAMES = [
@@ -248,18 +258,59 @@ export function checkCiChanges(files, labels) {
   );
 }
 
-export function checkAll({ title, body, labels = [], files = [], commits = [] }) {
+// When the pull request's head was last pushed (ms), as late as the evidence allows: the first
+// workflow run for the head commit (created at its push), force pushes, and commit dates. Null when
+// nothing tells, and then only labels on the pull request now approve anything.
+export function headPushedAt({ runs = [], timeline = [] }) {
+  const times = [];
+  const runTimes = runs.map((r) => Date.parse(r.created_at)).filter(Number.isFinite);
+  if (runTimes.length) times.push(Math.min(...runTimes));
+  for (const e of timeline) {
+    if (e.event === "head_ref_force_pushed") times.push(Date.parse(e.created_at));
+    if (e.event === "committed") times.push(Date.parse(e.committer?.date));
+  }
+  const known = times.filter(Number.isFinite);
+  return known.length ? Math.max(...known) : null;
+}
+
+// Approvals for the current head from the issue timeline: { label: { by, at, sha } } for each
+// approval label a maintainer added after `pushedAt` and that no one but WORKFLOW_BOT removed since.
+export function approvalsFromTimeline({ timeline = [], pushedAt, maintainers, headSha, labels = APPROVAL_LABELS }) {
+  const approvals = {};
+  if (pushedAt == null) return approvals;
+  const events = timeline
+    .filter((e) => (e.event === "labeled" || e.event === "unlabeled") && labels.includes(e.label?.name))
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  for (const e of events) {
+    const name = e.label.name;
+    const by = e.actor?.login;
+    if (e.event === "labeled" && Date.parse(e.created_at) > pushedAt && maintainers.has(by)) {
+      approvals[name] = { by, at: e.created_at, sha: headSha };
+    } else if (e.event === "unlabeled" && by !== WORKFLOW_BOT) {
+      delete approvals[name];
+    }
+  }
+  return approvals;
+}
+
+// The approval labels to remove after a run: those on the pull request now, if every rule passed.
+export function labelsToRemove(results, labels) {
+  return results.every((r) => r.ok) ? labels.filter((l) => APPROVAL_LABELS.includes(l)) : [];
+}
+
+export function checkAll({ title, body, labels = [], approvals = {}, files = [], commits = [] }) {
+  const approved = [...labels, ...Object.keys(approvals)];
   return [
     checkTitle(title),
     checkBody(body),
     checkScreenshots(body, files),
-    checkDocs(files, labels),
+    checkDocs(files, approved),
     checkAttribution(body, commits),
-    checkCiChanges(files, labels),
+    checkCiChanges(files, approved),
   ];
 }
 
-export function renderSummary(results) {
+export function renderSummary(results, { labels = [], approvals = {} } = {}) {
   const failed = results.filter((r) => !r.ok);
   const lines = [failed.length ? `## PR rules: ${failed.length} failed` : "## PR rules: all passed", ""];
   for (const r of results) {
@@ -267,6 +318,16 @@ export function renderSummary(results) {
     for (const p of r.problems) lines.push(`  - ${p}`);
     if (!r.ok) lines.push(`  - How to fix: ${r.fix}`);
     for (const n of r.notes) lines.push(`  - Note: ${n}`);
+  }
+  const used = APPROVAL_LABELS.filter((l) => labels.includes(l) || approvals[l]);
+  if (used.length) lines.push("", "Approvals:");
+  for (const label of used) {
+    const a = approvals[label];
+    lines.push(
+      a
+        ? `- \`${label}\`: Approved by @${a.by} at ${a.at} for ${a.sha}`
+        : `- \`${label}\`: on the pull request (not added by a maintainer since the latest push)`,
+    );
   }
   lines.push("", 'The rules are in CONTRIBUTING.md, under "Pull request rules".');
   return lines.join("\n") + "\n";
@@ -285,7 +346,7 @@ export function workflowCommand(command, properties, message) {
 
 const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 
-function fromGitHub(repo, number) {
+function fromGitHub(repo, number, headSha) {
   const api = (path) => JSON.parse(run("gh", ["api", path]));
   const pages = (path, jq) =>
     run("gh", ["api", "--paginate", path, "--jq", jq])
@@ -293,10 +354,12 @@ function fromGitHub(repo, number) {
       .filter(Boolean)
       .map((l) => JSON.parse(l));
   const pr = api(`repos/${repo}/pulls/${number}`);
+  const sha = headSha || pr.head.sha;
   return {
     title: pr.title,
     body: pr.body ?? "",
     labels: pr.labels.map((l) => l.name),
+    approvals: approvalsFromGitHub(repo, number, sha, { api, pages }),
     files: pages(`repos/${repo}/pulls/${number}/files?per_page=100`, ".[] | .filename | tojson"),
     // The commits API lists at most 250 commits; a longer pull request is checked on its first 250.
     commits: pages(
@@ -304,6 +367,47 @@ function fromGitHub(repo, number) {
       ".[] | {sha: .sha, message: .commit.message} | tojson",
     ),
   };
+}
+
+// Approvals from the timeline. Any API failure means no timeline approvals (labels on the pull
+// request still count), never a crash.
+function approvalsFromGitHub(repo, number, sha, { api, pages }) {
+  const attempt = (fn, fallback) => {
+    try {
+      return fn();
+    } catch (error) {
+      console.log(`Approvals: ${String(error.message).split("\n")[0]}`);
+      return fallback;
+    }
+  };
+  const timeline = attempt(
+    () =>
+      pages(
+        `repos/${repo}/issues/${number}/timeline?per_page=100`,
+        ".[] | {event, created_at, actor: {login: .actor.login}, label: {name: .label.name}, committer: {date: .committer.date}} | tojson",
+      ),
+    [],
+  );
+  const runs = attempt(() => api(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`).workflow_runs ?? [], []);
+  const actors = new Set(
+    timeline.filter((e) => e.event === "labeled" && APPROVAL_LABELS.includes(e.label?.name)).map((e) => e.actor?.login),
+  );
+  const maintainers = new Set(
+    [...actors].filter(
+      (login) =>
+        login &&
+        login !== WORKFLOW_BOT &&
+        attempt(
+          // "write" also stands for maintain and for custom roles with write access.
+          () =>
+            ["admin", "write"].includes(
+              api(`repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`).permission,
+            ),
+          false,
+        ),
+    ),
+  );
+  return approvalsFromTimeline({ timeline, pushedAt: headPushedAt({ runs, timeline }), maintainers, headSha: sha });
 }
 
 function fromGit(base) {
@@ -340,7 +444,7 @@ function main(argv) {
   const { PR_NUMBER, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY } = process.env;
   let input;
   if (PR_NUMBER && GITHUB_REPOSITORY) {
-    input = fromGitHub(GITHUB_REPOSITORY, PR_NUMBER);
+    input = fromGitHub(GITHUB_REPOSITORY, PR_NUMBER, process.env.HEAD_SHA);
   } else {
     const args = parseArgs(argv);
     if (args.title === undefined || args.body === undefined) {
@@ -350,7 +454,7 @@ function main(argv) {
     input = { ...args, ...fromGit(args.base ?? "origin/main") };
   }
   const results = checkAll(input);
-  const summary = renderSummary(results);
+  const summary = renderSummary(results, input);
   process.stdout.write(summary);
   if (GITHUB_STEP_SUMMARY) fs.appendFileSync(GITHUB_STEP_SUMMARY, summary);
   if (process.env.GITHUB_ACTIONS) {
@@ -358,6 +462,14 @@ function main(argv) {
       console.log(workflowCommand("error", { title: `PR rules: ${r.rule}` }, `${r.problems.join(" ")} ${r.fix}`));
     }
     for (const n of results.flatMap((r) => r.notes)) console.log(workflowCommand("warning", { title: "PR rules" }, n));
+  }
+  // For the workflow's label removal job: which labels to remove, and who approved them.
+  if (process.env.GITHUB_OUTPUT) {
+    const remove = labelsToRemove(results, input.labels ?? []);
+    fs.appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `remove-labels=${remove.join(",")}\napprovals=${JSON.stringify(input.approvals ?? {})}\n`,
+    );
   }
   process.exitCode = results.every((r) => r.ok) ? 0 : 1;
 }
