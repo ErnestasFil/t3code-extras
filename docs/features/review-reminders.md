@@ -97,11 +97,32 @@ The format is Worky's: a day is `"09:00-17:00"`, several ranges are `"09:00-12:0
 day off.
 
 - The extras settings show which source is in use ("set here", "Worky's VS Code settings" or "the default").
-- The editor in the extras settings has a time zone picker (default: this Mac's zone) and a field per day, Monday to Sunday. It is
-  checked as you type, and saves only when every field is valid. Changes apply right away.
+- **Time zone** is a dropdown like **New thread provider**'s, with a search field. This Mac's zone is first, marked
+  "(this Mac)", then UTC, then every zone under its region (Europe, America, …), each with its UTC offset now
+  (`UTC+2`). Type part of a city or region, with spaces for the underscores (`new york`), or an offset (`utc+2`).
+- A row per day, Monday to Sunday: a switch (off is a day off), then **from** and **to**, two dropdowns of times
+  in 15-minute steps that you can also type into (`17` leaves 17:00 to 17:45). The end times show how long the
+  range is (`8h 30m`). A saved time between the steps (08:50) stays in its place.
+- **+** adds more hours later the same day (a second range, e.g. after a lunch break), **×** removes a range.
+  Switching a day off and on again brings back the hours it had.
+- An end that isn't after its start, or ranges that overlap, are shown in red with what's wrong, and nothing is
+  saved until it's fixed. Changes apply right away otherwise.
+- **Copy Monday to Tue–Fri** gives Tuesday to Friday Monday's hours.
 - **Reset to Worky's settings** (when VS Code has them) or **Reset to default** goes back to the next source.
 - Unknown day names or a week with no working time at all are errors. The default hours are used then.
 - Daylight saving time is handled. Public holidays are not skipped.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/working-hours-dark.png">
+  <img src="../images/working-hours-light.png" width="720" alt="Working hours: the time zone, then a row per day with a switch and from and to times; Monday has two ranges, Friday to Sunday are days off">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/working-hours-time-zone-dark.png">
+  <img src="../images/working-hours-time-zone-light.png" width="720" alt="The time zone dropdown while searching: new york leaves America, New York, UTC-5">
+</picture>
+
+_Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ## The Reviews section
 

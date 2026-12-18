@@ -579,6 +579,18 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.equal(labs.props["data-t3code-extras-hours-source"], "labs");
       assert.match(labs.props.description, /Fri 09:00–12:00, 13:00–15:00 · Asia\/Tokyo\. In use: set here/);
       assert.ok(labs.props.children.props["data-t3code-extras-hours-editor"] !== undefined, "the editor");
+      // The editor: the time zone in the searchable dropdown, a switch and two times per day.
+      const editor = elements(render(labs.props.children));
+      const zonePicker = editor.find((e) => e.props?.["data-t3code-extras-hours-time-zone"] !== undefined);
+      assert.equal(zonePicker?.props.value, "Asia/Tokyo", "the time zone dropdown");
+      assert.ok(zonePicker.props.options.length > 1, "zones to choose from");
+      const fridayStart = editor.find((e) => e.props?.["data-t3code-extras-hours-time"] === "friday:1:start");
+      assert.equal(fridayStart?.props.value, "13:00", "a dropdown per time");
+      fridayStart.props.onChange("16:00");
+      assert.match(getDraft().errors.friday, /Friday ends at 15:00, which isn't after 16:00/);
+      assert.equal(saved().workingHours.friday, "09:00-12:00, 13:00-15:00", "not saved while invalid");
+      const sunday = editor.find((e) => e.props?.["aria-label"] === "Sunday: a working day");
+      assert.equal(sunday?.props.checked, false, "a day off is switched off");
       resetHours();
       assert.equal(saved(), null, "reset: Worky's settings again");
       assert.equal(getDraft(), null);
