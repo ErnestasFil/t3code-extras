@@ -70,21 +70,8 @@ With **Automatically**, three more options say when:
 - If you switched on the earlier **Restart T3 Code automatically** switch, you now have **Automatically** with
   the same timing (3 minutes, any time, one hour). If it was off, you have **Never**.
 
-The row also shows what the background job is doing (made-up times):
-
-| State                                    | The row                                                                                                                                                                                                                                                                      |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Automatically, waiting until you're idle | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-idle-dark.png"><img src="../images/extras-settings-restart-idle.png" width="560" alt="Restart pending since 14:57, waiting until you're idle"></picture>                     |
-| Automatically, outside working hours     | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-window-dark.png"><img src="../images/extras-settings-restart-window.png" width="560" alt="Restart pending since 14:57, waiting until your working hours are over"></picture> |
-| Automatically, between 18:00 and 08:00   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-between-dark.png"><img src="../images/extras-settings-restart-between.png" width="560" alt="Restart pending since 14:57, waiting for 18:00 to 08:00"></picture>              |
-| Automatically, gave up                   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-gaveup-dark.png"><img src="../images/extras-settings-restart-gaveup.png" width="560" alt="Gave up after trying for a day: restart T3 Code to load the new extras"></picture> |
-| Ask first, after Later                   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-ask-dark.png"><img src="../images/extras-settings-restart-ask.png" width="560" alt="Restart pending since 14:57, you chose Later; asking again at 15:57"></picture>          |
-| Never                                    | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-never-dark.png"><img src="../images/extras-settings-restart-never.png" width="560" alt="T3 Code still runs the previous extras: restart it to load the new ones"></picture>  |
-
-The **Ask first** question, drawn as a mock (the real one is a standard macOS dialog with the same text and
-buttons):
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dialog-mock-dark.png"><img src="../images/extras-settings-restart-dialog-mock.png" width="420" alt="Mock of the Ask first dialog: T3 Code (Nightly) needs a restart to load T3 Code Extras, with the buttons Don't ask again, Restart now and Later (the default)"></picture>
+The row also shows what the background job is doing, e.g. "Restart pending since 14:57 — waiting until you're
+idle", "Gave up after trying for a day" or, after **Later**, when it asks again.
 
 How it behaves:
 
