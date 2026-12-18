@@ -248,6 +248,16 @@ opus`). ↑/↓ move, Enter picks, Escape or a click outside closes. The list st
 default**, then one group per provider instance with its models; an instance that is off is greyed out and can't
 be picked.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-dark.png">
+  <img src="../images/new-thread-provider-light.png" width="560" alt="New thread provider: a repository row set to Default, and the global choice open with T3 default and a group per provider instance">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-search-dark.png">
+  <img src="../images/new-thread-provider-search-light.png" width="560" alt="New thread provider while searching: typing claude leaves only that instance's models">
+</picture>
+
 - The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
   leaves the choice to T3 Code.
 - Each repository row has its own **New thread provider**: **Default (…)** follows the global choice (the brackets
