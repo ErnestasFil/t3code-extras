@@ -41,8 +41,12 @@ Only where T3 has nothing to reuse, build it yourself and match T3:
 - Examples in the code: the section chevron in `review-reminders/client.js` (right when collapsed, down when open,
   turning with a short transition) and the pencil in `quick-actions/client.js`.
 - The icon takes its colour from the text around it (`currentColor`), so hover and urgency colours apply to it too.
-- **No Unicode glyphs as icons** (✓ ⟳ ▸ ▾ • ✕). Use an SVG for refresh, check, chevrons and the like. Some older
-  code still has glyphs; replace them when you touch it.
+- **No Unicode glyphs as icons** (✓ ✕ ⟳ ↻ ▸ ▾ › ● ○ • ↳ ★ …). Use an SVG for refresh, check, chevrons and the
+  like. Some older code still has glyphs; replace them when you touch it.
+- `npm run lint` checks this (`scripts/design-lint.mjs`): it fails on those glyphs in the strings of
+  `src/features/**` (not in comments or self-tests). Allowed in text: "…", "→" between two versions or dates,
+  "·" between two details, dashes, "⌘" in a key name. A glyph kept on purpose (e.g. T3's own text, matched
+  verbatim) gets a `design-lint-ignore` comment with the reason, on its line or the line before.
 - A button with only an icon gets a `title` and an `aria-label`.
 
 ## Typography

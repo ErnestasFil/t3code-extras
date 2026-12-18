@@ -15,7 +15,7 @@
 
 ## Screenshots
 
-<!-- For a visible change: light and dark theme. No private data (accounts, repositories, prompts, tokens). -->
+<!-- Every visible state of the change (closed, open, empty, loading, error, …), one row each, light and dark theme: the more the better. Required for a visible change, welcome for anything else (a CI job summary, a command's output). "Not updated" doesn't count. Attach them, don't commit them: drag them in here, or write ![Light, the open section](./open-light.png) and run gh pr edit <number> --body-file <file> --attach './open-light.png#Light, the open section'. Fake data only: made-up repositories, PRs, accounts, provider names and paths. -->
 
 | Light | Dark |
 | ----- | ---- |
@@ -26,6 +26,10 @@
 - [ ] One feature or fix; no unrelated changes.
 - [ ] Docs updated: `docs/features/<feature>.md`, the README if a feature or setting changed, `docs/how-it-works.md`
       if network use or stored data changed.
+- [ ] Screenshots of every visible state in light and dark (the more the better), with fake data only; images in
+      `docs/images/` that show what changed are updated.
+- [ ] No AI attribution lines (`Co-Authored-By:` naming an AI tool, "Generated with …") in the description or
+      commits.
 - [ ] UI follows [docs/design.md](https://github.com/ErnestasFil/t3code-extras/blob/main/docs/design.md): T3's components and CSS variables, SVG icons, light
       and dark.
 - [ ] Every patch site is located by stable anchors, found exactly once, self-tested, and skipped gracefully (T3
