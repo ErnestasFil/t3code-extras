@@ -221,14 +221,15 @@ export async function selfTest(
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
     const { RestartRow, loadTool, saveRestart } = client.internals;
     const mode = (row) => row.props.control.props;
-    assert.equal(mode(RestartRow())["aria-disabled"], true, "disabled until the main process answered");
+    assert.equal(mode(RestartRow()).disabled, true, "disabled until the main process answered");
     await loadTool();
-    assert.equal(mode(RestartRow())["data-value"], "never", "never by default");
+    assert.equal(mode(RestartRow()).value, "never", "never by default");
+    assert.equal(mode(RestartRow()).search, false, "the picker's dropdown, without a search");
     assert.equal(RestartRow().props.children, null, "no timing fields unless it restarts by itself");
     await saveRestart({ restartMode: "auto" });
     assert.equal(service.saved.restartMode, "auto", "saved by the main process");
     const row = RestartRow();
-    assert.equal(mode(row)["data-value"], "auto");
+    assert.equal(mode(row).value, "auto");
     const fields = elements(row.props.children).filter((e) => e.props?.["data-t3code-extras-restart-field"]);
     assert.deepEqual(
       fields.map((e) => e.props["data-t3code-extras-restart-field"]),

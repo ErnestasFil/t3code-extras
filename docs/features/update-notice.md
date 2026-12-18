@@ -62,7 +62,7 @@ With **Automatically**, three more options say when:
 | Keep trying for            | 1 hour, 4 hours or a day                                    | 1 hour   |
 
 - **Outside working hours** uses the working hours of Review reminders (Reviews tab → Schedule). The background job
-  gets a copy whenever they change in Labs or the Updates tab is opened.
+  gets a copy whenever they change in the extras settings or the Updates tab is opened.
 - **Between** uses this Mac's clock and may cross midnight, e.g. 18:00 to 08:00.
 - Outside the window it doesn't check at all. **Keep trying for** counts only time inside the window, added up
   over its openings: with 18:00 to 08:00 and **A day**, it gives up during the second night. Then the row says

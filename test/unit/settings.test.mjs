@@ -192,13 +192,12 @@ test("an error in the section hides only the section", async () => {
 
 const modeOf = (row) => row.props.control.props;
 // A segmented control's choice, clicked.
-const pick = (control, value) =>
-  control.props.children.find((button) => button.props["data-value"] === String(value)).props.onClick();
+const pick = (control, value) => control.props.onChange(String(value));
 
 test("the restart row: disabled without the update service, in a browser, and shows a failed save", async () => {
   const { plan, code } = await buildSettingsPatch(chunk(), { built: ["usage", "quick-actions", "update-notice"] });
   const without = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
-  assert.equal(modeOf(without.RestartRow())["aria-disabled"], true);
+  assert.equal(modeOf(without.RestartRow()).disabled, true);
   assert.match(without.RestartRow().props.status, /Not added to this T3 Code version/);
 
   const { code: full } = await buildSettingsPatch(chunk(), { built: ALL });
@@ -207,7 +206,7 @@ test("the restart row: disabled without the update service, in a browser, and sh
   await withFetch(page, async () => {
     const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
-    assert.equal(modeOf(client.RestartRow())["aria-disabled"], true);
+    assert.equal(modeOf(client.RestartRow()).disabled, true);
     assert.match(client.RestartRow().props.status, /Only in the T3 Code desktop app/);
   });
 
@@ -215,14 +214,14 @@ test("the restart row: disabled without the update service, in a browser, and sh
   await withFetch(service.fetch, async () => {
     const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
-    assert.equal(modeOf(client.RestartRow())["data-value"], "auto", "reads the saved setting");
+    assert.equal(modeOf(client.RestartRow()).value, "auto", "reads the saved setting");
     assert.equal(client.RestartRow().props.status, null);
     const offline = async () => {
       throw new TypeError("fetch failed");
     };
     await withFetch(offline, () => client.saveRestart({ restartMode: "never" }));
     const row = client.RestartRow();
-    assert.equal(modeOf(row)["data-value"], "auto", "back to what is saved");
+    assert.equal(modeOf(row).value, "auto", "back to what is saved");
     assert.match(row.props.status, /Could not save: fetch failed/);
   });
 });
@@ -237,7 +236,7 @@ test("the restart row: an older main process with only the switch is read as Aut
     await withFetch(service.fetch, async () => {
       const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
       await client.loadTool();
-      assert.equal(modeOf(client.RestartRow())["data-value"], mode);
+      assert.equal(modeOf(client.RestartRow()).value, mode);
     });
   }
 });
@@ -256,11 +255,11 @@ test("the restart row: how, then for Automatically the idle time, a time window 
       );
     assert.deepEqual(Object.keys(controls()), ["restartIdleMinutes", "restartWindow", "restartGiveUpHours"]);
     assert.deepEqual(
-      controls().restartIdleMinutes.props.children.map((o) => o.props["data-value"]),
+      controls().restartIdleMinutes.props.options.map((o) => o.value),
       ["3", "5", "10", "30"],
     );
-    assert.equal(controls().restartIdleMinutes.props["data-value"], "3", "today's 3 minutes by default");
-    assert.equal(controls().restartGiveUpHours.props["data-value"], "1", "today's hour by default");
+    assert.equal(controls().restartIdleMinutes.props.value, "3", "today's 3 minutes by default");
+    assert.equal(controls().restartGiveUpHours.props.value, "1", "today's hour by default");
     pick(controls().restartIdleMinutes, 10);
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(service.saved.restartIdleMinutes, 10, "a number, not a string");

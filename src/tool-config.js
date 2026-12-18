@@ -103,7 +103,7 @@ export function createToolConfig(fs, file) {
       // hasOwn, not `in`: keys like __proto__ or toString must not pass.
       if (!valid(key, value)) throw new Error(`invalid setting: ${key}`);
     const next = { ...read(), ...changes };
-    // The old switch alone (an older Labs page): on is "auto", off is "never".
+    // The old switch alone (an older extras settings page): on is "auto", off is "never".
     if (Object.hasOwn(changes, "autoRestart") && !Object.hasOwn(changes, "restartMode"))
       next.restartMode = changes.autoRestart ? "auto" : "never";
     const saved = clean(next);

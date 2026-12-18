@@ -87,7 +87,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
     return path.join(home(), "apps", `${slug}-${hash}`, "state.json");
   }
 
-  // What the Labs page shows about a restart: { needed, pendingSince, waiting, gaveUp, askAgainAt }.
+  // What the extras settings page shows about a restart: { needed, pendingSince, waiting, gaveUp, askAgainAt }.
   // needed: this T3 Code started before its app.asar last changed (it runs the old code). The rest
   // comes from the launch agent (src/restart.mjs); anything unreadable is left out.
   function restartState() {

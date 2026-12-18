@@ -650,7 +650,7 @@ test("in T3's main process app.asar is looked at with original-fs, not Electron'
   assert.equal(make(false).internals.restartState().needed, true, "the test can see the failure");
 });
 
-test("the Labs page is told what the launch agent is doing about a restart of this T3 Code", async () => {
+test("the settings page is told what the launch agent is doing about a restart of this T3 Code", async () => {
   const { fake, internals } = service();
   const app = path.join(home, "Apps", "T3 Code (Nightly).app");
   const resources = path.join(app, "Contents", "Resources");

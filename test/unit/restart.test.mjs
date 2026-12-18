@@ -84,7 +84,7 @@ test("an existing switch keeps its behaviour: on is Automatically with today's t
   // A mode, once chosen, wins; the switch follows it for older versions.
   fs.writeFileSync(file, '{"autoRestart":true,"restartMode":"ask"}');
   assert.deepEqual(config.read(), { ...DEFAULT_CONFIG, restartMode: "ask" });
-  // An older Labs page sends only the switch.
+  // An older extras settings page sends only the switch.
   assert.equal(config.write({ autoRestart: true }).restartMode, "auto");
   assert.equal(config.write({ autoRestart: false }).restartMode, "never");
 });

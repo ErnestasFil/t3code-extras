@@ -89,7 +89,7 @@ const rules = createReviewRules();
 
 // Why it can't restart at `now` because of the time window, or null when it may.
 //   any                     always
-//   outside-working-hours   Review reminders' working hours as copied by the Labs page (or the
+//   outside-working-hours   Review reminders' working hours as copied by the extras settings page (or the
 //                           default, Mon–Fri 09:00–17:00 on this Mac's clock)
 //   custom                  from–to on this Mac's clock; may cross midnight; from === to: always
 export function windowReason(

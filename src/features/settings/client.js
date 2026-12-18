@@ -1329,33 +1329,23 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
             : usable
               ? restartStateText(v, t.restartState)
               : null));
-    // A handful of choices: a segmented control, every choice visible (docs/design.md).
+    // The same dropdown as New thread provider (picker.js), without a search: the lists are short.
     const select = (key, label, options, value, onPick, attribute = key) =>
-      jsx("div", {
-        className: `t3x-x-seg${usable ? "" : " t3x-x-seg-off"}`,
-        role: "radiogroup",
-        "aria-label": label,
-        "aria-disabled": !usable,
+      dropdown({
+        value: String(value),
+        options: options.map((o) => ({ value: String(o.value), label: o.label })),
+        search: false,
+        minWidth: 180,
+        label,
+        title: label,
+        disabled: !usable,
+        className: "t3x-x-restart-sel",
         "data-t3code-extras-restart": attribute,
         "data-value": String(value),
-        children: options.map((o) =>
-          jsx(
-            "button",
-            {
-              type: "button",
-              role: "radio",
-              "aria-checked": String(o.value) === String(value),
-              className: String(o.value) === String(value) ? "t3x-x-seg-on" : "",
-              disabled: !usable,
-              "data-value": String(o.value),
-              onClick: () => {
-                if (String(o.value) !== String(getTool().values[key])) onPick(o.value);
-              },
-              children: o.label,
-            },
-            String(o.value),
-          ),
-        ),
+        onChange: (picked) => {
+          const option = options.find((o) => String(o.value) === String(picked));
+          if (option && String(option.value) !== String(getTool().values[key])) onPick(option.value);
+        },
       });
     const clock = (key, label) =>
       jsx(
@@ -1624,14 +1614,6 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-sel{background:var(--secondary);color:inherit;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px}
 .t3x-x-sel:disabled{opacity:.5}
 .t3x-x-time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--foreground)}
-.t3x-x-seg{display:inline-flex;border:1px solid var(--border);border-radius:7px;overflow:hidden;flex:none;font-size:12px}
-.t3x-x-seg button{border:0;background:none;color:inherit;font:inherit;padding:3px 10px;cursor:pointer;white-space:nowrap}
-.t3x-x-seg button+button{border-left:1px solid var(--border)}
-.t3x-x-seg button:hover{background:color-mix(in srgb,var(--secondary) 60%,transparent)}
-.t3x-x-seg button:focus-visible{outline:1px solid var(--border);outline-offset:-2px}
-.t3x-x-seg .t3x-x-seg-on,.t3x-x-seg .t3x-x-seg-on:hover{background:var(--secondary);font-weight:600}
-.t3x-x-seg-off{opacity:.5}
-.t3x-x-seg-off button{cursor:default}
 .t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
 .t3x-x-off .t3x-x-repo{opacity:.6}
 @media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
