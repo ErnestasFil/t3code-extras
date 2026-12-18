@@ -220,6 +220,13 @@ A pop-up in T3 Code, and a macOS notification while T3 Code is in the background
 All on the **Reviews** tab of **Settings → T3 Code Extras**, under the **Review reminders** switch, in four
 sections. Changes apply right away, with no restart. With the switch off, only the switch is shown.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-reviews-dark.png">
+  <img src="../images/extras-tab-reviews.png" width="800" alt="The Reviews tab: the switch, then Sidebar with the timer styles, Pop-ups, Schedule and Projects, with made-up repositories">
+</picture>
+
+_Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
+
 | Section  | Option                              | Default    | What it does                                                         |
 | -------- | ----------------------------------- | ---------- | -------------------------------------------------------------------- |
 | Sidebar  | Timer style                         | Stripe     | Stripe, Deadline clock, Filling pill or Bar, with live previews.     |
