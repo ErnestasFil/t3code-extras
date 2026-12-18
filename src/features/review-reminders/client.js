@@ -761,10 +761,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   }
 
   // ---------------------------------------------------------------- the new thread's provider
-  // Labs' "New thread provider" (settings.newThreadModel: { instanceId, model }, or null for T3's
-  // default): a draft made from a row gets it through T3's draft store, as T3's model picker sets
+  // Labs' "New thread provider": the repository's own (settings.projects[repo].model: { instanceId,
+  // model }, or "t3" for T3's default), else the global one (settings.newThreadModel, null for T3's
+  // default). A draft made from a row gets it through T3's draft store, as T3's model picker sets
   // it. Checked against T3's provider instances of the project's environment (providersOf): a
-  // choice whose instance or model is gone, or an instance that is off, leaves T3's default.
+  // choice whose instance or model is gone, or an instance that is off, is passed over silently
+  // (the repository's -> the global one -> T3's default).
   function providersOf(environmentId) {
     let list = null;
     try {
@@ -793,17 +795,23 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       }
     return [...out.values()];
   }
-  function chosenModel(environmentId) {
-    const want = settings.get().newThreadModel;
-    if (!want) return null;
-    const p = providersOf(environmentId).find((x) => x?.instanceId === want.instanceId);
-    if (!p || !usable(p) || !(Array.isArray(p.models) && p.models.some((m) => m?.slug === want.model))) return null;
-    return { instanceId: want.instanceId, model: want.model };
+  function chosenModel(environmentId, repo) {
+    const prefs = settings.get();
+    const providers = providersOf(environmentId);
+    const check = (want) => {
+      if (!want || typeof want !== "object") return null;
+      const p = providers.find((x) => x?.instanceId === want.instanceId);
+      if (!p || !usable(p) || !(Array.isArray(p.models) && p.models.some((m) => m?.slug === want.model))) return null;
+      return { instanceId: want.instanceId, model: want.model };
+    };
+    const own = repo ? settings.projectOf?.(repo, prefs)?.model : undefined;
+    if (own === "t3") return null;
+    return check(own) ?? check(prefs.newThreadModel);
   }
   // True when the draft got the chosen provider; false leaves T3's default (or the user's pick).
-  function applyModel(environmentId, draftId) {
+  function applyModel(environmentId, draftId, repo) {
     if (!draftId) return false;
-    const selection = chosenModel(environmentId);
+    const selection = chosenModel(environmentId, repo);
     if (!selection) return false;
     try {
       const state = bindings().draftStore?.getState?.();
@@ -830,7 +838,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const store = bindings().draftStore;
     if (!actions.prepare) {
       const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
-      applyModel(project.environmentId, made?.draftId);
+      applyModel(project.environmentId, made?.draftId, group?.repo);
       wantTitle(project.environmentId, made?.threadId, pr);
       return;
     }
@@ -870,7 +878,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         return;
       }
       setPending(pr.url, "Preparing…", draft.draftId);
-      applyModel(project.environmentId, draft.draftId);
+      applyModel(project.environmentId, draft.draftId, group?.repo);
       wantTitle(project.environmentId, draft.threadId, pr);
       if (locks)
         try {
@@ -966,7 +974,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             fallback = true;
           } else if (!draft) {
             const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
-            applyModel(project.environmentId, made?.draftId);
+            applyModel(project.environmentId, made?.draftId, group?.repo);
             wantTitle(project.environmentId, made?.threadId, pr);
             fallback = true;
           }
@@ -2004,6 +2012,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     internals: {
       chosenModel,
       applyModel,
+      settings,
       Reviews,
       build,
       events,

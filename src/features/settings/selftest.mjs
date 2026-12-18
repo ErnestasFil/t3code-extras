@@ -5,7 +5,7 @@
 // row reads and saves its setting through the main process (a stand-in for fetch).
 import assert from "node:assert/strict";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
-import { elements } from "../review-reminders/selftest.mjs";
+import { elements, textOf } from "../review-reminders/selftest.mjs";
 import { CLIENT } from "./locate.mjs";
 
 const STORAGE_KEY = "t3code-extras:features:v1";
@@ -91,6 +91,36 @@ export async function withFetch(fetch, fn) {
   }
 }
 
+// Renders a stand-in tree: calls our function components (and the error boundary) until only T3's
+// section, row and switch stand-ins and plain elements are left, every prop included.
+const T3_PARTS = new Set(["Section", "Row", "Switch"]);
+export function render(node) {
+  if (Array.isArray(node)) return node.map(render);
+  if (!node || typeof node !== "object" || !("type" in node) || !("props" in node)) return node;
+  const { type, props } = node;
+  if (typeof type === "function" && !T3_PARTS.has(type.name))
+    return render(type.prototype?.render ? new type(props).render() : type(props ?? {}));
+  const rendered = {};
+  for (const [key, value] of Object.entries(props ?? {})) rendered[key] = render(value);
+  return { ...node, props: rendered };
+}
+
+// The page on one tab: [{ title, id, rows, section }] for each T3 section under the header.
+export function pageOn(client, tab) {
+  client.internals.setTab(tab);
+  return elements(render(client.internals.Page()))
+    .filter((e) => e.type?.name === "Section" && e.props.id !== "t3code-extras")
+    .map((section) => ({
+      id: section.props.id,
+      title: section.props.title,
+      section,
+      rows: [section.props.children].flat(Infinity).filter((c) => c?.type?.name === "Row"),
+    }));
+}
+const switchRowsOf = (sections) =>
+  sections.flatMap((s) => s.rows).filter((row) => row.props["data-t3code-extras-switch"]);
+const TAB_IDS = ["overview", "reviews", "quick-actions", "usage", "updates"];
+
 export async function selfTest(
   patchedSource,
   plan,
@@ -104,42 +134,68 @@ export async function selfTest(
 
   withStorage((storage) => {
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
+    // The header: T3's section with the title, then a tab bar.
     const section = client.internals.Extras();
     assert.equal(section.type.name, "Section", "T3's settings section");
     const titleText =
       typeof section.props.title === "string" ? section.props.title : section.props.title.props.children[0];
     assert.equal(titleText, "T3 Code Extras");
-    const switchRows = (children) => children.slice(0, -1).filter((row) => row.key !== "review-options");
-    const rows = switchRows(section.props.children);
+    const tabs = elements(render(section)).filter((e) => e.props?.["data-t3code-extras-tab"]);
     assert.deepEqual(
-      rows.map((row) => row.key),
+      tabs.map((t) => t.props["data-t3code-extras-tab"]),
+      TAB_IDS,
+      "a tab per part",
+    );
+    assert.equal(client.internals.getTab(), "overview", "Overview first");
+    tabs[3].props.onClick();
+    assert.equal(client.internals.getTab(), "usage");
+    assert.equal(storage.get("t3code-extras:labs:tab"), "usage", "the tab is remembered");
+    assert.equal(render(client.internals.Page()).type, "Fragment", "the header and the tab's sections, side by side");
+
+    // Overview: a row per feature, in T3's row and switch, each linking to its tab.
+    const overview = pageOn(client, "overview");
+    const rows = switchRowsOf(overview);
+    assert.deepEqual(
+      rows.map((row) => row.props["data-t3code-extras-switch"]),
       switches.map((item) => item.id),
       "a row per feature",
     );
-    assert.equal(section.props.children.at(-1).key, "auto-restart", "then the restart row");
     for (const [index, row] of rows.entries()) {
       const item = switches[index];
-      assert.equal(row.type.name, "Row", "T3's settings row");
       assert.ok(row.props.title && row.props.description, `${item.id}: a title and a description`);
       const control = switchOf(row);
       assert.equal(control.type.name, "Switch", "T3's switch");
       assert.equal(control.props.checked, item.available, `${item.id}: on by default when available`);
       assert.equal(control.props.disabled, !item.available);
       assert.equal(Boolean(row.props.status), !item.available, `${item.id}: a note only when unavailable`);
+      const link = elements(row.props.description).find((e) => e.props?.["data-t3code-extras-tab-link"]);
+      assert.ok(link, `${item.id}: a link to its tab`);
     }
-    report.push(`rows: ${rows.length} switches`);
+    report.push(`overview: ${rows.length} switches`);
 
-    // Turning one off saves its flag and the row follows; the other switches stay on.
+    // Every switch is also on its own tab; the restart setting is on Updates.
+    const where = {};
+    for (const tab of TAB_IDS.slice(1))
+      for (const row of switchRowsOf(pageOn(client, tab))) where[row.props["data-t3code-extras-switch"]] = tab;
+    for (const item of switches) assert.ok(where[item.id], `${item.id} on a tab`);
+    assert.equal(where["auto-restart"], "updates", "the restart setting on Updates");
+    report.push(`tabs: ${TAB_IDS.join(", ")}`);
+
+    // Turning one off saves its flag and every row of it follows; the other switches stay on.
     const index = switches.findIndex((item) => item.available);
     if (index >= 0) {
       const { id } = switches[index];
-      switchOf(switchRows(client.internals.Extras().props.children)[index]).props.onCheckedChange(false);
+      switchOf(switchRowsOf(pageOn(client, "overview"))[index]).props.onCheckedChange(false);
       assert.equal(JSON.parse(storage.get(STORAGE_KEY))[id], false, "the flag is saved");
-      const after = switchRows(client.internals.Extras().props.children);
+      const after = switchRowsOf(pageOn(client, "overview"));
       assert.equal(switchOf(after[index]).props.checked, false, "the switch shows it");
       for (const [i, row] of after.entries())
         if (i !== index) assert.equal(switchOf(row).props.checked, switches[i].available, "others unchanged");
-      switchOf(after[index]).props.onCheckedChange(true);
+      const onItsTab = switchRowsOf(pageOn(client, where[id])).find(
+        (row) => row.props["data-t3code-extras-switch"] === id,
+      );
+      assert.equal(switchOf(onItsTab).props.checked, false, "on its tab too");
+      switchOf(onItsTab).props.onCheckedChange(true);
       assert.equal(JSON.parse(storage.get(STORAGE_KEY))[id], true);
       report.push("switching: ok");
     }
@@ -222,8 +278,8 @@ export async function selfTestHeader(patchedSource, plan, about, { updateAvailab
   return report;
 }
 
-// The review reminders' options under their switch: saved in the review settings, the projects and
-// working hours from the review service (a stand-in for fetch).
+// The Reviews tab: its switch, then Sidebar, Pop-ups, Schedule and Projects, saved in the review
+// settings; the projects and working hours from the review service (a stand-in for fetch).
 export async function selfTestReviewOptions(patchedSource, plan) {
   const report = [];
   const status = {
@@ -259,34 +315,47 @@ export async function selfTestReviewOptions(patchedSource, plan) {
     assert.match(String(url), /\/reviews\/status$/);
     return new Response(JSON.stringify(status), { headers: { "content-type": "application/json" } });
   };
+  const SETTINGS = "t3code-extras:reviews:settings:v1";
   await withFetch(fetch, () =>
     withStorageAsync(async (storage) => {
       const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
-      const children = client.internals.Extras().props.children;
-      const at = children.findIndex((row) => row.key === "review-options");
-      assert.equal(children[at - 1]?.key, "review-reminders", "the options come right under their switch");
       await client.internals.loadReviewStatus();
-      const { ReviewOptions } = client.internals;
-      const options = ReviewOptions();
-      const rows = options.props.children.filter((child) => child.type?.name === "Row");
-      const byKey = Object.fromEntries(rows.map((row) => [row.key, row]));
-      for (const key of [
-        "projects",
-        "style",
-        "team",
-        "mine",
-        "popups",
-        "popupsReviews",
-        "popupsMine",
-        "warnMinutes",
-        "hours",
-        "intervalMinutes",
-        "others",
-        "mineWaiting",
-      ])
-        assert.ok(byKey[key], `a ${key} row`);
+      const prefsNow = () => JSON.parse(storage.get(SETTINGS) ?? "{}");
+      const reviews = () => pageOn(client, "reviews");
+      const sections = reviews();
+      assert.deepEqual(
+        sections.map((s) => s.title),
+        ["Review reminders", "Sidebar", "Pop-ups", "Schedule", "Projects"],
+        "the switch, then a section per group",
+      );
+      assert.equal(sections[0].rows[0].props["data-t3code-extras-switch"], "review-reminders");
+      const optionRows = () =>
+        Object.fromEntries(
+          reviews()
+            .flatMap((s) => s.rows.map((row) => [row.props["data-t3code-extras-review-option"], { row, s: s.title }]))
+            .filter(([key]) => key),
+        );
+      const placed = optionRows();
+      const byKey = Object.fromEntries(Object.entries(placed).map(([k, v]) => [k, v.row]));
+      const expected = {
+        style: "Sidebar",
+        team: "Sidebar",
+        mine: "Sidebar",
+        mineWaiting: "Sidebar",
+        popups: "Pop-ups",
+        popupsReviews: "Pop-ups",
+        popupsMine: "Pop-ups",
+        hours: "Schedule",
+        warnMinutes: "Schedule",
+        intervalMinutes: "Schedule",
+        others: "Projects",
+        newThreadModel: "Projects",
+      };
+      for (const [key, title] of Object.entries(expected))
+        assert.equal(placed[key]?.s, title, `a ${key} row in ${title}`);
+      const projects = sections.find((s) => s.title === "Projects");
       assert.match(
-        byKey.projects.props.description,
+        projects.section.props.description,
         /^1 with review time · 1 without · 1 with a worky\.json error\. One row per GitHub repository\.$/,
       );
       assert.match(byKey.hours.props.description, /Mon–Tue 09:00–17:00 · Europe\/London\. In use: Worky's VS Code/);
@@ -298,38 +367,78 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         ["stripe", "deadline", "pill", "bar"],
       );
       previews[2].props.onClick();
-      assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).style, "pill");
-      const prefsNow = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1") ?? "{}");
+      assert.equal(prefsNow().style, "pill");
       // Two typed intervals: checked as typed, an inline error, saved only when valid.
-      const fields = byKey.intervalMinutes.props.children.props.children.map((span) => span.props.children[1]);
+      const { editMinutes, getMinuteDrafts, projectEffective } = client.internals;
+      const fieldInputs = elements(byKey.intervalMinutes.props.children).filter((e) => e.type === "input");
+      assert.equal(fieldInputs.length, 2, "two intervals");
       assert.deepEqual(
-        fields.map((f) => [f.props.field, f.props.value]),
-        [
-          ["intervalMinutes", 5],
-          ["otherIntervalMinutes", 15],
-        ],
+        fieldInputs.map((f) => f.props.value),
+        ["5", "15"],
         "5 minutes with review time, 15 for the others",
       );
-      const { editMinutes, getMinuteDrafts, ProjectRow, projectEffective } = client.internals;
       for (const bad of ["0", "121", "abc", "2.5", ""]) {
-        assert.equal(editMinutes("intervalMinutes", bad, fields[0].props.save), false, `"${bad}" is refused`);
+        fieldInputs[0].props.onChange({ target: { value: bad } });
         assert.ok(getMinuteDrafts().intervalMinutes.error, `"${bad}" shows an error`);
       }
       assert.equal(prefsNow().intervalMinutes, 5, "nothing saved while invalid");
-      assert.equal(editMinutes("intervalMinutes", "7", fields[0].props.save), true);
+      assert.equal(
+        editMinutes("intervalMinutes", "0", () => assert.fail("saved")),
+        false,
+      );
+      fieldInputs[0].props.onChange({ target: { value: "7" } });
       assert.equal(getMinuteDrafts().intervalMinutes, undefined, "the error goes");
       assert.equal(prefsNow().intervalMinutes, 7);
-      editMinutes("otherIntervalMinutes", "30", fields[1].props.save);
+      fieldInputs[1].props.onChange({ target: { value: "30" } });
       assert.equal(prefsNow().otherIntervalMinutes, 30);
-      // "Include projects without worky.json" comes first: the default for the rows below.
-      const order = ReviewOptions().props.children.map((c) => c?.key);
-      assert.ok(order.indexOf("others") < order.indexOf("projects"), "the default above the list");
+      // "Include projects without worky.json" comes first in Projects: the default for the rows below.
+      const order = projects.rows.map((r) => r.key);
+      assert.deepEqual(order.slice(0, 2), ["others", "newThreadModel"], "the defaults above the repositories");
       assert.match(byKey.others.props.description, /The default for repositories without review time/);
-      assert.equal(order.indexOf("mineWaiting"), order.indexOf("mine") + 1, "under Show my PRs");
+      const sidebarOrder = sections.find((s) => s.title === "Sidebar").rows.map((r) => r.key);
+      assert.equal(sidebarOrder.indexOf("mineWaiting"), sidebarOrder.indexOf("mine") + 1, "under Show my PRs");
       assert.equal(switchOf(byKey.mineWaiting).props.checked, false, "off by default");
-      // "New thread provider": T3 default, then T3's provider instances as the sidebar lists them; a
-      // saved choice that is gone shows as unavailable. Nothing is left on this globalThis.
-      assert.ok(byKey.newThreadModel, "a newThreadModel row");
+
+      // One T3 row per GitHub repository (the worktree project joins its repository's): timed first,
+      // its source in the description, Show as its switch, its own fields under it.
+      const repoRows = () =>
+        reviews()
+          .find((s) => s.title === "Projects")
+          .rows.filter((r) => r.props["data-t3code-extras-review-project"]);
+      const fieldsOf = (row) =>
+        Object.fromEntries(
+          elements(row.props.children)
+            .filter((e) => e.props?.["data-t3code-extras-review-field"])
+            .map((e) => [e.props["data-t3code-extras-review-field"], e.props.children[1]]),
+        );
+      let repos = repoRows();
+      assert.deepEqual(
+        repos.map((row) => row.props["data-t3code-extras-review-project"]),
+        ["acme/storefront", "acme/docs"],
+      );
+      assert.equal(
+        repos[0].props.description,
+        "acme/storefront · worky.json · 8h from origin/development · 2 T3 projects",
+      );
+      assert.match(repos[1].props.description, /acme\/docs · no review time/);
+      assert.match(textOf(repos[0].props.title), /storefront/);
+      let fields = fieldsOf(repos[0]);
+      assert.deepEqual(Object.keys(fields), ["interval", "mine", "provider"]);
+      const minutes = elements(fields.interval).find((e) => e.type === "input");
+      assert.equal(minutes.props.placeholder, "7", "the default's minutes, next to min");
+      assert.match(minutes.props["aria-label"], /Check acme\/storefront every/);
+      assert.equal(fields.mine.props["aria-label"], "My PRs for acme/storefront");
+      assert.equal(switchOf(repos[0]).props["aria-label"], "Show acme/storefront in Reviews and My PRs");
+      minutes.props.onChange({ target: { value: "3" } });
+      assert.equal(prefsNow().projects["acme/storefront"].intervalMinutes, 3);
+      assert.equal(projectEffective(status.projects[0], prefsNow()).intervalMinutes, 3, "its own beats the default");
+      assert.equal(projectEffective(status.projects[2], prefsNow()).intervalMinutes, 3, "for every T3 project of it");
+      minutes.props.onChange({ target: { value: "" } });
+      assert.equal(prefsNow().projects["acme/storefront"], undefined, "empty: the default again");
+
+      // "New thread provider": the global one (T3 default, then T3's provider instances as the
+      // sidebar lists them), and each repository's own (Default: the global one; T3 default; an
+      // instance). A saved choice that is gone shows as unavailable. Nothing is left on globalThis.
       const hadProviders = Object.hasOwn(globalThis, "__t3xReviewProviders");
       const savedProviders = globalThis.__t3xReviewProviders;
       try {
@@ -337,98 +446,78 @@ export async function selfTestReviewOptions(patchedSource, plan) {
           { instanceId: "codex", name: "Codex", available: true, models: [{ slug: "gpt-5", name: "GPT-5" }] },
           { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
         ];
-        const select = () => {
-          const control = ReviewOptions().props.children.find((c) => c?.key === "newThreadModel").props.control;
-          return control.type(control.props);
-        };
-        let picker = select();
+        const globalPicker = () => optionRows().newThreadModel.row.props.control;
+        const repoPicker = (i = 0) => fieldsOf(repoRows()[i]).provider;
+        const labels = (select) => select.props.children.map((o) => o.props.label ?? o.props.children);
+        let picker = globalPicker();
         assert.equal(picker.props.value, "", "T3 default");
-        assert.deepEqual(
-          picker.props.children.map((o) => o.props.label ?? o.props.children),
-          ["T3 default", "Codex", "Claude Work"],
-        );
+        assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work"]);
         assert.equal(picker.props.children[2].props.children[0].props.children, "Claude Work · Opus");
+        assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work"]);
         picker.props.onChange({ target: { value: picker.props.children[2].props.children[0].props.value } });
         assert.deepEqual(prefsNow().newThreadModel, { instanceId: "claude-work", model: "opus" });
-        picker = select();
-        assert.equal(picker.props["data-t3code-extras-review-provider"], "chosen");
+        assert.equal(globalPicker().props["data-t3code-extras-review-provider"], "chosen");
+        assert.equal(repoPicker().props.value, "", "a repository follows the global choice");
+        assert.equal(labels(repoPicker())[0], "Default (Claude Work · Opus)");
+        // One repository with its own: an instance, or T3's default.
+        const codex = repoPicker().props.children[2].props.children[0].props.value;
+        repoPicker().props.onChange({ target: { value: codex } });
+        assert.deepEqual(prefsNow().projects["acme/storefront"].model, { instanceId: "codex", model: "gpt-5" });
+        assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "chosen");
+        assert.equal(repoPicker(1).props.value, "", "the other repository still follows the global one");
+        repoPicker().props.onChange({ target: { value: "t3" } });
+        assert.equal(prefsNow().projects["acme/storefront"].model, "t3");
+        repoPicker().props.onChange({ target: { value: codex } });
+        // Gone: shown as unavailable, and a new thread falls back (the repository's -> global -> T3).
+        globalThis.__t3xReviewProviders = () => [
+          { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
+        ];
+        assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "unavailable");
+        assert.match(repoPicker().props.children[2].props.children, /codex · gpt-5 \(unavailable\)/);
+        assert.match(textOf(repoRows()[0].props.children), /Unavailable: Claude Work · Opus is used/);
         globalThis.__t3xReviewProviders = () => [];
-        picker = select();
+        picker = globalPicker();
         assert.equal(picker.props["data-t3code-extras-review-provider"], "unavailable");
         assert.match(picker.props.children[1].props.children, /claude-work · opus \(unavailable\)/);
-        assert.match(
-          ReviewOptions().props.children.find((c) => c?.key === "newThreadModel").props.description,
-          /gets T3's default/,
-        );
+        assert.match(optionRows().newThreadModel.row.props.description, /gets T3's default/);
+        assert.match(textOf(repoRows()[0].props.children), /Unavailable: T3 default is used/);
+        repoPicker().props.onChange({ target: { value: "" } });
+        assert.equal(prefsNow().projects["acme/storefront"], undefined, "Default: nothing of its own");
         picker.props.onChange({ target: { value: "" } });
         assert.equal(prefsNow().newThreadModel, null, "back to T3 default");
       } finally {
         if (hadProviders) globalThis.__t3xReviewProviders = savedProviders;
         else delete globalThis.__t3xReviewProviders;
       }
-      // One row per GitHub repository (the worktree project joins its repository's row): titled
-      // columns, timed first, its source, and its own switches.
-      const list = ReviewOptions().props.children.find((c) => c?.key === "projects").props.children.props.children;
-      assert.equal(list[0].type.name, "ProjectHeader");
-      assert.deepEqual(
-        elements(client.internals.ProjectHeader())
-          .map((e) => e.props.children)
-          .filter((c) => typeof c === "string"),
-        ["Project", "Check every", "My PRs", "Show"],
-      );
-      const rowsOf = list.slice(1);
-      assert.deepEqual(
-        rowsOf.map((row) => row.props.project.repo),
-        ["acme/storefront", "acme/docs"],
-      );
-      const storefront = ProjectRow(rowsOf[0].props);
-      assert.equal(storefront.props["data-t3code-extras-review-project"], "acme/storefront");
-      assert.match(
-        JSON.stringify(storefront),
-        /acme\/storefront · worky\.json · 8h from origin\/development · 2 T3 projects/,
-      );
-      assert.match(JSON.stringify(ProjectRow(rowsOf[1].props)), /acme\/docs · no review time/);
-      const [, , minutesCell, mineCell, showCell] = storefront.props.children;
-      const minutes = minutesCell.props.children;
-      const mine = mineCell.props.children;
-      const show = showCell.props.children;
-      assert.equal(minutes.props.placeholder, "7", "the default's minutes, next to min");
-      assert.match(minutes.props.label, /Check acme\/storefront every/);
-      assert.equal(mine.props["aria-label"], "My PRs for acme/storefront");
-      assert.equal(mineCell.props.title, "My PRs for acme/storefront", "a tooltip too");
-      assert.equal(show.props["aria-label"], "Show acme/storefront in Reviews and My PRs");
-      minutes.props.save(3);
-      assert.equal(prefsNow().projects["acme/storefront"].intervalMinutes, 3);
-      assert.equal(projectEffective(status.projects[0], prefsNow()).intervalMinutes, 3, "its own beats the default");
-      assert.equal(projectEffective(status.projects[2], prefsNow()).intervalMinutes, 3, "for every T3 project of it");
-      minutes.props.save(null);
-      assert.equal(prefsNow().projects["acme/storefront"], undefined, "empty: the default again");
-      mine.props.onCheckedChange(false);
+
+      // My PRs and Show per repository; hidden greys out its fields.
+      fields = fieldsOf(repoRows()[0]);
+      fields.mine.props.onCheckedChange(false);
       assert.equal(prefsNow().projects["acme/storefront"].mine, false);
-      show.props.onCheckedChange(false);
+      switchOf(repoRows()[0]).props.onCheckedChange(false);
       assert.equal(prefsNow().projects["acme/storefront"].enabled, false);
-      const hidden = ProjectRow({ project: rowsOf[0].props.project, prefs: prefsNow() });
-      assert.match(hidden.props.className, /t3x-rr-prow-off/, "greyed out");
-      assert.match(JSON.stringify(hidden), / · hidden"/);
-      assert.equal(hidden.props.children[2].props.children.props.disabled, true, "its interval can't be changed");
-      assert.equal(hidden.props.children[3].props.children.props.disabled, true, "nor My PRs");
-      assert.equal(hidden.props.children[4].props.children.props.disabled, false, "Show still can");
+      repos = repoRows();
+      assert.match(repos[0].props.className, /t3x-x-off/, "greyed out");
+      assert.match(repos[0].props.description, / · hidden$/);
+      fields = fieldsOf(repos[0]);
+      assert.equal(elements(fields.interval).find((e) => e.type === "input").props.disabled, true, "no interval");
+      assert.equal(fields.mine.props.disabled, true, "nor My PRs");
+      assert.equal(switchOf(repos[0]).props.disabled, false, "Show still can");
       // Projects without worky.json follow "Include projects without worky.json".
       assert.equal(projectEffective(status.projects[1], prefsNow()).enabled, true);
       assert.equal(projectEffective(status.projects[1], prefsNow()).intervalMinutes, 30);
       switchOf(byKey.others).props.onCheckedChange(false);
       assert.equal(projectEffective(status.projects[1], prefsNow()).enabled, false, "others off: not checked");
+
       // Working hours set here: checked as typed, saved when every field is valid, then in use.
-      const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+      const saved = () => prefsNow().hours;
       const { editHours, resetHours, getDraft, effectiveHours } = client.internals;
-      const base = effectiveHours(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")), {
-        hours: status.hours,
-      });
+      const base = effectiveHours(prefsNow(), { hours: status.hours });
       assert.deepEqual(base.workingHours.monday, "09:00-17:00");
       assert.equal(base.workingHours.wednesday, "", "a day Worky doesn't name is a day off");
       editHours(base, "friday", "9-5");
       assert.match(getDraft().errors.friday, /Friday: "9-5" is not a time range like 09:00-17:00/);
-      assert.equal(saved(), null, "not saved while invalid");
+      assert.equal(saved() ?? null, null, "not saved while invalid");
       editHours(base, "friday", "09:00-12:00, 13:00-15:00");
       assert.deepEqual(getDraft().errors, {});
       assert.equal(saved().workingHours.friday, "09:00-12:00, 13:00-15:00");
@@ -437,26 +526,24 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.match(getDraft().errors.timeZone, /not a time zone/);
       editHours(base, "timeZone", "Asia/Tokyo");
       assert.equal(saved().timeZone, "Asia/Tokyo");
-      const labs = Object.fromEntries(
-        ReviewOptions()
-          .props.children.filter((child) => child.type?.name === "Row")
-          .map((row) => [row.key, row]),
-      ).hours;
+      const labs = optionRows().hours.row;
       assert.equal(labs.props["data-t3code-extras-hours-source"], "labs");
       assert.match(labs.props.description, /Fri 09:00–12:00, 13:00–15:00 · Asia\/Tokyo\. In use: set here/);
-      const editor = labs.props.children;
-      assert.equal(editor.type.name, "HoursEditor");
+      assert.ok(labs.props.children.props["data-t3code-extras-hours-editor"] !== undefined, "the editor");
       resetHours();
       assert.equal(saved(), null, "reset: Worky's settings again");
       assert.equal(getDraft(), null);
       switchOf(byKey.mine).props.onCheckedChange(false);
-      assert.equal(JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).mine, false);
-      // Review reminders switched off: no options.
+      assert.equal(prefsNow().mine, false);
+      // Review reminders switched off: only its switch.
       storage.set(STORAGE_KEY, JSON.stringify({ "review-reminders": false }));
       const off = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
-      assert.equal(off.internals.ReviewOptions(), null);
+      assert.deepEqual(
+        pageOn(off, "reviews").map((s) => s.title),
+        ["Review reminders"],
+      );
     }),
   );
-  report.push("review reminders' options: ok");
+  report.push("reviews tab: ok");
   return report;
 }

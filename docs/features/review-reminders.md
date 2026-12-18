@@ -30,8 +30,9 @@ feature was built: where they differ, this page is right._
 
 ## Where to turn it on or off
 
-Settings → Labs → T3 Code Extras → **Review reminders**. It is on by default. Its options sit right under the
-switch (see [Options in Labs](#options-in-labs)). With the feature off, `gh` is never run.
+Settings → Labs → T3 Code Extras → **Reviews** tab (or the **Overview** tab). It is on by default. Its options are
+on the same tab, under the switch (see [Options in Labs](#options-in-labs)). With the feature off, `gh` is never
+run.
 
 ## Which projects take part
 
@@ -158,9 +159,10 @@ _Design mockup of the four timer styles, with made-up data._
   - Rename it yourself and your name stays.
   - A renamed thread still opens from its row: threads are matched by branch, worktree and pull request link,
     never by name.
-- The new thread uses the provider and model chosen under **New thread provider** in Labs. With **T3 default**
-  (the default) it gets what T3 Code picks for any new thread. If the chosen provider instance or model is gone or
-  turned off, the thread gets T3 Code's default, and Labs marks the choice as unavailable.
+- The new thread uses the provider and model chosen under **New thread provider** in Labs: the repository's own
+  choice, else the global one. With **T3 default** (the default) it gets what T3 Code picks for any new thread. If
+  a chosen provider instance or model is gone or turned off, the next choice is used (repository → global → T3
+  default), and Labs marks the choice as unavailable.
 - Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
 
 ## My PRs
@@ -215,52 +217,55 @@ A pop-up in T3 Code, and a macOS notification while T3 Code is in the background
 
 ## Options in Labs
 
-All under **Settings → Labs → T3 Code Extras → Review reminders**. Changes apply right away, with no restart.
+All on the **Reviews** tab of **Settings → Labs → T3 Code Extras**, under the **Review reminders** switch, in four
+sections. Changes apply right away, with no restart. With the switch off, only the switch is shown.
 
-<img src="../images/review-reminders-mockup-labs.png" width="480" alt="Design mockup of the Review reminders options in Labs">
-
-_Design mockup with made-up data. The final section has more options than the picture: they are all in the table
-below._
-
-| Option                              | Default    | What it does                                                                     |
-| ----------------------------------- | ---------- | -------------------------------------------------------------------------------- |
-| Include projects without worky.json | On         | The default for repositories without review time, new ones included.             |
-| Projects                            |            | One row per GitHub repository: Check every, My PRs and Show.                     |
-| Timer style                         | Stripe     | Stripe, Deadline clock, Filling pill or Bar, with live previews.                 |
-| New thread provider                 | T3 default | The provider instance and model of a thread made from a row (see below).         |
-| Team requests                       | Folded     | Rows, Folded or Hide.                                                            |
-| Show my PRs                         | On         | The My PRs list.                                                                 |
-| Also show PRs waiting for review    | Off        | Also your PRs with nothing for you to do yet.                                    |
-| Pop-ups                             | On         | All pop-ups and notifications.                                                   |
-| Pop-ups for reviews                 | On         | Requested, amber and overdue.                                                    |
-| Pop-ups for my PRs                  | On         | When a review or a comment arrives.                                              |
-| Warn earlier                        | 1h left    | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.                  |
-| Working hours                       |            | See [Working hours](#working-hours).                                             |
-| Check GitHub every                  | 5 / 15     | Minutes, for projects with review time and for the others. Whole minutes, 1–120. |
+| Section  | Option                              | Default    | What it does                                                         |
+| -------- | ----------------------------------- | ---------- | -------------------------------------------------------------------- |
+| Sidebar  | Timer style                         | Stripe     | Stripe, Deadline clock, Filling pill or Bar, with live previews.     |
+| Sidebar  | Team requests                       | Folded     | Rows, Folded or Hide.                                                |
+| Sidebar  | Show my PRs                         | On         | The My PRs list.                                                     |
+| Sidebar  | Also show PRs waiting for review    | Off        | Also your PRs with nothing for you to do yet.                        |
+| Pop-ups  | Pop-ups                             | On         | All pop-ups and notifications.                                       |
+| Pop-ups  | Pop-ups for reviews                 | On         | Requested, amber and overdue.                                        |
+| Pop-ups  | Pop-ups for my PRs                  | On         | When a review or a comment arrives.                                  |
+| Schedule | Working hours                       |            | See [Working hours](#working-hours).                                 |
+| Schedule | Warn earlier                        | 1h left    | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.      |
+| Schedule | Check GitHub every                  | 5 / 15     | Minutes, for projects with review time and for the others. 1–120.    |
+| Projects | Include projects without worky.json | On         | The default for repositories without review time, new ones included. |
+| Projects | New thread provider                 | T3 default | The provider and model of a thread made from a row (see below).      |
+| Projects | One row per repository              |            | Show, Check every, My PRs and its own New thread provider.           |
 
 ### New thread provider
 
 A thread made from a Reviews or My PRs row gets this provider instance and model, as if you had picked them in its
 composer. The list is T3 Code's own: every provider instance by its name (Codex, Claude, or your own instances),
-with its models. New instances and models show up there by themselves. **T3 default** leaves the choice to T3
-Code. A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
-"(unavailable)", and new threads get T3 Code's default until you pick another one. It is one setting for all
-repositories.
+with its models. New instances and models show up there by themselves.
+
+- The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
+  leaves the choice to T3 Code.
+- Each repository row has its own **New thread provider**: **Default (…)** follows the global choice (the brackets
+  say what that is now), **T3 default** leaves it to T3 Code for this repository, or pick an instance and model.
+- A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
+  "(unavailable)", and is skipped silently: a repository's choice falls back to the global one, the global one to
+  T3 Code's default. The repository row says which one is used instead.
+- If you already picked a model yourself in the project's unsent new-thread draft, your pick is kept.
 
 ### Per-repository settings
 
-The **Projects** list has one row per GitHub repository, however many T3 projects it has. The row's name, icon and
-`worky.json` source come from the main checkout, not a worktree folder, and its subtitle says how many T3 projects
-it covers.
+The **Projects** section has one row per GitHub repository, however many T3 projects it has. The row's name, icon
+and `worky.json` source come from the main checkout, not a worktree folder, and its subtitle says how many T3
+projects it covers.
 
-- **Check every**: this repository's own interval. Empty means the default of its group, shown as
-  "5 min · default".
+- **Show** (the switch on the right): off hides the repository from the sidebar and greys out its other settings.
+  A hidden repository is never queried.
+- **Check every**: this repository's own interval. Empty means the default of its group, shown greyed out with
+  "default".
 - **My PRs**: My PRs for this repository.
-- **Show**: off hides the repository from the sidebar and greys out its other settings. A hidden repository is
-  never queried.
+- **New thread provider**: see above.
 
 New repositories get the defaults, with no restart (Labs reloads its list every 30 seconds). The settings of a
-repository you haven't had for 30 days are removed.
+repository you haven't had for 30 days are removed. Settings saved by earlier versions are kept as they are.
 
 ## How often GitHub is asked
 

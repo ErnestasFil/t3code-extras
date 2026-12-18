@@ -1,29 +1,37 @@
-// The "T3 Code Extras" section of Settings > Labs, running inside T3 Code. Injected with
+// The "T3 Code Extras" part of Settings > Labs, running inside T3 Code. Injected with
 // Function.prototype.toString, so it must stay self-contained: T3's section, row and switch come in
 // through `getPage()` (found by locate.mjs), the switches through `flags` and the list of features
 // through `config` ({ switches: [{ id, title, description, available }], restart: { route,
 // available }, reviews, about, update, header }).
 //
-// The section's header names the t3code-extras build that patched T3 Code ("v0.4.0", or "dev build
-// <hash>" from a checkout), links to GitHub and that release's notes, and says when a newer release
-// is out; clicking that opens the sidebar's update dialog.
+// T3's settings sidebar has one Labs entry (a fixed route of T3's router), so the extras stay on that
+// page, below T3's own Labs switches: a header section (title, the t3code-extras build that patched
+// T3 Code with its GitHub and release notes links, a newer release when there is one, and a tab bar),
+// then the chosen tab's sections, all in T3's own section and row components:
 //
-// One row per feature, in T3's own settings style. Every feature listens to its switch (the flags
-// announce a change to every patched chunk and to other windows), so a change applies right away;
-// nothing needs a reload. A feature that could not be added to this T3 Code build (`available`
-// false, decided when the patch was made) gets a switch that is off and disabled, with the reason.
-// This section has no switch of its own, so it can't be hidden from itself.
+//   Overview       one switch per feature, each with a link to its tab
+//   Reviews        the Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one
+//                  row per GitHub repository, with its own interval, My PRs and provider)
+//   Quick actions  its switch, and where actions are edited
+//   Usage          Usage per account, Custom time ranges
+//   Updates        the installed build, Update notice, Restart T3 Code automatically
 //
-// The last row, "Restart T3 Code automatically", is not a feature flag: the launch agent, which runs
-// outside T3 Code and can't read localStorage, needs it. It lives in ~/.t3code-extras/config.json,
-// read and written by T3's main process (the update service) through T3's app protocol (`route`).
-// Where the main process doesn't answer (T3 Code in a browser), the row is disabled.
+// The tab is remembered on this device. Every feature listens to its switch (the flags announce a
+// change to every patched chunk and to other windows), so a change applies right away; nothing
+// needs a reload. A feature that could not be added to this T3 Code build (`available` false,
+// decided when the patch was made) gets a switch that is off and disabled, with the reason. The
+// extras have no switch of their own, so they can't be hidden from themselves.
 //
-// Under the "Review reminders" switch come its options (config.reviews: { available, route }):
-// `reviewSettings` (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws
-// the timer style previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working
-// hours typed in. The projects found and where the working
-// hours come from are asked from the review service in T3's main process.
+// "Restart T3 Code automatically" is not a feature flag: the launch agent, which runs outside T3
+// Code and can't read localStorage, needs it. It lives in ~/.t3code-extras/config.json, read and
+// written by T3's main process (the update service) through T3's app protocol (`route`). Where the
+// main process doesn't answer (T3 Code in a browser), the row is disabled.
+//
+// The Reviews options (config.reviews: { available, route }): `reviewSettings`
+// (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws the timer style
+// previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working hours typed in.
+// The projects found and where the working hours come from are asked from the review service in
+// T3's main process.
 export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
@@ -617,81 +625,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     };
   }
 
-  // The column titles over the rows.
-  function ProjectHeader() {
-    const { jsx, jsxs } = bindings();
-    return jsxs("div", {
-      className: "t3x-rr-prow t3x-rr-phead",
-      role: "row",
-      children: [
-        jsx("span", { className: "t3x-rr-pname", children: "Project" }),
-        jsx("span", { className: "t3x-rr-pcol t3x-rr-pcol-min", children: "Check every" }),
-        jsx("span", { className: "t3x-rr-pcol", children: "My PRs" }),
-        jsx("span", { className: "t3x-rr-pcol", children: "Show" }),
-      ],
-    });
-  }
-
-  function ProjectRow({ project: p, prefs }) {
-    const { jsx, jsxs, Switch, scopedSwitch } = bindings();
-    const e = projectEffective(p, prefs);
-    const key = projectKeyOf(p);
-    const name = p.repo.split("/").at(-1);
-    const sw = (checked, label, onChange, disabled = false) =>
-      jsx("span", {
-        className: "t3x-rr-pcol",
-        title: label,
-        children: jsx(Switch, {
-          ...(scopedSwitch ? { settingKeys: [] } : {}),
-          checked,
-          disabled,
-          onCheckedChange: onChange,
-          "aria-label": label,
-          title: label,
-        }),
-      });
-    const sub = [
-      p.repo,
-      sourceText(p),
-      p.count > 1 ? `${p.count} T3 projects` : null,
-      e.enabled ? null : "hidden",
-    ].filter(Boolean);
-    return jsxs("div", {
-      className: `t3x-rr-prow${e.enabled ? "" : " t3x-rr-prow-off"}`,
-      "data-t3code-extras-review-project": key,
-      children: [
-        jsx("span", { className: "t3x-rr-ic", children: initialsOf(name) }),
-        jsxs("div", {
-          className: "t3x-rr-pname",
-          children: [jsx("b", { children: name }), jsx("span", { className: "t3x-rr-sub", children: sub.join(" · ") })],
-        }),
-        jsx("span", {
-          className: "t3x-rr-pcol t3x-rr-pcol-min",
-          children: jsx(MinutesField, {
-            field: `project:${key}`,
-            value: e.own.intervalMinutes ?? null,
-            placeholder: String(e.groupMinutes),
-            label: `Check ${p.repo} every … minutes (empty: the default, ${e.groupMinutes})`,
-            optional: true,
-            disabled: !e.enabled,
-            save: (minutes) => reviewSettings.setProject(key, { intervalMinutes: minutes ?? undefined }),
-          }),
-        }),
-        sw(
-          e.enabled && e.mine,
-          `My PRs for ${p.repo}`,
-          (on) => reviewSettings.setProject(key, { mine: on }),
-          !e.enabled,
-        ),
-        sw(e.enabled, `Show ${p.repo} in Reviews and My PRs`, (on) => reviewSettings.setProject(key, { enabled: on })),
-      ],
-    });
-  }
-
   // ---- the provider of a new thread from a row
   // T3's provider instances, as the sidebar's Reviews client reads them (globalThis.
   // __t3xReviewProviders, review-reminders/client.js): [{ instanceId, name, available, models }].
-  // Empty without it (the sidebar's patch or T3's provider list not found).
+  // Empty without it (the sidebar's patch or T3's provider list not found). New instances show up
+  // on their own: the list is read on every render.
   function providerChoices() {
     try {
       const list = globalThis.__t3xReviewProviders?.();
@@ -701,21 +639,54 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     }
   }
   const SEP = "\u0000";
-  // { value, providers, saved, missing }: the select's value and whether the saved choice is gone.
+  const T3_DEFAULT = "T3 default";
+  // Whether a saved { instanceId, model } is one of T3's usable instances and models now.
+  const choiceUsable = (saved, providers) => {
+    const p = providers.find((x) => x.instanceId === saved.instanceId);
+    return Boolean(p && p.available && p.models.some((m) => m.slug === saved.model));
+  };
+  const choiceName = (saved, providers) => {
+    const p = providers.find((x) => x.instanceId === saved.instanceId);
+    const m = p?.models.find((x) => x.slug === saved.model);
+    return p && m ? `${p.name} · ${m.name}` : `${saved.instanceId} · ${saved.model}`;
+  };
+  // The global choice (prefs.newThreadModel): { value, saved, missing, text } — text is what a new
+  // thread gets with it ("T3 default" when there is none, or it is gone).
   function providerState(prefs, providers = providerChoices()) {
     const saved = prefs.newThreadModel ?? null;
-    if (!saved) return { value: "", providers, saved, missing: false };
-    const p = providers.find((x) => x.instanceId === saved.instanceId);
-    const missing = !p || !p.available || !p.models.some((m) => m.slug === saved.model);
-    return { value: `${saved.instanceId}${SEP}${saved.model}`, providers, saved, missing };
+    if (!saved) return { value: "", providers, saved, missing: false, text: T3_DEFAULT };
+    const missing = !choiceUsable(saved, providers);
+    return {
+      value: `${saved.instanceId}${SEP}${saved.model}`,
+      providers,
+      saved,
+      missing,
+      text: missing ? T3_DEFAULT : choiceName(saved, providers),
+    };
   }
-  function ProviderSelect({ prefs }) {
+  // A repository's choice (its own `model`): "" follows the global one, "t3" is T3's default.
+  function repoProviderState(prefs, repo, providers = providerChoices()) {
+    const global = providerState(prefs, providers);
+    const own = reviewSettings.projectOf?.(repo, prefs)?.model ?? null;
+    if (!own) return { value: "", providers, saved: null, missing: false, global, text: global.text };
+    if (own === "t3") return { value: "t3", providers, saved: null, missing: false, global, text: T3_DEFAULT };
+    const missing = !choiceUsable(own, providers);
+    return {
+      value: `${own.instanceId}${SEP}${own.model}`,
+      providers,
+      saved: own,
+      missing,
+      global,
+      text: missing ? global.text : choiceName(own, providers),
+    };
+  }
+  // The select: `first` are the options above T3's instances ([value, text]).
+  function providerSelect({ state, first, label, onPick }) {
     const { jsx } = bindings();
-    const { value, providers, saved, missing } = providerState(prefs);
-    const label = "New thread provider";
-    const options = [jsx("option", { value: "", children: "T3 default" }, "default")];
+    const { value, providers, saved, missing } = state;
+    const options = first.map(([v, text]) => jsx("option", { value: v, children: text }, v || "default"));
     if (saved && missing)
-      options.push(jsx("option", { value, children: `${saved.instanceId} · ${saved.model} (unavailable)` }, "missing"));
+      options.push(jsx("option", { value, children: `${choiceName(saved, providers)} (unavailable)` }, "missing"));
     for (const p of providers)
       options.push(
         jsx(
@@ -725,11 +696,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
             children: p.models.map((m) =>
               jsx(
                 "option",
-                {
-                  value: `${p.instanceId}${SEP}${m.slug}`,
-                  disabled: !p.available,
-                  children: `${p.name} · ${m.name}`,
-                },
+                { value: `${p.instanceId}${SEP}${m.slug}`, disabled: !p.available, children: `${p.name} · ${m.name}` },
                 m.slug,
               ),
             ),
@@ -738,22 +705,139 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         ),
       );
     return jsx("select", {
-      className: "t3x-rr-sel",
+      className: "t3x-rr-sel t3x-x-provider",
       value,
       "aria-label": label,
       title: label,
       "aria-invalid": missing,
-      "data-t3code-extras-review-provider": missing ? "unavailable" : value === "" ? "default" : "chosen",
+      "data-t3code-extras-review-provider": missing
+        ? "unavailable"
+        : value === ""
+          ? "default"
+          : value === "t3"
+            ? "t3"
+            : "chosen",
       onChange: (e) => {
-        const [instanceId, model] = String(e.target.value).split(SEP);
-        reviewSettings.set({ newThreadModel: instanceId && model ? { instanceId, model } : null });
+        const picked = String(e.target.value);
+        if (picked === "" || picked === "t3") return onPick(picked);
+        const [instanceId, model] = picked.split(SEP);
+        onPick(instanceId && model ? { instanceId, model } : "");
       },
       children: options,
     });
   }
+  function ProviderSelect({ prefs }) {
+    return providerSelect({
+      state: providerState(prefs),
+      first: [["", T3_DEFAULT]],
+      label: "New thread provider",
+      onPick: (picked) => reviewSettings.set({ newThreadModel: typeof picked === "object" ? picked : null }),
+    });
+  }
+  function RepoProviderSelect({ prefs, repo }) {
+    const state = repoProviderState(prefs, repo);
+    return providerSelect({
+      state,
+      first: [
+        ["", `Default (${state.global.text})`],
+        ["t3", T3_DEFAULT],
+      ],
+      label: `New thread provider for ${repo}`,
+      onPick: (picked) => reviewSettings.setProject(repo, { model: picked === "" ? undefined : picked }),
+    });
+  }
 
-  function ReviewOptions() {
-    const { React, jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
+  // ---- a repository: one T3 row each, its switches and fields under its name
+  function ProjectRow({ project: p, prefs }) {
+    const { jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
+    const e = projectEffective(p, prefs);
+    const key = projectKeyOf(p);
+    const name = p.repo.split("/").at(-1);
+    const toggle = (checked, label, onChange, disabled = false) =>
+      jsx(Switch, {
+        ...(scopedSwitch ? { settingKeys: [] } : {}),
+        checked,
+        disabled,
+        onCheckedChange: onChange,
+        "aria-label": label,
+        title: label,
+      });
+    const field = (id, label, control, note) =>
+      jsxs(
+        "div",
+        {
+          className: "t3x-x-field",
+          "data-t3code-extras-review-field": id,
+          children: [
+            jsx("span", { className: "t3x-x-label", children: label }),
+            control,
+            note ? jsx("span", { className: "t3x-rr-hint", children: note }) : null,
+          ],
+        },
+        id,
+      );
+    const provider = repoProviderState(prefs, key);
+    const sub = [
+      p.repo,
+      sourceText(p),
+      p.count > 1 ? `${p.count} T3 projects` : null,
+      e.enabled ? null : "hidden",
+    ].filter(Boolean);
+    return jsx(Row, {
+      title: jsxs("span", {
+        className: "t3x-rr t3x-x-repo",
+        children: [jsx("span", { className: "t3x-rr-ic", children: initialsOf(name) }), name],
+      }),
+      description: sub.join(" · "),
+      control: toggle(e.enabled, `Show ${p.repo} in Reviews and My PRs`, (on) =>
+        reviewSettings.setProject(key, { enabled: on }),
+      ),
+      className: e.enabled ? undefined : "t3x-x-off",
+      "data-t3code-extras-review-project": key,
+      children: jsxs("div", {
+        className: `t3x-rr t3x-x-fields${e.enabled ? "" : " t3x-x-fields-off"}`,
+        children: [
+          field(
+            "interval",
+            "Check every",
+            jsx(MinutesField, {
+              field: `project:${key}`,
+              value: e.own.intervalMinutes ?? null,
+              placeholder: String(e.groupMinutes),
+              label: `Check ${p.repo} every … minutes (empty: the default, ${e.groupMinutes})`,
+              optional: true,
+              disabled: !e.enabled,
+              save: (minutes) => reviewSettings.setProject(key, { intervalMinutes: minutes ?? undefined }),
+            }),
+          ),
+          field(
+            "mine",
+            "My PRs",
+            toggle(
+              e.enabled && e.mine,
+              `My PRs for ${p.repo}`,
+              (on) => reviewSettings.setProject(key, { mine: on }),
+              !e.enabled,
+            ),
+          ),
+          field(
+            "provider",
+            "New thread provider",
+            jsx(RepoProviderSelect, { prefs, repo: key }),
+            provider.missing ? `Unavailable: ${provider.text} is used` : null,
+          ),
+        ],
+      }),
+    });
+  }
+
+  // ---- the Reviews tab: its switch, then one T3 section per group of options
+  function reviewsReady() {
+    return Boolean(config.reviews?.available && reviewSettings && reviewViews && reviewRules);
+  }
+
+  function ReviewSections() {
+    const { React, jsx, jsxs, Section, Row, Switch, scopedSwitch } = bindings();
     const on = React.useSyncExternalStore(
       flags.subscribe,
       () => flags.isEnabled("review-reminders"),
@@ -797,6 +881,8 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         },
         key,
       );
+    const section = (id, title, description, children) =>
+      jsx(Section, { id: `${SECTION_ID}-reviews-${id}`, title, description, children }, id);
     const repos = reposOf(status.projects);
     const usable = repos.filter((p) => !p.error);
     const timed = usable.filter((p) => p.config);
@@ -860,139 +946,177 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         : hours.source === "vscode"
           ? "In use: Worky's VS Code settings (worky.reviews.workingHours)."
           : "In use: the default.";
-    return jsxs("div", {
-      "data-t3code-extras-review-options": "",
+    const global = providerState(prefs);
+    return jsxs(Fragment(), {
       children: [
         jsx("style", { children: reviewViews.CSS }, "css"),
-        toggle(
-          "others",
-          "Include projects without worky.json",
-          "The default for repositories without review time, new ones included (each can be changed below). Their requests show how long ago they were asked, in grey, without a countdown.",
-        ),
-        jsx(
-          Row,
-          {
-            title: "Projects",
-            description: `${projectsText} One row per GitHub repository.`,
-            children: usable.length
-              ? jsx("div", {
-                  className: "t3x-rr t3x-rr-plist",
-                  role: "table",
-                  children: [
-                    jsx(ProjectHeader, {}, "head"),
-                    ...[...timed, ...others].map((project) => jsx(ProjectRow, { project, prefs }, project.repo)),
-                  ],
-                })
-              : null,
-            "data-t3code-extras-review-option": "projects",
-          },
-          "projects",
-        ),
-        jsx(
-          Row,
-          {
-            title: "New thread provider",
-            description: providerState(prefs).missing
-              ? "The provider or model chosen here is gone or off, so a new thread gets T3's default. Pick another one."
-              : "The provider and model of a thread made from a Reviews or My PRs row. T3 default: what T3 picks for any new thread.",
-            control: jsx(ProviderSelect, { prefs }),
-            "data-t3code-extras-review-option": "newThreadModel",
-          },
-          "newThreadModel",
-        ),
-        jsx(
-          Row,
-          {
-            title: "Timer style",
-            description: "Changes right away, no restart.",
-            children: previews,
-            "data-t3code-extras-review-option": "style",
-          },
-          "style",
-        ),
-        choice("team", "Team requests", "PRs that ask your team, not you.", [
-          { value: "rows", label: "Rows" },
-          { value: "folded", label: "Folded" },
-          { value: "hide", label: "Hide" },
+        section("sidebar", "Sidebar", "How Reviews and My PRs look at the top of the sidebar.", [
+          jsx(
+            Row,
+            {
+              title: "Timer style",
+              description: "Changes right away, no restart.",
+              children: previews,
+              "data-t3code-extras-review-option": "style",
+            },
+            "style",
+          ),
+          choice("team", "Team requests", "PRs that ask your team, not you.", [
+            { value: "rows", label: "Rows" },
+            { value: "folded", label: "Folded" },
+            { value: "hide", label: "Hide" },
+          ]),
+          toggle(
+            "mine",
+            "Show my PRs",
+            "Your own open PRs that need you: changes requested, new comments, CI failing, merge conflicts, approved.",
+          ),
+          toggle(
+            "mineWaiting",
+            "Also show PRs waiting for review",
+            "Your PRs with nothing for you to do yet, waiting on a reviewer.",
+            !prefs.mine,
+          ),
         ]),
-        toggle(
-          "mine",
-          "Show my PRs",
-          "Your own open PRs that need you: changes requested, new comments, CI failing, merge conflicts, approved.",
-        ),
-        toggle(
-          "mineWaiting",
-          "Also show PRs waiting for review",
-          "Your PRs with nothing for you to do yet, waiting on a reviewer.",
-          !prefs.mine,
-        ),
-        toggle("popups", "Pop-ups", "A toast, and a macOS notification while T3 Code is in the background."),
-        toggle(
-          "popupsReviews",
-          "Pop-ups for reviews",
-          "When a review is requested, when it turns amber and when it's overdue.",
-          !prefs.popups,
-        ),
-        toggle("popupsMine", "Pop-ups for my PRs", "When a review or a comment arrives.", !prefs.popups || !prefs.mine),
-        choice(
-          "warnMinutes",
-          "Warn earlier",
-          "When the stripe turns amber.",
-          reviewSettings.CHOICES.warnMinutes.map((m) => ({ value: m, label: `${minutesText(m)} left` })),
-        ),
-        jsx(
-          Row,
-          {
-            title: "Working hours",
-            description: `${reviewRules.schedule(hours, hours.source).text}. ${hoursSource} Used for the countdowns; changes apply right away.`,
-            children: jsx(HoursEditor, { base: hours, vscodeFound: Boolean(status.hours?.found) }),
-            "data-t3code-extras-hours-source": hours.source,
-            "data-t3code-extras-review-option": "hours",
-          },
-          "hours",
-        ),
-        jsx(
-          Row,
-          {
-            title: "Check GitHub every",
-            description:
-              "Whole minutes, 1 to 120. Only while T3 Code is in front (then every 15 minutes at most), when it comes back to the front, and on ⟳. One gh call covers every project that is due.",
-            children: jsxs("div", {
-              className: "t3x-rr t3x-rr-mins",
-              children: [
-                jsxs("span", {
-                  children: [
-                    "Projects with review time (worky.json) ",
-                    jsx(MinutesField, {
-                      field: "intervalMinutes",
-                      value: prefs.intervalMinutes,
-                      label: "Projects with review time: check every",
-                      save: (minutes) => reviewSettings.set({ intervalMinutes: minutes }),
-                    }),
-                  ],
-                }),
-                jsxs("span", {
-                  children: [
-                    "Other projects ",
-                    jsx(MinutesField, {
-                      field: "otherIntervalMinutes",
-                      value: prefs.otherIntervalMinutes,
-                      label: "Other projects: check every",
-                      save: (minutes) => reviewSettings.set({ otherIntervalMinutes: minutes }),
-                    }),
-                  ],
-                }),
-              ],
-            }),
-            "data-t3code-extras-review-option": "intervalMinutes",
-          },
-          "intervalMinutes",
-        ),
+        section("popups", "Pop-ups", null, [
+          toggle("popups", "Pop-ups", "A toast, and a macOS notification while T3 Code is in the background."),
+          toggle(
+            "popupsReviews",
+            "Pop-ups for reviews",
+            "When a review is requested, when it turns amber and when it's overdue.",
+            !prefs.popups,
+          ),
+          toggle(
+            "popupsMine",
+            "Pop-ups for my PRs",
+            "When a review or a comment arrives.",
+            !prefs.popups || !prefs.mine,
+          ),
+        ]),
+        section("schedule", "Schedule", "When the countdowns run and how often GitHub is asked.", [
+          jsx(
+            Row,
+            {
+              title: "Working hours",
+              description: `${reviewRules.schedule(hours, hours.source).text}. ${hoursSource} Used for the countdowns; changes apply right away.`,
+              children: jsx(HoursEditor, { base: hours, vscodeFound: Boolean(status.hours?.found) }),
+              "data-t3code-extras-hours-source": hours.source,
+              "data-t3code-extras-review-option": "hours",
+            },
+            "hours",
+          ),
+          choice(
+            "warnMinutes",
+            "Warn earlier",
+            "When the stripe turns amber.",
+            reviewSettings.CHOICES.warnMinutes.map((m) => ({ value: m, label: `${minutesText(m)} left` })),
+          ),
+          jsx(
+            Row,
+            {
+              title: "Check GitHub every",
+              description:
+                "Whole minutes, 1 to 120. Only while T3 Code is in front (then every 15 minutes at most), when it comes back to the front, and on ⟳. One gh call covers every project that is due. A repository below can have its own.",
+              children: jsxs("div", {
+                className: "t3x-rr t3x-rr-mins",
+                children: [
+                  jsxs("span", {
+                    children: [
+                      "Projects with review time (worky.json) ",
+                      jsx(MinutesField, {
+                        field: "intervalMinutes",
+                        value: prefs.intervalMinutes,
+                        label: "Projects with review time: check every",
+                        save: (minutes) => reviewSettings.set({ intervalMinutes: minutes }),
+                      }),
+                    ],
+                  }),
+                  jsxs("span", {
+                    children: [
+                      "Other projects ",
+                      jsx(MinutesField, {
+                        field: "otherIntervalMinutes",
+                        value: prefs.otherIntervalMinutes,
+                        label: "Other projects: check every",
+                        save: (minutes) => reviewSettings.set({ otherIntervalMinutes: minutes }),
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+              "data-t3code-extras-review-option": "intervalMinutes",
+            },
+            "intervalMinutes",
+          ),
+        ]),
+        section("projects", "Projects", `${projectsText} One row per GitHub repository.`, [
+          toggle(
+            "others",
+            "Include projects without worky.json",
+            "The default for repositories without review time, new ones included (each can be changed below). Their requests show how long ago they were asked, in grey, without a countdown.",
+          ),
+          jsx(
+            Row,
+            {
+              title: "New thread provider",
+              description: global.missing
+                ? "The provider or model chosen here is gone or off, so a new thread gets T3's default. Pick another one."
+                : "The provider and model of a thread made from a Reviews or My PRs row, for every repository set to Default. T3 default: what T3 picks for any new thread.",
+              control: jsx(ProviderSelect, { prefs }),
+              "data-t3code-extras-review-option": "newThreadModel",
+            },
+            "newThreadModel",
+          ),
+          ...[...timed, ...others].map((project) => jsx(ProjectRow, { project, prefs }, project.repo)),
+        ]),
       ],
     });
   }
 
   // ---------------------------------------------------------------- UI
+  // T3's fragment (the page's own children are already in one).
+  const Fragment = () => bindings().Fragment ?? "div";
+
+  const unavailableText = "Not added to this T3 Code version. Its status command says why.";
+  const itemOf = (id) => config.switches.find((item) => item.id === id) ?? null;
+
+  // A feature's switch, as a T3 row. `more`: a link to its tab (on the Overview tab).
+  function SwitchRow({ id, more }) {
+    const { React, jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
+    const states = React.useSyncExternalStore(flags.subscribe, snapshot, snapshot);
+    const index = config.switches.findIndex((item) => item.id === id);
+    const item = config.switches[index];
+    if (!item) return null;
+    return jsx(Row, {
+      title: item.title,
+      description: more
+        ? jsxs("span", {
+            children: [
+              item.description,
+              " ",
+              jsx("button", {
+                type: "button",
+                className: "t3x-x-more",
+                onClick: () => setTab(more),
+                "data-t3code-extras-tab-link": more,
+                children: "Settings ›",
+              }),
+            ],
+          })
+        : item.description,
+      status: item.available ? null : unavailableText,
+      control: jsx(Switch, {
+        // T3's scoped switch reflects server settings; ours live on this device, so none.
+        ...(scopedSwitch ? { settingKeys: [] } : {}),
+        checked: item.available && states[index] === "1",
+        disabled: !item.available,
+        onCheckedChange: (checked) => flags.setEnabled(item.id, checked),
+        "aria-label": item.title,
+      }),
+      "data-t3code-extras-switch": item.id,
+    });
+  }
+
   const RESTART_TITLE = "Restart T3 Code automatically";
   function RestartRow() {
     const { React, jsx, Row, Switch, scopedSwitch } = bindings();
@@ -1002,7 +1126,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     }, []);
     const usable = config.restart.available && t.loaded && !t.unreachable;
     const status = !config.restart.available
-      ? "Not added to this T3 Code version. Its status command says why."
+      ? unavailableText
       : t.unreachable
         ? "Only in the T3 Code desktop app."
         : (t.error ??
@@ -1025,46 +1149,198 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
-  function Extras() {
-    const { React, jsx, Section, Row, Switch, scopedSwitch } = bindings();
-    const states = React.useSyncExternalStore(flags.subscribe, snapshot, snapshot);
-    const rows = config.switches.map((item, index) =>
-      jsx(
-        Row,
-        {
-          title: item.title,
-          description: item.description,
-          status: item.available ? null : "Not added to this T3 Code version. Its status command says why.",
-          control: jsx(Switch, {
-            // T3's scoped switch reflects server settings; ours live on this device, so none.
-            ...(scopedSwitch ? { settingKeys: [] } : {}),
-            checked: item.available && states[index] === "1",
-            disabled: !item.available,
-            onCheckedChange: (checked) => flags.setEnabled(item.id, checked),
-            "aria-label": item.title,
-          }),
-          "data-t3code-extras-switch": item.id,
-        },
-        item.id,
+  // The installed build, for the Updates tab: the same version and links as the header.
+  function VersionRow() {
+    const { jsx, Row } = bindings();
+    const about = config.about;
+    if (!about) return null;
+    return jsx(Row, {
+      title: "Installed",
+      description: about.release
+        ? `t3code-extras ${about.label} patched this T3 Code. Every T3 Code update gets the extras again on its own.`
+        : `A development build (${about.label}) patched this T3 Code.`,
+      control: safely(About, {}, "about"),
+      "data-t3code-extras-version-row": "",
+    });
+  }
+
+  // ---- the tabs
+  // [id, label, the switches it holds]. The choice is kept on this device.
+  const TABS = [
+    { id: "overview", label: "Overview" },
+    { id: "reviews", label: "Reviews", switches: ["review-reminders"] },
+    { id: "quick-actions", label: "Quick actions", switches: ["quick-actions"] },
+    { id: "usage", label: "Usage", switches: ["usage-accounts", "usage-ranges"] },
+    { id: "updates", label: "Updates", switches: ["update-notice"] },
+  ];
+  const TAB_KEY = "t3code-extras:labs:tab";
+  const tabOfSwitch = (id) => TABS.find((tab) => tab.switches?.includes(id))?.id ?? null;
+  let tab = null;
+  const tabListeners = new Set();
+  const subscribeTab = (listener) => {
+    tabListeners.add(listener);
+    return () => tabListeners.delete(listener);
+  };
+  function getTab() {
+    if (tab === null) {
+      let saved = null;
+      try {
+        saved = globalThis.localStorage?.getItem(TAB_KEY) ?? null;
+      } catch {
+        saved = null;
+      }
+      tab = TABS.some((t) => t.id === saved) ? saved : "overview";
+    }
+    return tab;
+  }
+  function setTab(next) {
+    if (!TABS.some((t) => t.id === next)) return;
+    tab = next;
+    try {
+      globalThis.localStorage?.setItem(TAB_KEY, next);
+    } catch {
+      // not kept: still shown until the page closes
+    }
+    for (const listener of [...tabListeners]) listener();
+  }
+
+  function TabBar() {
+    const { React, jsx } = bindings();
+    const current = React.useSyncExternalStore(subscribeTab, getTab, getTab);
+    return jsx("div", {
+      className: "t3x-x-tabs",
+      role: "tablist",
+      "aria-label": TITLE,
+      children: TABS.map((t) =>
+        jsx(
+          "button",
+          {
+            type: "button",
+            role: "tab",
+            id: `${SECTION_ID}-tab-${t.id}`,
+            "aria-selected": t.id === current,
+            "aria-controls": `${SECTION_ID}-panel`,
+            className: t.id === current ? "t3x-x-tab t3x-x-tab-on" : "t3x-x-tab",
+            onClick: () => setTab(t.id),
+            "data-t3code-extras-tab": t.id,
+            children: t.label,
+          },
+          t.id,
+        ),
       ),
-    );
-    // The review reminders' options, right under their switch.
-    const reviewIndex = config.switches.findIndex((item) => item.id === "review-reminders" && item.available);
-    if (reviewIndex >= 0 && config.reviews?.available && reviewSettings && reviewViews && reviewRules)
-      rows.splice(reviewIndex + 1, 0, safely(ReviewOptions, {}, "review-options"));
-    rows.push(jsx(RestartRow, {}, "auto-restart"));
+    });
+  }
+
+  // One tab's T3 sections.
+  function tabSections(id) {
+    const { jsx, Section, Row } = bindings();
+    const switchRow = (switchId, more) => jsx(SwitchRow, { id: switchId, more }, switchId);
+    const section = (key, title, description, children) =>
+      jsx(Section, { id: `${SECTION_ID}-${key}`, title, description, children }, key);
+    if (id === "reviews") {
+      const parts = [
+        section(
+          "reviews",
+          "Review reminders",
+          "Changes apply right away, in every window, and are saved on this device.",
+          [switchRow("review-reminders")],
+        ),
+      ];
+      if (itemOf("review-reminders")?.available && reviewsReady())
+        parts.push(safely(ReviewSections, {}, "review-options"));
+      return parts;
+    }
+    if (id === "quick-actions")
+      return [
+        section("quick-actions", "Quick actions", null, [
+          switchRow("quick-actions"),
+          jsx(
+            Row,
+            {
+              title: "Editing actions",
+              description:
+                "In the thread panel's Quick actions section: the pencil changes an action, + Add action adds one. They're saved on this device and used in every thread.",
+              "data-t3code-extras-info": "quick-actions",
+            },
+            "editing",
+          ),
+        ]),
+      ];
+    if (id === "usage")
+      return [
+        section("usage", "Usage page", "Extras on T3 Code's Usage page.", [
+          switchRow("usage-accounts"),
+          switchRow("usage-ranges"),
+        ]),
+      ];
+    if (id === "updates")
+      return [
+        section("updates", "Updates", null, [
+          jsx(VersionRow, {}, "version"),
+          switchRow("update-notice"),
+          jsx(RestartRow, {}, "auto-restart"),
+        ]),
+      ];
+    return [
+      section(
+        "features",
+        "Features",
+        "One switch per feature. Changes apply right away, in every window, and are saved on this device.",
+        config.switches.map((item) => switchRow(item.id, tabOfSwitch(item.id))),
+      ),
+    ];
+  }
+
+  // Our own few styles: the tab bar and a repository's fields.
+  const CSS = `
+.t3x-x-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px 12px}
+.t3x-x-tab{border:0;background:none;color:var(--muted-foreground);font:inherit;font-size:13px;font-weight:500;padding:4px 10px;border-radius:6px;cursor:pointer}
+.t3x-x-tab:hover{color:var(--foreground);background:var(--accent)}
+.t3x-x-tab-on,.t3x-x-tab-on:hover{color:var(--foreground);background:var(--secondary);box-shadow:inset 0 0 0 1px var(--border)}
+.t3x-x-more{border:0;background:none;padding:0;font:inherit;color:var(--foreground);text-decoration:underline;text-underline-offset:2px;cursor:pointer;white-space:nowrap}
+.t3x-x-repo{display:inline-flex;align-items:center;gap:8px}
+.t3x-x-fields{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:6px 0 2px;font-size:12.5px}
+.t3x-x-field{display:inline-flex;align-items:center;gap:8px;min-width:0}
+.t3x-x-label{color:var(--muted-foreground)}
+.t3x-x-provider{max-width:18rem}
+.t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
+.t3x-x-off .t3x-x-repo{opacity:.6}
+@media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
+`;
+
+  // The header: title, version and links, the tab bar.
+  function Extras() {
+    const { jsx, jsxs, Section } = bindings();
     return jsx(Section, {
       id: SECTION_ID,
       ...header(),
       description: "Added by t3code-extras. Changes apply right away, in every window, and are saved on this device.",
-      children: rows,
+      children: jsxs("div", {
+        children: [jsx("style", { children: CSS }, "css"), jsx(TabBar, {}, "tabs")],
+      }),
+    });
+  }
+
+  // The header, then the chosen tab's sections.
+  function Page() {
+    const { React, jsx, jsxs } = bindings();
+    const current = React.useSyncExternalStore(subscribeTab, getTab, getTab);
+    return jsxs(Fragment(), {
+      children: [jsx(Extras, {}, "header"), ...tabSections(current)],
     });
   }
 
   return {
-    Section: (props) => safely(Extras, props),
+    Section: (props) => safely(Page, props),
     internals: {
+      Page,
       Extras,
+      TabBar,
+      TABS,
+      getTab,
+      setTab,
+      tabSections,
+      SwitchRow,
       About,
       allowedLink,
       updateText,
@@ -1072,10 +1348,14 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       getUpdate,
       openUpdateDialog,
       RestartRow,
-      ReviewOptions,
+      VersionRow,
+      ReviewSections,
       HoursEditor,
       ProjectRow,
-      ProjectHeader,
+      RepoProviderSelect,
+      ProviderSelect,
+      providerState,
+      repoProviderState,
       reposOf,
       MinutesField,
       editMinutes,

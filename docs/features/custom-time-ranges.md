@@ -9,7 +9,7 @@ own periods.
 
 ## Where to turn it on or off
 
-Settings → Labs → T3 Code Extras → **Custom time ranges**. It is on by default. See
+Settings → Labs → T3 Code Extras → Usage tab → **Custom time ranges**. It is on by default. See
 [Labs settings](labs-settings.md).
 
 ## Options

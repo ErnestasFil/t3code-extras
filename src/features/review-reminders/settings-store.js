@@ -23,7 +23,9 @@ export function createReviewSettings() {
     otherIntervalMinutes: 15,
     others: true, // projects without a worky.json review time are included (each can be switched)
     // A repository's own settings, keyed "<owner/name>" (shared by every T3 project of it, worktree
-    // projects included): { enabled?, intervalMinutes?, mine?, seenAt }. Missing keys follow the
+    // projects included): { enabled?, intervalMinutes?, mine?, model?, seenAt }. `model`: the
+    // provider of a thread made from one of its rows, { instanceId, model } or "t3" for T3's default
+    // (missing: the global newThreadModel below). Missing keys follow the
     // defaults above; a repository not seen for 30 days loses its entry. Entries saved per project
     // ("<owner/name>|<root>", before) become the repository's: the newest wins.
     projects: {},
@@ -31,7 +33,8 @@ export function createReviewSettings() {
     // Worky's format, or null to use Worky's VS Code settings (or the default).
     hours: null,
     // The provider of a thread made from a row: { instanceId, model } of one of T3's provider
-    // instances, or null for T3's default (the sidebar checks it still exists).
+    // instances, or null for T3's default (the sidebar checks it still exists). A repository's own
+    // `model` comes first.
     newThreadModel: null,
   };
   const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -77,6 +80,8 @@ export function createReviewSettings() {
       if (typeof entry.enabled === "boolean") own.enabled = entry.enabled;
       if (typeof entry.mine === "boolean") own.mine = entry.mine;
       if (isMinutes(entry.intervalMinutes)) own.intervalMinutes = entry.intervalMinutes;
+      const model = entry.model === "t3" ? "t3" : cleanModel(entry.model);
+      if (model) own.model = model;
       // One entry per repository, whatever the case: the newest.
       const same = Object.keys(out).find((k) => k.toLowerCase() === repo.toLowerCase());
       if (same && out[same].seenAt >= own.seenAt) continue;
@@ -180,10 +185,18 @@ export function createReviewSettings() {
     if (dirty) write({ ...read(), projects });
   }
 
+  // A repository's own entry (any case), or null.
+  function projectOf(repo, prefs = read()) {
+    const key = Object.keys(prefs.projects ?? {}).find((k) => k.toLowerCase() === String(repo ?? "").toLowerCase());
+    return key ? prefs.projects[key] : null;
+  }
+
   return {
     DEFAULTS,
     CHOICES,
     parseMinutes,
+    cleanModel,
+    projectOf,
     setProject,
     touchProjects,
     get: read,

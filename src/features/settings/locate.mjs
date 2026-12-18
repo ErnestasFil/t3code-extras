@@ -160,6 +160,7 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource, conf
   const page = [
     getter("jsx", `${bindings.jsx}.jsx`),
     getter("jsxs", `${bindings.jsx}.jsxs??${bindings.jsx}.jsx`),
+    getter("Fragment", `${bindings.jsx}.Fragment`),
     getter("React", bindings.React),
     getter("Section", bindings.Section),
     getter("Row", bindings.Row),

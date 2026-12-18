@@ -9,11 +9,18 @@ import { SWITCHES, buildSettingsPatch } from "../../src/features/settings/index.
 import { CLIENT, planSettings } from "../../src/features/settings/locate.mjs";
 import {
   fakeSettingsService,
+  pageOn,
   pageStubs,
   switchOf,
   withFetch,
   withStorage,
 } from "../../src/features/settings/selftest.mjs";
+
+// The feature switches on the Overview tab.
+const overviewRows = (client) =>
+  pageOn(client, "overview")
+    .flatMap((s) => s.rows)
+    .filter((row) => row.props["data-t3code-extras-switch"]);
 
 const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
 
@@ -72,8 +79,7 @@ test("without T3's plain switch its scoped switch is used, with no settings of i
   assert.equal(plan.bindings.scopedSwitch, true);
   withStorage(() => {
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
-    const row = client.internals.Extras().props.children[0];
-    assert.deepEqual(switchOf(row).props.settingKeys, []);
+    for (const row of overviewRows(client)) assert.deepEqual(switchOf(row).props.settingKeys, []);
   });
 });
 
@@ -102,8 +108,8 @@ test("a row per feature; a feature not applied to this build is off, disabled an
   });
   assert.ok(report.includes("switching: ok"), report.join("\n"));
   withStorage(() => {
-    const rows = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals.Extras().props.children.slice(0, -1);
-    const byId = Object.fromEntries(rows.map((row) => [row.key, row]));
+    const rows = overviewRows(evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)));
+    const byId = Object.fromEntries(rows.map((row) => [row.props["data-t3code-extras-switch"], row]));
     for (const id of ["usage-accounts", "usage-ranges"]) {
       assert.equal(switchOf(byId[id]).props.checked, false);
       assert.equal(switchOf(byId[id]).props.disabled, true);
@@ -115,8 +121,11 @@ test("a row per feature; a feature not applied to this build is off, disabled an
   // The update notice needs both of its patches.
   const { code: half } = await buildSettingsPatch(chunk(), { built: ["usage", "quick-actions", "update-notice"] });
   withStorage(() => {
-    const rows = evaluatePrelude(half, CLIENT, pageStubs(plan.bindings)).internals.Extras().props.children.slice(0, -1);
-    assert.equal(switchOf(rows.find((row) => row.key === "update-notice")).props.disabled, true);
+    const rows = overviewRows(evaluatePrelude(half, CLIENT, pageStubs(plan.bindings)));
+    assert.equal(
+      switchOf(rows.find((row) => row.props["data-t3code-extras-switch"] === "update-notice")).props.disabled,
+      true,
+    );
   });
 });
 
@@ -133,7 +142,7 @@ test("a switch reaches the features in other chunks right away, and follows chan
     const quickActionsChunk = createFeatureFlags();
     let notified = 0;
     quickActionsChunk.subscribe(() => notified++);
-    const row = () => client.internals.Extras().props.children.find((r) => r.key === "quick-actions");
+    const row = () => overviewRows(client).find((r) => r.props["data-t3code-extras-switch"] === "quick-actions");
 
     switchOf(row()).props.onCheckedChange(false);
     assert.equal(quickActionsChunk.isEnabled("quick-actions"), false, "the feature's chunk sees it");
@@ -162,7 +171,7 @@ test("an error in the section hides only the section", async () => {
   withStorage(() => {
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
     const element = client.Section({});
-    assert.equal(element.props.component, client.internals.Extras);
+    assert.equal(element.props.component, client.internals.Page);
     const Boundary = element.type;
     assert.deepEqual(Boundary.getDerivedStateFromError(new Error("x")), { failed: true });
     const boundary = new Boundary(element.props);
