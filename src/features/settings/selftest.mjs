@@ -444,6 +444,13 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.match(textOf(repos[0].props.title), /storefront/);
       let fields = fieldsOf(repos[0]);
       assert.deepEqual(Object.keys(fields), ["interval", "mine", "provider"]);
+      // Fixed columns, so the fields start at the same place in every row.
+      const fieldBoxes = elements(repos[0].props.children).filter((e) => e.props?.["data-t3code-extras-review-field"]);
+      assert.deepEqual(
+        fieldBoxes.map((e) => e.props.className),
+        ["t3x-x-field t3x-x-col-interval", "t3x-x-field t3x-x-col-mine", "t3x-x-field t3x-x-col-provider"],
+      );
+      assert.match(repos[0].props.children.props.className, /\bt3x-x-cols\b/);
       const minutes = elements(fields.interval).find((e) => e.type === "input");
       assert.equal(minutes.props.placeholder, "7", "the default's minutes, next to min");
       assert.match(minutes.props["aria-label"], /Check acme\/storefront every/);
@@ -478,6 +485,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work"]);
         assert.equal(picker.props.options[2].items[0].display, "Claude Work · Opus");
         assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work"]);
+        assert.equal(repoPicker().props.title, "Default (T3 default)", "the whole name, as a tooltip");
         // Open, with a search: only what matches (instance or model name, any case) is listed.
         const openRows = (p, query) =>
           elements(render(p.type({ ...p.props, defaultOpen: true, defaultQuery: query }))).filter(
@@ -499,6 +507,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         repoPicker().props.onChange(codex);
         assert.deepEqual(prefsNow().projects["acme/storefront"].model, { instanceId: "codex", model: "gpt-5" });
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "chosen");
+        assert.equal(repoPicker().props.title, "Codex · GPT-5");
         assert.equal(repoPicker(1).props.value, "", "the other repository still follows the global one");
         repoPicker().props.onChange("t3");
         assert.equal(prefsNow().projects["acme/storefront"].model, "t3");
