@@ -36,7 +36,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 | Quick actions             | Saved prompts in the thread panel, sent with one click. A movable section of its own.      | [Details](docs/features/quick-actions.md)      |
 | Update notice and restart | A sidebar button installs a new release, then restarts T3 Code to load it.                 | [Details](docs/features/update-notice.md)      |
 | Review reminders          | Pull requests waiting for your review, with Worky review times, and My PRs in the sidebar. | [Details](docs/features/review-reminders.md)   |
-| Labs settings             | A switch for each feature in Settings → Labs → T3 Code Extras.                             | [Details](docs/features/labs-settings.md)      |
+| Labs settings             | Every setting in Settings → Labs → T3 Code Extras, in tabs per feature.                    | [Details](docs/features/labs-settings.md)      |
 
 How the patching works, and what it does and doesn't touch: [How it works, safety and privacy](docs/how-it-works.md).
 
@@ -67,8 +67,9 @@ extras applied after T3 Code updates itself.
 
 ## Settings
 
-Everything is in **Settings → Labs → T3 Code Extras** (Labs asks you to confirm once before it opens). There is a
-switch for each feature, and a change applies right away, in every window.
+Everything is in **Settings → Labs → T3 Code Extras** (Labs asks you to confirm once before it opens), in tabs:
+**Overview** (a switch for each feature), **Reviews**, **Quick actions**, **Usage** and **Updates**. A change
+applies right away, in every window.
 
 | Setting                       | Default | More                                                                  |
 | ----------------------------- | ------- | --------------------------------------------------------------------- |
@@ -127,7 +128,7 @@ logged in `~/.t3code-extras/apply.log`.
 <summary><b>T3 Code updated and the extras are gone</b></summary>
 
 They are re-applied automatically within a couple of minutes, and you get a notification. Restart T3 Code, or turn
-on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras to have it done for you.
+on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras → Updates to have it done for you.
 
 </details>
 

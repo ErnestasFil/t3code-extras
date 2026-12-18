@@ -105,6 +105,57 @@ test("settings: the new thread's provider is { instanceId, model } or T3's defau
   }
 });
 
+test("settings: a repository's own provider; saved settings from before keep everything", () => {
+  const data = new Map();
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)) },
+  });
+  try {
+    // Saved by the release before per-repository providers: read as it was, nothing lost.
+    const before = {
+      style: "pill",
+      team: "rows",
+      mine: false,
+      mineWaiting: true,
+      popups: false,
+      popupsReviews: true,
+      popupsMine: false,
+      warnMinutes: 30,
+      intervalMinutes: 7,
+      otherIntervalMinutes: 20,
+      others: false,
+      projects: { "acme/storefront": { enabled: true, mine: false, intervalMinutes: 3, seenAt: 1000 } },
+      hours: null,
+      newThreadModel: { instanceId: "claude-work", model: "opus" },
+    };
+    data.set("t3code-extras:reviews:settings:v1", JSON.stringify(before));
+    const settings = createReviewSettings();
+    assert.deepEqual(settings.get(), before);
+    assert.equal(settings.projectOf("ACME/Storefront").intervalMinutes, 3, "any case");
+    assert.equal(settings.projectOf("acme/storefront").model, undefined, "follows the global choice");
+    // Its own: an instance, or T3's default ("t3"); undefined goes back to the global one.
+    settings.setProject("acme/storefront", { model: { instanceId: "codex", model: "gpt-5", x: 1 } });
+    assert.deepEqual(settings.projectOf("acme/storefront").model, { instanceId: "codex", model: "gpt-5" });
+    assert.equal(settings.projectOf("acme/storefront").intervalMinutes, 3, "the rest stays");
+    settings.setProject("acme/storefront", { model: "t3" });
+    assert.equal(settings.projectOf("acme/storefront").model, "t3");
+    for (const bad of ["codex", { instanceId: "x" }, 3]) {
+      settings.setProject("acme/storefront", { model: bad });
+      assert.equal(settings.projectOf("acme/storefront").model, undefined, JSON.stringify(bad));
+    }
+    settings.setProject("acme/storefront", { model: "t3" });
+    settings.setProject("acme/storefront", { model: undefined });
+    assert.equal(settings.projectOf("acme/storefront").model, undefined);
+    assert.deepEqual(settings.get().newThreadModel, before.newThreadModel, "the global choice stays");
+    assert.equal(settings.projectOf("acme/other"), null);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else delete globalThis.localStorage;
+  }
+});
+
 test("locate: a missing anchor aborts cleanly", () => {
   assert.throws(() => planReviewReminders(CHUNK.replace("searchInputRef", "inputRef")), /^Error: locate: /);
   assert.throws(() => planReviewReminders(CHUNK.replace("{handleNewThread:G}=ge,", "")), /locate: .*new-thread/);

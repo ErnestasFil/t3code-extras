@@ -714,7 +714,23 @@ export async function selfTestReviews(patchedSource, plan) {
       t3.composerDraft = null;
       assert.equal(client.internals.applyModel("local", "draft-1"), true);
       t3.models.pop();
+      // A repository's own choice beats the global one; gone, the global one; "t3", T3's default.
+      const { settings, chosenModel } = client.internals;
+      settings.setProject(REPO, { model: { instanceId: "codex", model: "gpt-5" } });
+      assert.deepEqual(chosenModel("local", REPO), { instanceId: "codex", model: "gpt-5" }, "the repository's");
+      assert.deepEqual(chosenModel("local", "acme/other"), { instanceId: "claude-work", model: "opus" });
+      t3.providers = saved.filter((p) => p.instanceId !== "codex");
+      assert.deepEqual(chosenModel("local", REPO), { instanceId: "claude-work", model: "opus" }, "gone: global");
+      t3.providers = [];
+      assert.equal(chosenModel("local", REPO), null, "both gone: T3's default");
+      t3.providers = saved;
+      settings.setProject(REPO, { model: "t3" });
+      assert.equal(chosenModel("local", REPO), null, "T3's default chosen for the repository");
+      assert.equal(client.internals.applyModel("local", "draft-1", REPO), false);
+      settings.setProject(REPO, { model: undefined });
+      assert.deepEqual(chosenModel("local", REPO), { instanceId: "claude-work", model: "opus" }, "Default: global");
       report.push("provider: a new thread gets the one chosen in Labs");
+      report.push("provider: a repository's own, then the global one, then T3's default");
     }
 
     // The draft shows the pull request's title at once, in T3's sidebar row (useDraftTitle) and

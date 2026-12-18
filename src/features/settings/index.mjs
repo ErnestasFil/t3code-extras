@@ -1,5 +1,6 @@
-// Feature "settings": a "T3 Code Extras" section in T3 Code's Settings > Labs with a switch per
-// feature (the switches of src/client/feature-flags.js, which every feature already honours).
+// Feature "settings": "T3 Code Extras" in T3 Code's Settings > Labs: a header with the version and
+// tabs (Overview with a switch per feature, Reviews, Quick actions, Usage, Updates). The switches are
+// those of src/client/feature-flags.js, which every feature already honours.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
