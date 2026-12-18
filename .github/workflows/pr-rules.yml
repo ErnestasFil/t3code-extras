@@ -6,8 +6,10 @@ name: PR rules
 #
 # Safe for pull requests from forks: `pull_request` (never `pull_request_target` or
 # `workflow_run`), so a fork's run waits for the maintainer's approval like every other workflow,
-# and the token can only read. The check itself is the base branch's copy of the script, so a pull
-# request can't change the rules it is checked against.
+# and the token can only read. The check runs the base branch's copy of the script. GitHub takes
+# this workflow file from the pull request, though, so a pull request can't change the script
+# without changing the workflow, which the maintainer reviews: the script fails on a change to
+# either (or to the design lint) until the maintainer adds the "ci-change-reviewed" label.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]

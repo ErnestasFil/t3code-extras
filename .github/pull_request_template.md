@@ -15,7 +15,7 @@
 
 ## Screenshots
 
-<!-- Required for every visible change: an image or link in both columns (light and dark theme). "Not updated" doesn't count. Fake data only: made-up repositories, PRs, accounts, provider names and paths. -->
+<!-- Every visible state of the change (closed, open, empty, loading, error, …), one row each, light and dark theme: the more the better. Required for a visible change, welcome for anything else (a CI job summary, a command's output). "Not updated" doesn't count. Fake data only: made-up repositories, PRs, accounts, provider names and paths. -->
 
 | Light | Dark |
 | ----- | ---- |
@@ -26,8 +26,8 @@
 - [ ] One feature or fix; no unrelated changes.
 - [ ] Docs updated: `docs/features/<feature>.md`, the README if a feature or setting changed, `docs/how-it-works.md`
       if network use or stored data changed.
-- [ ] Screenshots of every visible change in light and dark, with fake data only; images in `docs/images/` that
-      show what changed are updated.
+- [ ] Screenshots of every visible state in light and dark (the more the better), with fake data only; images in
+      `docs/images/` that show what changed are updated.
 - [ ] No AI attribution lines (`Co-Authored-By:` naming an AI tool, "Generated with …") in the description or
       commits.
 - [ ] UI follows [docs/design.md](https://github.com/ErnestasFil/t3code-extras/blob/main/docs/design.md): T3's components and CSS variables, SVG icons, light

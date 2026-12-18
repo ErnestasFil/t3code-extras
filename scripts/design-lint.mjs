@@ -45,9 +45,14 @@ export function findGlyphs(source) {
     const label = token.type.label;
     if (label !== "string" && label !== "template") continue;
     const text = String(token.value ?? "");
+    // The line of the glyph itself, counted in the source text (an escaped "\n" isn't a new line).
+    // A glyph written as an escape (\u2713) isn't in the source text: then the token's first line.
+    const raw = source.slice(token.start, token.end);
+    let from = 0;
     for (const match of text.matchAll(GLYPH_RE)) {
-      // The line of the glyph itself, for strings and templates spread over lines.
-      const line = token.loc.start.line + (text.slice(0, match.index).match(/\n/g)?.length ?? 0);
+      const at = raw.indexOf(match[0], from);
+      if (at !== -1) from = at + match[0].length;
+      const line = token.loc.start.line + (at === -1 ? 0 : (raw.slice(0, at).match(/\n/g)?.length ?? 0));
       if (!ignored.has(line)) found.push({ line, glyph: match[0], text: text.trim().slice(0, 60) });
     }
   }
@@ -69,7 +74,14 @@ export function lint(root, files = uiFiles(root), legacy = LEGACY) {
   const problems = [];
   const left = new Map(legacy.map((e) => [`${e.file}\0${e.glyph}`, e.count]));
   for (const file of files) {
-    for (const hit of findGlyphs(fs.readFileSync(path.join(root, file), "utf8"))) {
+    let hits;
+    try {
+      hits = findGlyphs(fs.readFileSync(path.join(root, file), "utf8"));
+    } catch (error) {
+      problems.push(`${file}: can't be read as JavaScript (${error.message})`);
+      continue;
+    }
+    for (const hit of hits) {
       const key = `${file}\0${hit.glyph}`;
       if (left.get(key) > 0) {
         left.set(key, left.get(key) - 1);
@@ -85,9 +97,11 @@ export function lint(root, files = uiFiles(root), legacy = LEGACY) {
   return problems;
 }
 
-function main() {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const problems = lint(root);
+// Usage: node scripts/design-lint.mjs [root]. Another root (a copy of src/features to try the
+// lint on) is checked without the LEGACY list, which belongs to this repository.
+function main(rootArg) {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const problems = rootArg ? lint(path.resolve(rootArg), undefined, []) : lint(repo);
   if (!problems.length) return;
   console.error(problems.join("\n"));
   console.error(
@@ -97,4 +111,4 @@ function main() {
   process.exitCode = 1;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) main(process.argv[2]);
