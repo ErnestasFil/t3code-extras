@@ -2,7 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { main, parseArgs } from "../../src/cli.mjs";
+import { appliedNotice, main, parseArgs } from "../../src/cli.mjs";
 import * as launchAgent from "../../src/launch-agent.mjs";
 import { apply, inspect } from "../../src/patcher.mjs";
 import { appStore } from "../../src/state.mjs";
@@ -128,4 +128,25 @@ test("install loads the launch agent, watching the Nightly apps", async () => {
     "utf8",
   );
   assert.ok(plist.includes(app.asar) && plist.includes("<string>--auto</string>"));
+});
+
+test("a T3 Code still running when the patch lands is told to restart, also without an update", () => {
+  const applied = { running: true, updated: false, skipped: [], version: "1.0.0" };
+  // E.g. T3 was reopened right after updating itself, while the patch was still being written.
+  assert.equal(appliedNotice(applied, "none"), "T3 Code Extras is ready: restart T3 Code to load it.");
+  assert.match(
+    appliedNotice(applied, "wait"),
+    /^T3 Code Extras is ready: restart T3 Code to load it\. It restarts by itself/,
+  );
+  // A restart or a give-up has notified already.
+  assert.equal(appliedNotice(applied, "restart"), null);
+  assert.equal(appliedNotice(applied, "give-up"), null);
+});
+
+test("with T3 Code closed, only an update or a skipped feature is notified, without asking for a restart", () => {
+  const closed = { running: false, updated: false, skipped: [], version: "1.0.0" };
+  assert.equal(appliedNotice(closed, "none"), null);
+  assert.equal(appliedNotice({ ...closed, updated: true }, "none"), "Re-applied to T3 Code 1.0.0.");
+  assert.match(appliedNotice({ ...closed, skipped: [{}] }, "none"), /skipped/);
+  assert.doesNotMatch(appliedNotice({ ...closed, updated: true }, "none"), /restart/i);
 });

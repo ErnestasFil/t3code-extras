@@ -114,6 +114,19 @@ test("nothing applicable: the app is left untouched and the error is recorded", 
   assert.match(appStore(app.path).load().lastError, /no feature could be applied/);
 });
 
+test("the same failure is not retried by the launch agent until the app or the extras change", async () => {
+  const app = createFakeApp(tempDir(), { files });
+  const missing = [fakeFeature("missing", "NOT THERE")];
+  const auto = { ...quiet, auto: true, settle: { timeoutMs: 1000, pollMs: 1, quietMs: 0 } };
+  assert.equal((await apply(app, missing, auto)).status, "failed");
+  assert.equal((await apply(app, missing, auto)).status, "failed-before", "the regular check stays quiet");
+  assert.equal((await apply(app, missing, quiet)).status, "failed", "a manual apply tries again");
+  // The app changes (an update): tried again, and a success clears the record.
+  fs.appendFileSync(app.infoPlist, " ");
+  assert.equal((await apply(app, [fakeFeature("one", "ONE")], auto)).status, "applied");
+  assert.equal(appStore(app.path).load().failedFor, null);
+});
+
 test("patches are found without the feature definitions (older or removed features)", async () => {
   const app = createFakeApp(tempDir(), { files });
   await apply(app, [fakeFeature("retired", "ONE")], quiet);
