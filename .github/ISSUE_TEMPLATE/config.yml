@@ -3,3 +3,6 @@ contact_links:
   - name: A problem in T3 Code itself
     url: https://t3.codes
     about: Problems that also happen without T3 Code Extras installed belong to T3 Code.
+  - name: Contributing guide
+    url: https://github.com/ErnestasFil/t3code-extras/blob/main/CONTRIBUTING.md
+    about: How to send a pull request, and the design rules every UI change follows.
