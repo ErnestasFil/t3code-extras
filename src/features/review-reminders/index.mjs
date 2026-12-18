@@ -19,6 +19,7 @@ import {
   planSetupWatch,
   servicePrelude,
 } from "./locate.mjs";
+import { planDraftRowTitle } from "./draft-title.mjs";
 import { createReviewRules } from "./rules.js";
 import { createSetupLockStore } from "./setup-lock-store.js";
 import { selfTestReviewService, selfTestReviews } from "./selftest.mjs";
@@ -51,6 +52,14 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     } catch (error) {
       setupNote = `setup: unlocked right after the checkout (${error.message})`;
     }
+  // T3's draft row: a draft made from a row shows the pull request's title (draft-title.mjs).
+  let rowNote = null;
+  try {
+    plan.edits.push(...planDraftRowTitle(source).edits);
+    plan.draftRow = true;
+  } catch (error) {
+    rowNote = `draft row: T3's own label until the thread exists (${error.message})`;
+  }
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createReviewRemindersClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -68,6 +77,9 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   if (missing.length) report.push(`without ${missing.join(", ")}: the closest fallback is used`);
   if (checkoutNote) report.push(checkoutNote);
   if (setupNote) report.push(setupNote);
+  if (rowNote) report.push(rowNote);
+  if (!plan.bindings.providers || !plan.bindings.draftStore)
+    report.push("provider: new threads get T3's default (T3's provider list not found)");
   return { code, plan, report };
 }
 

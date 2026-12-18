@@ -14,6 +14,10 @@ import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 import { buildSetupLockPatch, reviewSetupLockFeature } from "../../src/features/review-reminders/setup-lock.mjs";
 import { buildQuickActionsPatch, quickActionsFeature } from "../../src/features/quick-actions/index.mjs";
+import {
+  buildDraftHeaderTitlePatch,
+  reviewDraftTitleFeature,
+} from "../../src/features/review-reminders/draft-title.mjs";
 
 const sidebar = archive ? archive.readText(reviewRemindersFeature.findTarget(archive)) : "";
 const mainProcess = archive ? archive.readText(reviewServiceFeature.findTarget(archive)) : "";
@@ -93,6 +97,31 @@ test(
       assert.ok(plan.voice, report.join("\n"));
       assert.deepEqual(report, ["emitted code: 3 call sites wrapped", "lock: ok"]);
       assert.match(code, /bannerItems:__t3xSetupLock\.banners\(/);
+    }
+  },
+);
+
+test(
+  "a draft made from a row shows the pull request's title (draft row, chat header) and gets the provider chosen in Labs",
+  skipWithoutApp,
+  async () => {
+    for (const source of [sidebar, renameAll(sidebar)]) {
+      const { plan, report, code } = await buildReviewRemindersPatch(source, { archive });
+      assert.ok(plan.draftRow, report.join("\n"));
+      assert.ok(report.includes("draft: shows the pull request's title"), report.join("\n"));
+      assert.ok(plan.bindings.providers, "T3's provider instances (for the new thread's provider)");
+      assert.ok(report.includes("provider: a new thread gets the one chosen in Labs"), report.join("\n"));
+      assert.match(code, /=__t3xReviews\.useDraftTitle\([\p{ID_Continue}$]+,[\p{ID_Continue}$]+\)/u);
+      assert.match(code, /globalThis\.__t3xReviewDraftTitle=__t3xReviews\.draftTitle;/);
+    }
+    const builder = archive.readText(reviewDraftTitleFeature.findTarget(archive));
+    for (const source of [builder, renameAll(builder)]) {
+      const { report, code } = await buildDraftHeaderTitlePatch(source);
+      assert.deepEqual(report, ["header: a draft from a row shows the pull request's title"]);
+      assert.match(
+        code,
+        /title:\(globalThis\.__t3xReviewDraftTitle\?\.\([\p{ID_Continue}$]+\.environmentId,[\p{ID_Continue}$]+\)\?\?/u,
+      );
     }
   },
 );

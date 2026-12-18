@@ -148,6 +148,9 @@ _Design mockup of the four timer styles, with made-up data._
     them.
 - The new thread is named after the pull request, as its row shows it: "#123 Fix the login redirect", cut at 100
   characters. It works the same from Reviews and My PRs.
+  - The name shows from the moment the thread opens, while it is still an unsent draft: on its row in T3 Code's
+    sidebar (instead of the setup terminal's label, such as "setup-setup", or what you type in the composer) and
+    in the chat header (instead of "New thread").
   - T3 Code names a new thread itself when its first message is sent: from the message, or from a terminal it
     refers to (a setup script's terminal is named after the command it runs, such as "pnpm"), then with its title
     model. Once that is done, the thread is renamed with T3 Code's own **Rename thread**, so later naming leaves
@@ -155,6 +158,9 @@ _Design mockup of the four timer styles, with made-up data._
   - Rename it yourself and your name stays.
   - A renamed thread still opens from its row: threads are matched by branch, worktree and pull request link,
     never by name.
+- The new thread uses the provider and model chosen under **New thread provider** in Labs. With **T3 default**
+  (the default) it gets what T3 Code picks for any new thread. If the chosen provider instance or model is gone or
+  turned off, the thread gets T3 Code's default, and Labs marks the choice as unavailable.
 - Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
 
 ## My PRs
@@ -216,20 +222,30 @@ All under **Settings → Labs → T3 Code Extras → Review reminders**. Changes
 _Design mockup with made-up data. The final section has more options than the picture: they are all in the table
 below._
 
-| Option                              | Default | What it does                                                                     |
-| ----------------------------------- | ------- | -------------------------------------------------------------------------------- |
-| Include projects without worky.json | On      | The default for repositories without review time, new ones included.             |
-| Projects                            |         | One row per GitHub repository: Check every, My PRs and Show.                     |
-| Timer style                         | Stripe  | Stripe, Deadline clock, Filling pill or Bar, with live previews.                 |
-| Team requests                       | Folded  | Rows, Folded or Hide.                                                            |
-| Show my PRs                         | On      | The My PRs list.                                                                 |
-| Also show PRs waiting for review    | Off     | Also your PRs with nothing for you to do yet.                                    |
-| Pop-ups                             | On      | All pop-ups and notifications.                                                   |
-| Pop-ups for reviews                 | On      | Requested, amber and overdue.                                                    |
-| Pop-ups for my PRs                  | On      | When a review or a comment arrives.                                              |
-| Warn earlier                        | 1h left | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.                  |
-| Working hours                       |         | See [Working hours](#working-hours).                                             |
-| Check GitHub every                  | 5 / 15  | Minutes, for projects with review time and for the others. Whole minutes, 1–120. |
+| Option                              | Default    | What it does                                                                     |
+| ----------------------------------- | ---------- | -------------------------------------------------------------------------------- |
+| Include projects without worky.json | On         | The default for repositories without review time, new ones included.             |
+| Projects                            |            | One row per GitHub repository: Check every, My PRs and Show.                     |
+| Timer style                         | Stripe     | Stripe, Deadline clock, Filling pill or Bar, with live previews.                 |
+| New thread provider                 | T3 default | The provider instance and model of a thread made from a row (see below).         |
+| Team requests                       | Folded     | Rows, Folded or Hide.                                                            |
+| Show my PRs                         | On         | The My PRs list.                                                                 |
+| Also show PRs waiting for review    | Off        | Also your PRs with nothing for you to do yet.                                    |
+| Pop-ups                             | On         | All pop-ups and notifications.                                                   |
+| Pop-ups for reviews                 | On         | Requested, amber and overdue.                                                    |
+| Pop-ups for my PRs                  | On         | When a review or a comment arrives.                                              |
+| Warn earlier                        | 1h left    | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.                  |
+| Working hours                       |            | See [Working hours](#working-hours).                                             |
+| Check GitHub every                  | 5 / 15     | Minutes, for projects with review time and for the others. Whole minutes, 1–120. |
+
+### New thread provider
+
+A thread made from a Reviews or My PRs row gets this provider instance and model, as if you had picked them in its
+composer. The list is T3 Code's own: every provider instance by its name (Codex, Claude, or your own instances),
+with its models. New instances and models show up there by themselves. **T3 default** leaves the choice to T3
+Code. A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
+"(unavailable)", and new threads get T3 Code's default until you pick another one. It is one setting for all
+repositories.
 
 ### Per-repository settings
 
@@ -307,6 +323,11 @@ These show as a note in the section. The rest of the section keeps working.
 - Locking the composer relies on T3 Code's worktree-setup state and its composer banners. If a T3 Code build
   changes them, the thread opens unlocked, and only the row and the pop-up say the setup runs. If only the
   composer's voice-input state changed, the banner shows and sending is off, but typing is not.
+- Showing the name on the unsent draft relies on T3 Code's draft row in the sidebar and its builder of a draft's
+  thread (the chat header). If a T3 Code build changes one of them, that place shows T3 Code's own label until
+  the first message.
+- **New thread provider** relies on T3 Code's provider list and its draft model selection. If a T3 Code build
+  changes them, the setting has no effect and new threads get T3 Code's default.
 - A T3 Code pop-up has at most two buttons. **Open on GitHub** is always in the row menu.
 
 [Back to README](../../README.md)
