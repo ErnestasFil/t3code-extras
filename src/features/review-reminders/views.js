@@ -21,6 +21,8 @@ export function createReviewViews() {
 .t3x-rr-sec{display:flex;align-items:center;gap:6px;width:100%;padding:4px 8px;font:inherit;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--t3x-muted);background:none;border:0;border-radius:7px;cursor:pointer;user-select:none;text-align:left}
 .t3x-rr-sec:hover{background:var(--sidebar-row-hover,var(--secondary))}
 .t3x-rr-sec-collapsed{background:var(--sidebar-row-hover,var(--secondary))}
+.t3x-rr-chev{flex:none;color:var(--foreground,currentColor);opacity:.8;transform:rotate(90deg);transition:transform .15s ease}
+.t3x-rr-sec-collapsed .t3x-rr-chev{transform:none}
 .t3x-rr-sp{flex:1}
 .t3x-rr-n{text-transform:none;letter-spacing:0;font-family:var(--font-mono);font-size:11px}
 .t3x-rr-icon-btn{border:0;background:none;color:inherit;font:inherit;padding:0 2px;cursor:pointer;border-radius:4px}

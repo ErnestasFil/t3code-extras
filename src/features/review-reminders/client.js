@@ -1643,7 +1643,23 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       onClick: onToggle,
       onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onToggle()),
       children: [
-        jsx("span", { children: `${collapsed ? "▸" : "▾"} ${title}` }),
+        // A chevron at T3's sidebar size: right when collapsed, down when open.
+        jsx("svg", {
+          className: "t3x-rr-chev",
+          viewBox: "0 0 16 16",
+          width: 12,
+          height: 12,
+          "aria-hidden": true,
+          children: jsx("path", {
+            d: "M6 3.5 10.5 8 6 12.5",
+            fill: "none",
+            stroke: "currentColor",
+            strokeWidth: 1.8,
+            strokeLinecap: "round",
+            strokeLinejoin: "round",
+          }),
+        }),
+        jsx("span", { children: title }),
         jsx("span", { className: "t3x-rr-sp" }),
         ...right,
       ],
