@@ -16,6 +16,7 @@ import {
   planCheckoutOptions,
   planReviewReminders,
   planReviewService,
+  planSetupWatch,
   servicePrelude,
 } from "./locate.mjs";
 import { createReviewRules } from "./rules.js";
@@ -39,6 +40,16 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     } catch (error) {
       checkoutNote = `checkout: serialised here (${error.message})`;
     }
+  // T3's terminal metadata, to open a new thread once its setup script is done.
+  let setupNote = null;
+  if (plan.bindings.mutation && context.archive)
+    try {
+      const watch = planSetupWatch(context.archive, source);
+      plan.edits.push(...watch.edits);
+      plan.bindings.setupWatch = watch.setupWatch;
+    } catch (error) {
+      setupNote = `setup: opens right after the checkout (${error.message})`;
+    }
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createReviewRemindersClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -54,6 +65,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   const missing = ["draftStore", "toasts", "mutation"].filter((key) => !plan.bindings[key]);
   if (missing.length) report.push(`without ${missing.join(", ")}: the closest fallback is used`);
   if (checkoutNote) report.push(checkoutNote);
+  if (setupNote) report.push(setupNote);
   return { code, plan, report };
 }
 

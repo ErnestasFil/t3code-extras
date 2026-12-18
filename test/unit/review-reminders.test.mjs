@@ -37,11 +37,11 @@ const service = (fake) =>
 // ---- a small chunk shaped like T3 Code's sidebar
 const CHUNK = `import{j as Q,R as Z}from"./vendor.js";
 import{T as ji,S as rd,H as Nt,M as Cd}from"./ownerWindow.js";
-var td={getState(){return{}}},K={add(){},update(){},close(){}},M6={createPortal(){}};
+var Ji={updateMetadata:{}},td={getState(){return{}}},K={add(){},update(){},close(){}},M6={createPortal(){}};
 function eu(){}function r2(){}function uue(){}function qle(){}function im(){}function XS(){}function ZS(){}function nle(){}
 var hm=ji(Nt,{label:\`environment-data:git:status\`,tag:rd.gitStatus});
 function hue(){let{projects:o}=uue(),ge=r2(),{handleNewThread:G}=ge,h=eu(),Re=Z.useState(null),Vt=[];
-qle({enabled:!0,threads:Vt,activeThreads:[]});let V;V={reportFailure:!1};let mm=Cd(hm.x,V);
+qle({enabled:!0,threads:Vt,activeThreads:[]});let V;V={reportFailure:!1};let mm=Cd(hm.x,V);let rn=Cd(Ji.updateMetadata,V);
 const go=()=>h.navigate({to:\`/projects/$projectKey\`});const d=()=>td.getState().getComposerDraft(1);
 const t=()=>{K.add({type:\`error\`,title:\`x\`});K.update(1,{});K.close(1)};Z.useEffect(()=>{},[]);
 let ls=(0,Q.jsx)(\`div\`,{children:(0,Q.jsx)(im,{project:o[0],fallbackProjects:o})});
@@ -57,6 +57,7 @@ test("locate: the sidebar's anchors in a made-up chunk", () => {
   assert.equal(plan.bindings.toasts, "K");
   assert.equal(plan.bindings.ProjectIcon, "im");
   assert.deepEqual(plan.bindings.mutation, { factory: "ji", registry: "Nt", tags: "rd", hook: "Cd" });
+  assert.equal(plan.bindings.threadCommands, "Ji");
 });
 
 test("locate: a missing anchor aborts cleanly", () => {
@@ -66,7 +67,9 @@ test("locate: a missing anchor aborts cleanly", () => {
 });
 
 test("locate: without the optional anchors, the feature still builds", async () => {
-  const bare = CHUNK.replace("K.add({type:`error`,title:`x`});", "").replace("let mm=Cd(hm.x,V);", "");
+  const bare = CHUNK.replace("K.add({type:`error`,title:`x`});", "")
+    .replace("let mm=Cd(hm.x,V);", "")
+    .replace("let rn=Cd(Ji.updateMetadata,V);", "");
   const { plan, report } = await buildReviewRemindersPatch(bare);
   assert.equal(plan.bindings.toasts, null);
   assert.equal(plan.bindings.mutation, null);
@@ -305,7 +308,7 @@ test("service: no gh, or nothing switched on, never runs anything", async () => 
 });
 
 // ---- the client
-function makeClient(t3) {
+function makeClient(t3, extra = {}) {
   const plan = planReviewReminders(CHUNK);
   const stubs = pageStubs(plan.bindings, t3);
   const page = {
@@ -319,6 +322,7 @@ function makeClient(t3) {
     ReactDOM: null,
     useMutation: null,
     makePrepareMutation: null,
+    ...extra,
   };
   return createReviewRemindersClient(
     () => page,
@@ -1428,4 +1432,246 @@ test("settings: old per-folder entries are merged per repository before the 200 
     const capped = createReviewSettings().get().projects;
     assert.equal(Object.keys(capped).length, 200);
     assert.ok(capped["acme/m249"] && !capped["acme/m49"]);
+  }));
+
+// ---- a new thread waits for the project's setup script
+const DRAWER_CHUNK = `import{sE as me}from"./ownerWindow.js";import{Hs as xe}from"./vendor.js";
+function Ln(D,o,d){let t=me.get(xe.metadata({environmentId:D,input:null}));return t.value.find(e=>e.threadId===o&&e.terminalId===d)}export{Ln};`;
+
+test("locate: T3's terminal metadata is imported for the setup script's end", async () => {
+  const archive = fakeArchive({
+    "apps/server/dist/client/assets/usePullRequestActions.js": CHECKOUT_CHUNK,
+    "apps/server/dist/client/assets/ThreadTerminalDrawer.js": DRAWER_CHUNK,
+  });
+  const built = await buildReviewRemindersPatch(CHUNK, { archive });
+  assert.match(built.code, /import\{j as Q,R as Z,Hs as __t3xRrTerminals\}from"\.\/vendor\.js"/);
+  assert.match(built.code, /gi as __t3xRrSettled,sE as __t3xRrRegistry\}from"\.\/ownerWindow\.js"/);
+  assert.match(
+    built.code,
+    /get atomRegistry\(\)\{return __t3xRrRegistry\},get terminals\(\)\{return __t3xRrTerminals\}/,
+  );
+  assert.ok(built.report.includes("setup: the thread opens when its setup script is done"), built.report.join("\n"));
+  assert.ok(built.report.includes("title: a new thread is named after the pull request"), built.report.join("\n"));
+  // Not found, or found twice with other names: the thread opens right after the checkout.
+  const twice = DRAWER_CHUNK.replace(
+    "export{Ln}",
+    "function Lm(D){return me.get(Ot.metadata({environmentId:D,input:null}))}export{Ln}",
+  ).replace('import{Hs as xe}from"./vendor.js"', 'import{Hs as xe,Ht as Ot}from"./vendor.js"');
+  for (const drawer of [null, twice, DRAWER_CHUNK.replace("input:null", "input:D")]) {
+    const files = { "apps/server/dist/client/assets/usePullRequestActions.js": CHECKOUT_CHUNK };
+    if (drawer) files["apps/server/dist/client/assets/ThreadTerminalDrawer.js"] = drawer;
+    const without = await buildReviewRemindersPatch(CHUNK, { archive: fakeArchive(files) });
+    assert.ok(
+      without.report.some((line) => /^setup: opens right after the checkout \(locate: /.test(line)),
+      without.report.join("\n"),
+    );
+    assert.doesNotMatch(without.code, /__t3xRrRegistry/);
+  }
+});
+
+// A stand-in for T3's terminal metadata, as the client reads it through T3's atom registry.
+function fakeTerminals() {
+  const subscribers = new Set();
+  let list = [];
+  return {
+    emit(next) {
+      list = next;
+      for (const cb of [...subscribers]) cb({ _tag: "Success", value: list });
+    },
+    get subscribed() {
+      return subscribers.size;
+    },
+    page: {
+      atomRegistry: {
+        subscribe: (_atom, cb, options) => {
+          subscribers.add(cb);
+          if (options?.immediate) cb({ _tag: "Success", value: list });
+          return () => subscribers.delete(cb);
+        },
+      },
+      terminals: { metadata: (key) => ({ key }) },
+    },
+  };
+}
+const setupTerminal = (fields) => ({ threadId: "t", terminalId: "setup-install", status: "running", ...fields });
+const watchOf = (terminals) => ({
+  list: () => terminals.list ?? [],
+  onChange: (cb) => ((terminals.cb = cb), () => (terminals.cb = null)),
+});
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("client: when a setup script counts as done", () =>
+  withPage(async () => {
+    const { waitForSetup } = makeClient(newT3()).internals;
+    const fast = { appearMs: 30, settleMs: 30, quietMs: 60, limitMs: 400 };
+    const emit = (w, list) => ((w.list = list), w.cb?.());
+    // No setup terminal: no setup script.
+    assert.equal(await waitForSetup(watchOf({}), "t", fast), "none");
+    assert.equal(await waitForSetup(null, "t", fast), "none", "without T3's terminal metadata");
+    // Ran, then idle for the settle time.
+    let w = {};
+    let running = 0;
+    let done = waitForSetup(watchOf(w), "t", { ...fast, onRunning: () => running++ });
+    emit(w, [setupTerminal({ hasRunningSubprocess: true })]);
+    await sleep(80);
+    emit(w, [setupTerminal({ hasRunningSubprocess: false })]);
+    emit(w, [setupTerminal({ hasRunningSubprocess: true })]); // the next command of the script
+    await sleep(10);
+    emit(w, [setupTerminal({ hasRunningSubprocess: false })]);
+    assert.equal(await done, "done");
+    assert.equal(running, 1, "said once that it runs");
+    // Another thread's terminal, or not a setup terminal, doesn't count.
+    w = {
+      list: [setupTerminal({ threadId: "other", hasRunningSubprocess: true }), { threadId: "t", terminalId: "term-1" }],
+    };
+    assert.equal(await waitForSetup(watchOf(w), "t", fast), "none");
+    // Exited or gone (a failed script ends its shell): done, so the thread shows the error.
+    w = { list: [setupTerminal({ hasRunningSubprocess: true })] };
+    done = waitForSetup(watchOf(w), "t", fast);
+    emit(w, [setupTerminal({ status: "exited", hasRunningSubprocess: false })]);
+    assert.equal(await done, "exited");
+    w = { list: [setupTerminal({ hasRunningSubprocess: true })] };
+    done = waitForSetup(watchOf(w), "t", fast);
+    emit(w, []);
+    assert.equal(await done, "exited");
+    // Nothing ever seen running (quicker than T3's check): done after the quiet time.
+    w = { list: [setupTerminal({ hasRunningSubprocess: false })] };
+    const started = Date.now();
+    assert.equal(await waitForSetup(watchOf(w), "t", fast), "done");
+    assert.ok(Date.now() - started >= 60);
+    // Still running at the limit: opened anyway.
+    w = { list: [setupTerminal({ hasRunningSubprocess: true })] };
+    assert.equal(await waitForSetup(watchOf(w), "t", { ...fast, limitMs: 50 }), "timeout");
+  }));
+
+test("client: a new thread opens after the checkout and its setup script, not before", () =>
+  withPage(async () => {
+    const t3 = newT3();
+    const terminals = fakeTerminals();
+    const router = { navigate: (to) => (t3.navigations.push(to), Promise.resolve()) };
+    const client = makeClient(t3, { ...terminals.page, useRouter: () => router });
+    const { actions } = client.internals;
+    actions.router = router;
+    actions.navigate = router.navigate.bind(router);
+    actions.handleNewThread = async () => {
+      await router.navigate({ to: "/draft/$draftId", params: { draftId: "d1" } });
+      return { draftId: "d1", threadId: "t1" };
+    };
+    let finishCheckout;
+    actions.prepare = () =>
+      new Promise(
+        (resolve) => (finishCheckout = () => resolve({ _tag: "Success", value: { branch: "b", worktreePath: "/w" } })),
+      );
+    const project = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const group = { repo: REPO, t3: project, roots: ["/work/storefront"] };
+    const pr = { number: 7, title: "x", url: `https://github.com/${REPO}/pull/7`, headRefName: "b" };
+    const opened = () => t3.navigations.filter((n) => n.to === "/draft/$draftId");
+
+    const original = router.navigate;
+    const done = client.internals.newThread(group, pr);
+    await sleep(0);
+    assert.equal(opened().length, 0, "not while checking out");
+    assert.ok(client.internals.isPending(pr));
+    assert.equal(router.navigate, original, "T3's router is given back its own navigate");
+    // A second click meanwhile: nothing.
+    await client.internals.newThread(group, pr);
+    terminals.emit([{ threadId: "t1", terminalId: "setup-install", status: "running", hasRunningSubprocess: true }]);
+    finishCheckout();
+    await sleep(20);
+    assert.equal(opened().length, 0, "not while the setup script runs");
+    terminals.emit([{ threadId: "t1", terminalId: "setup-install", status: "exited", hasRunningSubprocess: false }]);
+    await done;
+    assert.deepEqual(opened(), [{ to: "/draft/$draftId", params: { draftId: "d1" } }], "opened once, then");
+    assert.ok(!client.internals.isPending(pr));
+    assert.equal(terminals.subscribed, 0, "stops watching");
+    assert.ok(t3.toasts.some((t) => /Running the setup script for #7/.test(t.title ?? "")));
+
+    // No setup script: opened right after the checkout. A failed checkout: opened too.
+    t3.navigations.length = 0;
+    actions.prepare = async () => ({ _tag: "Success", value: { branch: "b", worktreePath: "/w" } });
+    await client.internals.newThread(group, pr);
+    assert.equal(opened().length, 1);
+    t3.navigations.length = 0;
+    actions.prepare = async () => ({ _tag: "Failure", failure: { message: "no such branch" } });
+    await client.internals.newThread(group, pr);
+    assert.equal(opened().length, 1, "the error shows in the thread");
+    assert.ok(t3.toasts.some((t) => /Could not check out #7/.test(t.title ?? "")));
+  }));
+
+// ---- a thread made from a row is named after the pull request
+test("client: a new thread gets the pull request's title, through T3's rename, once T3 has named it", () =>
+  withPage(async () => {
+    const client = makeClient(newT3());
+    const { applyTitles, threadTitleOf, actions, getLocal, setLocal } = client.internals;
+    assert.equal(threadTitleOf({ number: 123, title: "  Fix the  login\nredirect " }), "#123 Fix the login redirect");
+    const long = threadTitleOf({ number: 9, title: "x".repeat(300) });
+    assert.equal([...long].length, 100, "T3's title limit");
+    assert.ok(long.endsWith("…"));
+
+    const renames = [];
+    actions.rename = async (input) => (renames.push(input), { _tag: "Success" });
+    const key = "local|t9";
+    const want = (fields = {}) =>
+      setLocal((s) => void (s.titles = { [key]: { title: "#9 Fix it", at: Date.now(), ...fields } }));
+    const thread = (fields) => ({ id: "t9", environmentId: "local", title: "pnpm", ...fields });
+
+    // Still a draft: nothing. T3 naming it: after that.
+    want();
+    await applyTitles([]);
+    await applyTitles([thread({ titleRegeneration: { requestId: "r1" } })]);
+    assert.equal(renames.length, 0);
+    const now = Date.now();
+    await applyTitles([thread({ titleRegeneration: null })], now);
+    assert.deepEqual(renames, [{ environmentId: "local", input: { threadId: "t9", title: "#9 Fix it" } }]);
+    assert.ok(getLocal().titles[key].renamedAt, "watched for a while");
+    // The sidebar hasn't heard yet: no second rename, and not taken for the user's.
+    await applyTitles([thread({})], now + 1000);
+    assert.equal(renames.length, 1);
+    assert.ok(getLocal().titles[key]);
+    // T3's own first title lands afterwards: set again.
+    await applyTitles([thread({ titleRegeneration: { requestId: "r1" } })], now + 2000);
+    await applyTitles([thread({ title: "Render PDFs" })], now + 3000);
+    assert.equal(renames.length, 2);
+    // Then kept; after the watch it is forgotten.
+    await applyTitles([thread({ title: "#9 Fix it" })], now + 4000);
+    assert.equal(renames.length, 2);
+    await applyTitles([thread({ title: "#9 Fix it" })], now + 11 * 60e3);
+    assert.equal(getLocal().titles[key], undefined);
+
+    // Renamed by the user afterwards (no T3 naming in between): left alone.
+    want({ renamedAt: now, regenerated: false, tries: 1 });
+    await applyTitles([thread({ title: "My own name" })], now + 20e3);
+    assert.equal(renames.length, 2);
+    assert.equal(getLocal().titles[key], undefined);
+    // Without T3's rename (another build): nothing is renamed, nothing breaks.
+    actions.rename = null;
+    want();
+    await applyTitles([thread({})]);
+    assert.equal(renames.length, 2);
+  }));
+
+test("client: the new thread's title is asked for when it is made, from Reviews and My PRs alike", () =>
+  withPage(async () => {
+    const client = makeClient(newT3());
+    const { actions, getLocal } = client.internals;
+    actions.handleNewThread = async () => ({ draftId: "d", threadId: "t5" });
+    actions.prepare = async () => ({ _tag: "Success", value: { branch: "b", worktreePath: "/w" } });
+    const project = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const group = { repo: REPO, t3: project, roots: ["/work/storefront"] };
+    await client.internals.newThread(group, {
+      number: 5,
+      title: "Render PDFs",
+      url: `https://github.com/${REPO}/pull/5`,
+    });
+    assert.equal(getLocal().titles["local|t5"]?.title, "#5 Render PDFs");
+    // Without T3's checkout too.
+    actions.prepare = null;
+    actions.handleNewThread = async () => ({ draftId: "d", threadId: "t6" });
+    await client.internals.newThread(group, {
+      number: 6,
+      title: "Other",
+      url: `https://github.com/${REPO}/pull/6`,
+      headRefName: "b6",
+    });
+    assert.equal(getLocal().titles["local|t6"]?.title, "#6 Other");
   }));

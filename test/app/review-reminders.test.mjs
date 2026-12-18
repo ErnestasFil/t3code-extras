@@ -59,3 +59,22 @@ test("a future build with every identifier renamed is still patched", skipWithou
   assert.notEqual(plan.bindings.useNewThread, planReviewReminders(sidebar).bindings.useNewThread);
   assert.ok(plan.bindings.mutation);
 });
+
+test(
+  "T3's checkout options, terminal metadata and rename are found; the thread waits for setup",
+  skipWithoutApp,
+  async () => {
+    const { plan, report, code } = await buildReviewRemindersPatch(sidebar, { archive });
+    assert.ok(plan.bindings.checkout, report.join("\n"));
+    assert.ok(plan.bindings.setupWatch, report.join("\n"));
+    assert.ok(plan.bindings.threadCommands, "T3's Rename thread (X.updateMetadata) found");
+    for (const line of [
+      "checkout: T3's scheduler, concurrency and onSettled",
+      "setup: the thread opens when its setup script is done",
+      "title: a new thread is named after the pull request",
+    ])
+      assert.ok(report.includes(line), report.join("\n"));
+    assert.match(code, /[\w$]+ as __t3xRrRegistry[,}]/);
+    assert.match(code, /[\w$]+ as __t3xRrTerminals[,}]/);
+  },
+);
