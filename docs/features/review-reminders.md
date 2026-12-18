@@ -255,7 +255,12 @@ be picked.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-search-dark.png">
-  <img src="../images/new-thread-provider-search-light.png" width="560" alt="New thread provider while searching: typing claude leaves only that instance's models">
+  <img src="../images/new-thread-provider-search-light.png" width="560" alt="New thread provider while searching: claude son leaves only Work Claude's Sonnet">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-closed-dark.png">
+  <img src="../images/new-thread-provider-closed-light.png" width="560" alt="Repository rows with their own New thread provider: Default (…), T3 default, and a chosen model">
 </picture>
 
 - The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
@@ -265,6 +270,11 @@ be picked.
 - A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
   "unavailable" (in red, at the top of the list), and is skipped silently: a repository's choice falls back to the global one, the global one to
   T3 Code's default. The repository row says which one is used instead.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-off-dark.png">
+  <img src="../images/new-thread-provider-off-light.png" width="560" alt="A saved choice on a provider instance that is off: marked in red in its greyed-out group, and the trigger outlined">
+</picture>
 - If you already picked a model yourself in the project's unsent new-thread draft, your pick is kept.
 
 ### Per-repository settings
