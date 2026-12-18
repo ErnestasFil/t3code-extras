@@ -16,6 +16,10 @@ const component = (name) => Object.defineProperty(function () {}, "name", { valu
 export const fakeReact = {
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   useEffect: () => {},
+  useLayoutEffect: () => {},
+  useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+  useRef: (current = null) => ({ current }),
+  useId: () => ":t3x:",
   Component: class {
     constructor(props) {
       this.props = props;
@@ -93,7 +97,8 @@ export async function withFetch(fetch, fn) {
 
 // Renders a stand-in tree: calls our function components (and the error boundary) until only T3's
 // section, row and switch stand-ins and plain elements are left, every prop included.
-const T3_PARTS = new Set(["Section", "Row", "Switch"]);
+// The dropdown (picker.js) is left as it is: its props are what the settings give it.
+const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker"]);
 export function render(node) {
   if (Array.isArray(node)) return node.map(render);
   if (!node || typeof node !== "object" || !("type" in node) || !("props" in node)) return node;
@@ -446,44 +451,64 @@ export async function selfTestReviewOptions(patchedSource, plan) {
           { instanceId: "codex", name: "Codex", available: true, models: [{ slug: "gpt-5", name: "GPT-5" }] },
           { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
         ];
+        // The dropdown (picker.js): T3-looking, with a search field; its options are the choices.
         const globalPicker = () => optionRows().newThreadModel.row.props.control;
         const repoPicker = (i = 0) => fieldsOf(repoRows()[i]).provider;
-        const labels = (select) => select.props.children.map((o) => o.props.label ?? o.props.children);
+        const labels = (picker) => picker.props.options.map((o) => o.group ?? o.label);
+        const valueOf = (picker, group, i = 0) => picker.props.options.find((o) => o.group === group).items[i].value;
         let picker = globalPicker();
+        assert.equal(picker.type.name, "Picker", "the searchable dropdown, not a native select");
         assert.equal(picker.props.value, "", "T3 default");
+        assert.equal(picker.props.label, "New thread provider");
         assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work"]);
-        assert.equal(picker.props.children[2].props.children[0].props.children, "Claude Work · Opus");
+        assert.equal(picker.props.options[2].items[0].display, "Claude Work · Opus");
         assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work"]);
-        picker.props.onChange({ target: { value: picker.props.children[2].props.children[0].props.value } });
+        // Open, with a search: only what matches (instance or model name, any case) is listed.
+        const openRows = (p, query) =>
+          elements(render(p.type({ ...p.props, defaultOpen: true, defaultQuery: query }))).filter(
+            (e) => e.props.role === "option",
+          );
+        const shown = (p, query) => openRows(p, query).map((e) => textOf(e));
+        assert.deepEqual(shown(picker, ""), ["T3 default", "GPT-5", "Opus"], "T3 default, then every model");
+        assert.deepEqual(shown(picker, "OPUS"), ["Opus"]);
+        assert.deepEqual(shown(picker, "codex"), ["GPT-5"]);
+        assert.deepEqual(shown(picker, "claude op"), ["Opus"]);
+        assert.equal(openRows(picker, "nothing like it").length, 0);
+        picker.props.onChange(valueOf(picker, "Claude Work"));
         assert.deepEqual(prefsNow().newThreadModel, { instanceId: "claude-work", model: "opus" });
         assert.equal(globalPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker().props.value, "", "a repository follows the global choice");
         assert.equal(labels(repoPicker())[0], "Default (Claude Work · Opus)");
         // One repository with its own: an instance, or T3's default.
-        const codex = repoPicker().props.children[2].props.children[0].props.value;
-        repoPicker().props.onChange({ target: { value: codex } });
+        const codex = valueOf(repoPicker(), "Codex");
+        repoPicker().props.onChange(codex);
         assert.deepEqual(prefsNow().projects["acme/storefront"].model, { instanceId: "codex", model: "gpt-5" });
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker(1).props.value, "", "the other repository still follows the global one");
-        repoPicker().props.onChange({ target: { value: "t3" } });
+        repoPicker().props.onChange("t3");
         assert.equal(prefsNow().projects["acme/storefront"].model, "t3");
-        repoPicker().props.onChange({ target: { value: codex } });
+        repoPicker().props.onChange(codex);
         // Gone: shown as unavailable, and a new thread falls back (the repository's -> global -> T3).
         globalThis.__t3xReviewProviders = () => [
           { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
         ];
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "unavailable");
-        assert.match(repoPicker().props.children[2].props.children, /codex · gpt-5 \(unavailable\)/);
+        assert.equal(repoPicker().props.invalid, true);
+        assert.deepEqual(
+          { label: repoPicker().props.options[2].label, hint: repoPicker().props.options[2].hint },
+          { label: "codex · gpt-5", hint: "unavailable" },
+        );
         assert.match(textOf(repoRows()[0].props.children), /Unavailable: Claude Work · Opus is used/);
         globalThis.__t3xReviewProviders = () => [];
         picker = globalPicker();
         assert.equal(picker.props["data-t3code-extras-review-provider"], "unavailable");
-        assert.match(picker.props.children[1].props.children, /claude-work · opus \(unavailable\)/);
+        assert.equal(picker.props.options[1].label, "claude-work · opus");
+        assert.match(textOf(render(picker.type(picker.props))), /claude-work · opus/, "shown on the trigger");
         assert.match(optionRows().newThreadModel.row.props.description, /gets T3's default/);
         assert.match(textOf(repoRows()[0].props.children), /Unavailable: T3 default is used/);
-        repoPicker().props.onChange({ target: { value: "" } });
+        repoPicker().props.onChange("");
         assert.equal(prefsNow().projects["acme/storefront"], undefined, "Default: nothing of its own");
-        picker.props.onChange({ target: { value: "" } });
+        picker.props.onChange("");
         assert.equal(prefsNow().newThreadModel, null, "back to T3 default");
       } finally {
         if (hadProviders) globalThis.__t3xReviewProviders = savedProviders;

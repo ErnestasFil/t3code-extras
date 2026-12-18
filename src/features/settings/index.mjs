@@ -5,6 +5,7 @@ import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { createSettingsClient } from "./client.js";
+import { createPicker } from "./picker.js";
 import { aboutInfo } from "./about.mjs";
 import { clientPrelude, planHeader, planSettings } from "./locate.mjs";
 import { selfTest } from "./selftest.mjs";
@@ -80,7 +81,12 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       update: { available: updateAvailable, openEvent: OPEN_EVENT },
       header: header.slot,
     },
-    extraSources: [createReviewSettings.toString(), createReviewViews.toString(), createReviewRules.toString()],
+    extraSources: [
+      createReviewSettings.toString(),
+      createReviewViews.toString(),
+      createReviewRules.toString(),
+      createPicker.toString(),
+    ],
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);

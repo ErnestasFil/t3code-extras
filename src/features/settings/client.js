@@ -32,7 +32,10 @@
 // previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working hours typed in.
 // The projects found and where the working hours come from are asked from the review service in
 // T3's main process.
-export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules) {
+//
+// `picker` (picker.js): the dropdown of the many-choice settings (New thread provider), which looks
+// like T3's own select and has a search field. Without it, those settings are native selects.
+export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules, picker) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
 
@@ -258,6 +261,60 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     return {
       title: jsxs("span", { className: "inline-flex flex-wrap items-center gap-x-1", children: [TITLE, about] }),
     };
+  }
+
+  // ---------------------------------------------------------------- dropdowns
+  // A choice of many: `picker` (picker.js), a dropdown that looks like T3's own select, with a
+  // search field. Without it (or when it can't be made), a native select of the same options, with
+  // an optgroup per group. Props: those of picker.js's Picker ({ value, options, onChange(value),
+  // label, search, placeholder, invalid, disabled, className, title, data-* }).
+  let Picker;
+  function pickerComponent() {
+    if (Picker === undefined) {
+      try {
+        Picker = typeof picker?.make === "function" ? picker.make(bindings) : null;
+      } catch (error) {
+        console.warn("[t3code-extras settings] the dropdown could not be made", error);
+        Picker = null;
+      }
+    }
+    return Picker;
+  }
+  function dropdown(props) {
+    const { jsx } = bindings();
+    const Component = pickerComponent();
+    if (Component) return jsx(Component, props);
+    const { value, options = [], onChange, label, invalid, disabled, className } = props;
+    const passed = Object.fromEntries(
+      Object.entries(props).filter(([key]) => key.startsWith("data-") || key === "title"),
+    );
+    const text = (item) => {
+      const shown = item.display ?? item.label;
+      return item.hint ? `${shown} (${item.hint})` : shown;
+    };
+    const option = (item, key) =>
+      jsx("option", { value: item.value, disabled: Boolean(item.disabled), children: text(item) }, key);
+    return jsx("select", {
+      ...passed,
+      className: `t3x-rr-sel${className ? ` ${className}` : ""}`,
+      value,
+      disabled,
+      "aria-label": label,
+      "aria-invalid": Boolean(invalid),
+      onChange: (e) => onChange?.(String(e.target.value)),
+      children: options.map((item, i) =>
+        Array.isArray(item.items)
+          ? jsx(
+              "optgroup",
+              {
+                label: item.hint ? `${item.group} (${item.hint})` : item.group,
+                children: item.items.map((inner, j) => option(inner, `${j}`)),
+              },
+              `group:${i}`,
+            )
+          : option(item, `item:${i}`),
+      ),
+    });
   }
 
   // ---------------------------------------------------------------- error boundary
@@ -680,36 +737,38 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       text: missing ? global.text : choiceName(own, providers),
     };
   }
-  // The select: `first` are the options above T3's instances ([value, text]).
-  function providerSelect({ state, first, label, onPick }) {
-    const { jsx } = bindings();
+  // The choices: `first` are the ones above T3's instances ([value, text]); then a saved choice
+  // that can't be used now, then one group per instance with its models. No icons: T3's provider
+  // icons aren't reachable from the Labs chunk, and the extras don't draw logos of their own.
+  function providerOptions({ state, first }) {
     const { value, providers, saved, missing } = state;
-    const options = first.map(([v, text]) => jsx("option", { value: v, children: text }, v || "default"));
+    const options = first.map(([v, text]) => ({ value: v, label: text }));
     if (saved && missing)
-      options.push(jsx("option", { value, children: `${choiceName(saved, providers)} (unavailable)` }, "missing"));
+      options.push({ value, label: choiceName(saved, providers), hint: "unavailable", invalid: true });
     for (const p of providers)
-      options.push(
-        jsx(
-          "optgroup",
-          {
-            label: p.available ? p.name : `${p.name} (unavailable)`,
-            children: p.models.map((m) =>
-              jsx(
-                "option",
-                { value: `${p.instanceId}${SEP}${m.slug}`, disabled: !p.available, children: `${p.name} · ${m.name}` },
-                m.slug,
-              ),
-            ),
-          },
-          p.instanceId,
-        ),
-      );
-    return jsx("select", {
-      className: "t3x-rr-sel t3x-x-provider",
+      options.push({
+        group: p.name,
+        hint: p.available ? undefined : "unavailable",
+        items: p.models.map((m) => ({
+          value: `${p.instanceId}${SEP}${m.slug}`,
+          label: m.name,
+          display: `${p.name} · ${m.name}`,
+          disabled: !p.available,
+          keywords: [p.instanceId, m.slug],
+        })),
+      });
+    return options;
+  }
+  function providerSelect({ state, first, label, onPick }) {
+    const { value, missing } = state;
+    return dropdown({
       value,
-      "aria-label": label,
+      options: providerOptions({ state, first }),
+      label,
       title: label,
-      "aria-invalid": missing,
+      invalid: missing,
+      placeholder: "Search providers and models…",
+      className: "t3x-x-provider",
       "data-t3code-extras-review-provider": missing
         ? "unavailable"
         : value === ""
@@ -717,13 +776,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           : value === "t3"
             ? "t3"
             : "chosen",
-      onChange: (e) => {
-        const picked = String(e.target.value);
+      onChange: (picked) => {
         if (picked === "" || picked === "t3") return onPick(picked);
-        const [instanceId, model] = picked.split(SEP);
+        const [instanceId, model] = String(picked).split(SEP);
         onPick(instanceId && model ? { instanceId, model } : "");
       },
-      children: options,
     });
   }
   function ProviderSelect({ prefs }) {
@@ -1302,7 +1359,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-fields{display:flex;flex-wrap:wrap;align-items:center;gap:10px 28px;padding:6px 0 2px;font-size:12.5px}
 .t3x-x-field{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .t3x-x-label{color:var(--muted-foreground)}
-.t3x-x-provider{max-width:18rem}
+.t3x-x-provider .t3x-pk-trigger,select.t3x-x-provider{max-width:18rem}
 .t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
 .t3x-x-off .t3x-x-repo{opacity:.6}
 @media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
@@ -1316,7 +1373,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       ...header(),
       description: "Added by t3code-extras. Changes apply right away, in every window, and are saved on this device.",
       children: jsxs("div", {
-        children: [jsx("style", { children: CSS }, "css"), jsx(TabBar, {}, "tabs")],
+        children: [jsx("style", { children: CSS + (picker?.CSS ?? "") }, "css"), jsx(TabBar, {}, "tabs")],
       }),
     });
   }
@@ -1354,6 +1411,8 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       ProjectRow,
       RepoProviderSelect,
       ProviderSelect,
+      providerOptions,
+      dropdown,
       providerState,
       repoProviderState,
       reposOf,

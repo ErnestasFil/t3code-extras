@@ -242,12 +242,18 @@ A thread made from a Reviews or My PRs row gets this provider instance and model
 composer. The list is T3 Code's own: every provider instance by its name (Codex, Claude, or your own instances),
 with its models. New instances and models show up there by themselves.
 
+The choice is a dropdown that looks like T3 Code's own selects. Click it (or focus it and press ↓, Enter or
+Space) and type to search: every word must be in the instance's name or the model's name, in any case (`claude
+opus`). ↑/↓ move, Enter picks, Escape or a click outside closes. The list starts with **Default (…)** and **T3
+default**, then one group per provider instance with its models; an instance that is off is greyed out and can't
+be picked.
+
 - The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
   leaves the choice to T3 Code.
 - Each repository row has its own **New thread provider**: **Default (…)** follows the global choice (the brackets
   say what that is now), **T3 default** leaves it to T3 Code for this repository, or pick an instance and model.
 - A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
-  "(unavailable)", and is skipped silently: a repository's choice falls back to the global one, the global one to
+  "unavailable" (in red, at the top of the list), and is skipped silently: a repository's choice falls back to the global one, the global one to
   T3 Code's default. The repository row says which one is used instead.
 - If you already picked a model yourself in the project's unsent new-thread draft, your pick is kept.
 
