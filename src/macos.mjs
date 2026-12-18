@@ -152,3 +152,38 @@ export function notify(title, text) {
   const quote = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   spawnSync("osascript", ["-e", `display notification ${quote(text)} with title ${quote(title)}`], { stdio: "ignore" });
 }
+
+// `display dialog`'s answer ("button returned:Later, gave up:false") -> the button, or null when
+// it gave up (no answer in time) or anything else came back.
+export function parseDialogAnswer(output) {
+  const text = String(output ?? "");
+  if (/gave up:true/.test(text)) return null;
+  return text.match(/button returned:([^,\n]*)/)?.[1]?.trim() || null;
+}
+
+// The AppleScript of a dialog with `buttons`; `safe` is the default button (what Return picks), so a
+// Return typed into another app as the dialog comes up can never pick a risky button.
+export function dialogScript(title, text, buttons, { safe, timeoutSeconds }) {
+  const quote = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  if (!buttons.includes(safe)) throw new Error("the default button must be one of the buttons");
+  return [
+    "activate",
+    `display dialog ${quote(text)} with title ${quote(title)} buttons {${buttons.map(quote).join(", ")}} default button ${quote(safe)} giving up after ${Math.round(timeoutSeconds)}`,
+  ];
+}
+
+// Shows that dialog; returns the button clicked, or null when nobody answered within
+// `timeoutSeconds` (or it could not be shown). Blocks until then.
+export function askDialog(title, text, buttons, { safe, timeoutSeconds = 300 } = {}) {
+  if (process.env.T3CODE_EXTRAS_NO_NOTIFY) return null;
+  const script = dialogScript(title, text, buttons, { safe, timeoutSeconds });
+  const result = spawnSync(
+    "osascript",
+    script.flatMap((line) => ["-e", line]),
+    {
+      encoding: "utf8",
+      timeout: (timeoutSeconds + 30) * 1000,
+    },
+  );
+  return result.status === 0 ? parseDialogAnswer(result.stdout) : null;
+}

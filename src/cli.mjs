@@ -7,7 +7,7 @@ import { features } from "./features/index.mjs";
 import * as launchAgent from "./launch-agent.mjs";
 import * as macos from "./macos.mjs";
 import { apply, buildFeatures, inspect, integrityProblem, revert } from "./patcher.mjs";
-import { afterApply } from "./restart.mjs";
+import { afterApply, readToolConfig, restartOptions } from "./restart.mjs";
 import { appStore, homeDir, knownApps } from "./state.mjs";
 
 const USAGE = `Usage: t3code-extras <command> [--app <path>]
@@ -87,18 +87,24 @@ async function forEachApp(apps, work, log) {
 }
 
 // The notification after the launch agent applied the extras (status "applied"), or null.
-// `restart` is what afterApply did; a restart or a give-up has notified already.
+// `restart` is what afterApply did; a restart, a give-up or the Ask first dialog has told the user already.
 //
 // T3 Code still running when the patch lands (`running`: it was found after the new archive was in
 // place) runs the old, unpatched code: also when it was (re)opened while the patch was being
 // written, e.g. right after T3 updated itself. That always gets a clear "restart" notification,
 // since nothing else tells the user (the running app has no extras to show it). Otherwise only an
 // update or a skipped feature is worth telling.
-export function appliedNotice({ running, updated, skipped = [], version }, restart) {
-  if (restart === "restart" || restart === "give-up") return null;
+// `mode`: how T3 Code is restarted (Settings: auto | ask | never). "later" and "declined" are
+// answers to the Ask first dialog, which the user has just seen.
+export function appliedNotice({ running, updated, skipped = [], version }, restart, mode = "auto") {
+  if (["restart", "give-up", "later", "declined"].includes(restart)) return null;
   if (running)
     return `T3 Code Extras is ready: restart T3 Code to load it.${
-      restart === "wait" ? " It restarts by itself once you are idle." : ""
+      restart !== "wait"
+        ? ""
+        : mode === "ask"
+          ? " You'll be asked to restart it once nothing runs in it."
+          : " It restarts by itself once you are idle."
     }`;
   if (updated || skipped.length)
     return `Re-applied to T3 Code ${version}.${skipped.length ? " Some features were skipped (see apply.log)." : ""}`;
@@ -120,12 +126,13 @@ function applyAll(apps, { auto }) {
           macos.notify("T3 Code Extras", `${app.name} ${result.version}: not applied. ${result.error}`.slice(0, 200));
         return false;
       }
-      // The launch agent restarts T3 Code when the user asked for it (Settings > T3 Code Extras); see restart.mjs.
-      const restart = auto ? await afterApply(app, result, { log }) : "none";
+      // The launch agent restarts T3 Code, or asks to, as chosen in Settings (see restart.mjs).
+      const config = auto ? readToolConfig() : null;
+      const restart = auto ? await afterApply(app, result, { log, config }) : "none";
       if (result.status === "applied") {
         log(`${app.name} ${result.version}: applied ${result.built.map((b) => b.feature.id).join(", ")}`);
         if (result.running && restart !== "restart") log(`${app.name} is running: restart it to load the changes.`);
-        const notice = auto ? appliedNotice(result, restart) : null;
+        const notice = auto ? appliedNotice(result, restart, restartOptions(config).mode) : null;
         if (notice) macos.notify("T3 Code Extras", notice);
       } else if (!auto) log(`${app.name}${result.version ? ` ${result.version}` : ""}: already up to date.`);
       return true;

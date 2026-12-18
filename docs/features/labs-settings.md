@@ -25,13 +25,13 @@ T3 Code Extras has a header and five tabs. The header shows the t3code-extras ve
 to GitHub, the release notes of that version and, when a newer release is out, "vX.Y.Z available" (a click opens
 the update dialog). The tab you last opened is shown again next time.
 
-| Tab           | What is on it                                                                                        |
-| ------------- | ---------------------------------------------------------------------------------------------------- |
-| Overview      | One switch per feature, each with **Settings ›** to its own tab.                                     |
-| Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).  |
-| Quick actions | The Quick actions switch, and where the actions are edited.                                          |
-| Usage         | Usage per account and Custom time ranges.                                                            |
-| Updates       | The installed version and its links, the Update notice switch and **Restart T3 Code automatically**. |
+| Tab           | What is on it                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------------- |
+| Overview      | One switch per feature, each with **Settings ›** to its own tab.                                      |
+| Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).   |
+| Quick actions | The Quick actions switch, and where the actions are edited.                                           |
+| Usage         | Usage per account and Custom time ranges.                                                             |
+| Updates       | The installed version and its links, the Update notice switch and **Restart T3 Code** (how and when). |
 
 ### Where the page is
 
@@ -57,14 +57,14 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 
 ## The switches
 
-| Switch                        | Default | Tab                     | Details                                                     |
-| ----------------------------- | ------- | ----------------------- | ----------------------------------------------------------- |
-| Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)                   |
-| Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)                 |
-| Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                           |
-| Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)               |
-| Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings) |
-| Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart)     |
+| Switch             | Default | Tab                     | Details                                                     |
+| ------------------ | ------- | ----------------------- | ----------------------------------------------------------- |
+| Usage per account  | On      | Overview, Usage         | [Usage per account](usage-per-account.md)                   |
+| Custom time ranges | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)                 |
+| Quick actions      | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                           |
+| Update notice      | On      | Overview, Updates       | [Update notice and restart](update-notice.md)               |
+| Review reminders   | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings) |
+| Restart T3 Code    | Never   | Updates                 | [Automatic restart](update-notice.md#automatic-restart)     |
 
 ## How it behaves
 
@@ -80,14 +80,18 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 
 - The feature switches, the chosen tab, the Quick actions and the Review reminders options are saved in T3 Code's own settings
   storage on this Mac. Every window shares them and they survive T3 Code updates.
-- **Restart T3 Code automatically** is kept in `~/.t3code-extras/config.json`, because the background job that
-  restarts T3 Code runs outside T3 Code and can't read T3's storage.
+- **Restart T3 Code** (how, and when for Automatically) is kept in `~/.t3code-extras/config.json`, because the
+  background job that restarts T3 Code runs outside T3 Code and can't read T3's storage. For **Outside working
+  hours** it keeps a copy of the Review reminders working hours there too.
 
 ## Known limits
 
 - The settings are per Mac. They are not synced to other machines.
-- **Restart T3 Code automatically** works only in the T3 Code desktop app. If it is on but the background job is
-  missing, the row says so: run the [install command](../../README.md#install) again.
+- A T3 Code still patched by an older version (before **Restart T3 Code** had options) shows the old on/off switch.
+  Using that switch keeps only on (Automatically, with the default timing) or off (Never); the other options go
+  back to their defaults.
+- **Restart T3 Code** works only in the T3 Code desktop app. If it is set to Automatically or Ask first but the
+  background job is missing, the row says so: run the [install command](../../README.md#install) again.
 - The dropdowns are drawn by the extras, styled with T3 Code's colours: T3 Code's own select has no search, and its
   searchable model picker can't be reused on this page. If the dropdown can't be shown, a plain system list with
   the same choices is used.

@@ -12,8 +12,7 @@ you click.
 
 - Settings → T3 Code Extras → Updates tab → **Update notice**. It is on by default. While it is off, no update check is
   made at all.
-- **Restart T3 Code automatically**, in the same section, is off by default. See
-  [Automatic restart](#automatic-restart).
+- **Restart T3 Code**, in the same section, is **Never** by default. See [Automatic restart](#automatic-restart).
 
 ## Updating from the sidebar
 
@@ -40,27 +39,60 @@ Running the [install command](../../README.md#install) again also updates.
 T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch agent)
 re-applies the extras and shows a notification: restart T3 Code to load them.
 
-**Restart T3 Code automatically** (Settings → T3 Code Extras → Updates tab) does that restart for you, after a
-re-apply and after an update from the sidebar.
+**Restart T3 Code** (Settings → T3 Code Extras → Updates tab) decides what happens to that restart, after a
+re-apply and after an update from the sidebar:
+
+| How               | What happens                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Automatically** | The background job restarts T3 Code for you once it is idle, within the time window you chose.               |
+| **Ask first**     | A dialog asks: **Restart now**, **Later** (asked again in an hour) or **Don't ask again** (for this update). |
+| **Never**         | Nothing is restarted. A notification says a restart is needed. This is the default.                          |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dark.png">
-  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab of the T3 Code Extras settings, with the Restart T3 Code automatically switch">
+  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab: Restart T3 Code set to Automatically, after 5 minutes away, outside working hours, keep trying for 4 hours, with the line Restart pending since 14:57, waiting until your working hours are over">
 </picture>
+
+With **Automatically**, three more options say when:
+
+| Option                     | Choices                                                     | Default  |
+| -------------------------- | ----------------------------------------------------------- | -------- |
+| After you've been away for | 3, 5, 10 or 30 minutes without keyboard or mouse input      | 3 min    |
+| When                       | Any time, Outside working hours, or Between a from–to range | Any time |
+| Keep trying for            | 1 hour, 4 hours or a day                                    | 1 hour   |
+
+- **Outside working hours** uses the working hours of Review reminders (Reviews tab → Schedule). The background job
+  gets a copy whenever they change in the extras settings or the Updates tab is opened.
+- **Between** uses this Mac's clock and may cross midnight, e.g. 18:00 to 08:00.
+- Outside the window it doesn't check at all. **Keep trying for** counts only time inside the window, added up
+  over its openings: with 18:00 to 08:00 and **A day**, it gives up during the second night. Then the row says
+  "Gave up after trying for a day" and a notification asks you to restart T3 Code.
+- If you switched on the earlier **Restart T3 Code automatically** switch, you now have **Automatically** with
+  the same timing (3 minutes, any time, one hour). If it was off, you have **Never**.
+
+The row also shows what the background job is doing, e.g. "Restart pending since 14:57 — waiting until you're
+idle", "Gave up after trying for a day" or, after **Later**, when it asks again.
 
 How it behaves:
 
 - The background job checks every two minutes and restarts only when T3 Code is idle:
   - no agent run is live in T3 Code's own records (read only),
   - no command is running in one of its terminals,
-  - and you aren't using it (no input for 3 minutes, or another app in front).
+  - and you aren't using it (no input for the time you chose, or another app in front).
+- **Ask first** asks only while no agent run is live and no terminal command runs, and only while you're at the
+  Mac. **Later** is the default button, so a Return typed into another app as the dialog appears never restarts
+  T3 Code. After **Restart now** it checks again; if something started meanwhile, it doesn't restart, tells you
+  and asks again in an hour.
+  The question is a macOS dialog, not one inside T3 Code: after a T3 Code update, the running T3 Code doesn't have
+  the extras yet. A dialog left unanswered for 10 minutes counts as **Later**.
 - It asks T3 Code's main process to quit, the same as the Quit menu. T3 Code closes its terminals and server
   itself. The job waits for it to exit and opens the app again. It never forces anything.
 - It checks that T3 Code really started again and tries a few times. If it still isn't running, you get a
   notification to open it yourself.
 - Every restart is logged in `~/.t3code-extras/apply.log`.
 - Shells left idle at their prompt in T3 Code's terminals are closed by the restart.
-- If T3 Code stays busy for an hour, or the job can't tell, it doesn't restart and asks you to instead.
+- If T3 Code stays busy for the time chosen under **Keep trying for**, or the job can't tell, it doesn't restart
+  and asks you to instead.
 - The setting is kept in `~/.t3code-extras/config.json`, because the background job runs outside T3 Code.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
 
@@ -68,7 +100,8 @@ How it behaves:
 
 - The restart stops running agents and terminal commands, the same as quitting T3 Code. The automatic restart
   waits for them, the button in the dialog doesn't.
-- The **Restart T3 Code automatically** switch is disabled when T3 Code runs in a browser instead of the desktop
-  app.
+- The **Restart T3 Code** options are disabled when T3 Code runs in a browser instead of the desktop app.
+- The dialog of **Ask first** is shown by the background job, which waits for your answer (up to 10 minutes)
+  before it looks at the app again.
 
 [Back to README](../../README.md)

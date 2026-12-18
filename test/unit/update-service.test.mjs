@@ -2,6 +2,7 @@
 // (public API, then the GitHub CLI), its cache, and installing. GitHub and every process are fakes.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { appId } from "../../src/state.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -574,24 +575,116 @@ test("the tool's settings are read and written through the app protocol, validat
     const response = await handle(request);
     return { status: response.status, body: await response.json() };
   };
+  const NOTHING_DUE = { needed: false, pendingSince: null, waiting: null, gaveUp: false, askAgainAt: null };
+  const DEFAULTS = createToolConfig(fs, path.join(home, "none.json")).read();
   assert.deepEqual(
     (await settings()).body,
-    { t3codeExtrasSettings: 1, autoRestart: false, launchAgent: false },
-    "off by default; no launch agent installed",
+    { t3codeExtrasSettings: 1, ...DEFAULTS, launchAgent: false, restartState: NOTHING_DUE },
+    "never by default; no launch agent installed",
   );
+  assert.equal(DEFAULTS.restartMode, "never");
   fs.mkdirSync(agents);
   fs.writeFileSync(path.join(agents, "dev.t3code-extras.apply.plist"), "");
-  assert.deepEqual((await settings({ autoRestart: true })).body, {
+  assert.deepEqual((await settings({ restartMode: "auto", restartIdleMinutes: 10 })).body, {
     t3codeExtrasSettings: 1,
+    ...DEFAULTS,
     autoRestart: true,
+    restartMode: "auto",
+    restartIdleMinutes: 10,
     launchAgent: true,
+    restartState: NOTHING_DUE,
   });
   const file = path.join(home, "config.json");
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { autoRestart: true }, "saved for the launch agent");
-  for (const bad of [{ autoRestart: "yes" }, { other: true }, [true], "not json"])
+  const saved = () => JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(saved().restartMode, "auto", "saved for the launch agent");
+  assert.equal(saved().autoRestart, true, "the old switch kept in step for older versions");
+  for (const bad of [{ autoRestart: "yes" }, { restartMode: "soon" }, { other: true }, [true], "not json"])
     assert.equal((await settings(bad)).status, 400, `refused: ${JSON.stringify(bad)}`);
-  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).autoRestart, true, "a refused change changes nothing");
-  assert.equal((await settings({ autoRestart: false }, { "content-type": "application/json" })).status, 403);
-  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).autoRestart, true);
+  assert.equal(saved().restartMode, "auto", "a refused change changes nothing");
+  assert.equal((await settings({ restartMode: "never" }, { "content-type": "application/json" })).status, 403);
+  assert.equal(saved().restartMode, "auto");
   assert.deepEqual(fake.calls.fetch, [], "no network");
+});
+
+test("in T3's main process app.asar is looked at with original-fs, not Electron's asar-aware fs", async () => {
+  const fake = fakeMainProcess({ home });
+  const app = path.join(home, "Apps", "T3 Code (Nightly).app");
+  const resources = path.join(app, "Contents", "Resources");
+  fs.mkdirSync(resources, { recursive: true });
+  const asar = path.join(resources, "app.asar");
+  fs.writeFileSync(asar, "");
+  // The archive was written two hours ago; T3 Code started an hour ago: it runs the current code.
+  const written = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(asar, written, written);
+  fake.host.process.execPath = path.join(app, "Contents", "MacOS", "T3 Code (Nightly)");
+  fake.host.process.resourcesPath = resources;
+  fake.host.process.uptime = () => 3600;
+  // Electron's node:fs: app.asar is a folder, and its stat says "just now".
+  const asarAware = new Proxy(fs, {
+    get: (target, key) =>
+      key === "statSync"
+        ? (file, ...rest) =>
+            String(file).endsWith(".asar")
+              ? { mtimeMs: Date.now(), isDirectory: () => true, isFile: () => false }
+              : target.statSync(file, ...rest)
+        : target[key],
+  });
+  const make = (withOriginal) =>
+    createUpdateService(
+      (name) =>
+        name === "node:fs"
+          ? asarAware
+          : name === "original-fs"
+            ? withOriginal
+              ? fs
+              : (() => {
+                  throw new Error("Cannot find module 'original-fs'");
+                })()
+            : fake.require(name),
+      { repository: REPOSITORY, version: CURRENT, route: ROUTE },
+      fake.host,
+      createToolConfig,
+    );
+  assert.equal(make(true).internals.restartState().needed, false, "no restart needed: the archive is older");
+  // Without original-fs (as the bug was), the asar-aware stat would claim a restart is always needed.
+  assert.equal(make(false).internals.restartState().needed, true, "the test can see the failure");
+});
+
+test("the settings page is told what the launch agent is doing about a restart of this T3 Code", async () => {
+  const { fake, internals } = service();
+  const app = path.join(home, "Apps", "T3 Code (Nightly).app");
+  const resources = path.join(app, "Contents", "Resources");
+  fs.mkdirSync(resources, { recursive: true });
+  const asar = path.join(resources, "app.asar");
+  fs.writeFileSync(asar, "");
+  fake.host.process.execPath = path.join(app, "Contents", "MacOS", "T3 Code (Nightly)");
+  fake.host.process.resourcesPath = resources;
+  const { restartState, appStateFile } = internals;
+  // The same file the launch agent writes (src/state.mjs).
+  assert.equal(appStateFile(), path.join(home, "apps", appId(app), "state.json"));
+
+  fake.host.process.uptime = () => 0; // started just now: runs the current code
+  assert.equal(restartState().needed, false);
+  fake.host.process.uptime = () => 3600; // started an hour ago, before app.asar changed
+  const changedAt = fs.statSync(asar).mtimeMs;
+  fs.mkdirSync(path.dirname(appStateFile()), { recursive: true });
+  fs.writeFileSync(
+    appStateFile(),
+    JSON.stringify({ restartPendingSince: 1000, restartWaiting: "you are using T3 Code", restartGaveUpFor: changedAt }),
+  );
+  assert.deepEqual(restartState(), {
+    needed: true,
+    pendingSince: 1000,
+    waiting: "you are using T3 Code",
+    gaveUp: true,
+    askAgainAt: null,
+  });
+  fs.writeFileSync(appStateFile(), "damaged");
+  assert.deepEqual(restartState(), {
+    needed: true,
+    pendingSince: null,
+    waiting: null,
+    gaveUp: false,
+    askAgainAt: null,
+  });
 });

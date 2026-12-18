@@ -20,6 +20,15 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const childProcess = require("node:child_process");
   const crypto = require("node:crypto");
   const fs = require("node:fs");
+  // Electron's `fs` treats app.asar as a folder (its stat is not the archive's), so the archive
+  // itself is looked at with `original-fs`, Electron's plain version (src/fs.mjs does the same).
+  const plainFs = (() => {
+    try {
+      return require("original-fs");
+    } catch {
+      return fs; // plain Node: node:fs already is the plain version
+    }
+  })();
   const os = require("node:os");
   const path = require("node:path");
 
@@ -59,7 +68,48 @@ export function createUpdateService(require, config, host, createToolConfig) {
     t3codeExtrasSettings: 1,
     ...values,
     launchAgent: fs.existsSync(launchAgentFile()),
+    restartState: restartState(),
   });
+
+  // Where the launch agent keeps this app's state: ~/.t3code-extras/apps/<id>/state.json, the id
+  // made as in src/state.mjs (appId) from the app bundle this main process runs from.
+  function appStateFile() {
+    const exe = String(host.process.execPath || "");
+    const at = exe.indexOf(".app/");
+    if (at < 0) return null;
+    const appPath = path.resolve(exe.slice(0, at + 4));
+    const slug = path
+      .basename(appPath, ".app")
+      .replace(/[^A-Za-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .toLowerCase();
+    const hash = crypto.createHash("sha256").update(appPath).digest("hex").slice(0, 8);
+    return path.join(home(), "apps", `${slug}-${hash}`, "state.json");
+  }
+
+  // What the extras settings page shows about a restart: { needed, pendingSince, waiting, gaveUp, askAgainAt }.
+  // needed: this T3 Code started before its app.asar last changed (it runs the old code). The rest
+  // comes from the launch agent (src/restart.mjs); anything unreadable is left out.
+  function restartState() {
+    const out = { needed: false, pendingSince: null, waiting: null, gaveUp: false, askAgainAt: null };
+    try {
+      const changedAt = plainFs.statSync(path.join(host.process.resourcesPath, "app.asar")).mtimeMs;
+      const startedAt = Date.now() - host.process.uptime() * 1000;
+      out.needed = startedAt + 1000 <= changedAt;
+      const file = appStateFile();
+      const state = file ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      const time = (value) => (Number.isFinite(value) ? value : null);
+      if (out.needed) {
+        out.pendingSince = time(state.restartPendingSince);
+        out.waiting = typeof state.restartWaiting === "string" ? state.restartWaiting.slice(0, 200) : null;
+        out.gaveUp = state.restartGaveUpFor === changedAt;
+        out.askAgainAt = time(state.restartAskAgainAt);
+      }
+    } catch {
+      // not packaged (no app.asar), or no state yet
+    }
+    return out;
+  }
 
   // "1.2.3" > "1.2.0"? Both are checked against VERSION first.
   function isNewer(candidate, current) {
@@ -518,6 +568,17 @@ export function createUpdateService(require, config, host, createToolConfig) {
       };
     },
     handle,
-    internals: { isNewer, parseRelease, check, snapshot, startInstall, startRestart, installedVersion, toolConfig },
+    internals: {
+      isNewer,
+      parseRelease,
+      check,
+      snapshot,
+      startInstall,
+      startRestart,
+      installedVersion,
+      toolConfig,
+      restartState,
+      appStateFile,
+    },
   };
 }

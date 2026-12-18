@@ -141,6 +141,10 @@ test("a T3 Code still running when the patch lands is told to restart, also with
   // A restart or a give-up has notified already.
   assert.equal(appliedNotice(applied, "restart"), null);
   assert.equal(appliedNotice(applied, "give-up"), null);
+  // Ask first: waiting says a question comes; an answered dialog needs no notification.
+  assert.match(appliedNotice(applied, "wait", "ask"), /You'll be asked to restart it/);
+  assert.equal(appliedNotice(applied, "later", "ask"), null);
+  assert.equal(appliedNotice(applied, "declined", "ask"), null);
 });
 
 test("with T3 Code closed, only an update or a skipped feature is notified, without asking for a restart", () => {

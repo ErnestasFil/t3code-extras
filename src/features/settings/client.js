@@ -16,7 +16,7 @@
 //                  row per GitHub repository, with its own interval, My PRs and provider)
 //   Quick actions  its switch, and where actions are edited
 //   Usage          Usage per account, Custom time ranges
-//   Updates        the installed build, Update notice, Restart T3 Code automatically
+//   Updates        the installed build, Update notice, Restart T3 Code (how and when)
 //
 // The tab is remembered on this device. Every feature listens to its switch (the flags announce a
 // change to every patched chunk and to other windows), so a change applies right away; nothing
@@ -24,10 +24,11 @@
 // decided when the patch was made) gets a switch that is off and disabled, with the reason. The
 // extras have no switch of their own, so they can't be hidden from themselves.
 //
-// "Restart T3 Code automatically" is not a feature flag: the launch agent, which runs outside T3
-// Code and can't read localStorage, needs it. It lives in ~/.t3code-extras/config.json, read and
-// written by T3's main process (the update service) through T3's app protocol (`route`). Where the
-// main process doesn't answer (T3 Code in a browser), the row is disabled.
+// "Restart T3 Code" is not a feature flag: the launch agent, which runs outside T3 Code and can't
+// read localStorage, needs it. It lives in ~/.t3code-extras/config.json, read and written by T3's
+// main process (the update service) through T3's app protocol (`route`), which also tells what the
+// launch agent is doing about a restart. Where the main process doesn't answer (T3 Code in a
+// browser), the row is disabled.
 //
 // The Reviews options (config.reviews: { available, route }): `reviewSettings`
 // (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws the timer style
@@ -49,9 +50,37 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   const snapshot = () => config.switches.map((item) => (flags.isEnabled(item.id) ? "1" : "0")).join("");
 
   // ---------------------------------------------------------------- the restart setting
-  // { loaded, autoRestart, launchAgent, unreachable, error }: from the main process, replaced on
-  // every change. launchAgent: whether the background job that restarts T3 Code is installed.
-  let tool = { loaded: false, autoRestart: false, launchAgent: true, unreachable: false, error: null };
+  // { loaded, values, launchAgent, restartState, unreachable, error }: from the main process,
+  // replaced on every change. values: the restart options of config.json (src/tool-config.js);
+  // launchAgent: whether the background job that restarts T3 Code is installed; restartState: what
+  // it is doing about this T3 Code ({ needed, pendingSince, waiting, gaveUp, askAgainAt }).
+  const RESTART_DEFAULTS = {
+    restartMode: "never",
+    restartIdleMinutes: 3,
+    restartWindow: "any",
+    restartWindowFrom: "18:00",
+    restartWindowTo: "08:00",
+    restartWorkingHours: null,
+    restartGiveUpHours: 1,
+  };
+  const restartValues = (answer) => {
+    const values = { ...RESTART_DEFAULTS };
+    for (const key of Object.keys(RESTART_DEFAULTS))
+      if (answer && Object.hasOwn(answer, key) && answer[key] !== undefined) values[key] = answer[key];
+    // An older main process knows only the switch.
+    if (answer && !Object.hasOwn(answer, "restartMode")) values.restartMode = answer.autoRestart ? "auto" : "never";
+    return values;
+  };
+  const restartStateOf = (answer) =>
+    answer?.restartState && typeof answer.restartState === "object" ? answer.restartState : null;
+  let tool = {
+    loaded: false,
+    values: { ...RESTART_DEFAULTS },
+    launchAgent: true,
+    restartState: null,
+    unreachable: false,
+    error: null,
+  };
   const toolListeners = new Set();
   const setTool = (next) => {
     tool = next;
@@ -81,31 +110,51 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       const answer = await request("GET");
       setTool({
         loaded: true,
-        autoRestart: answer?.autoRestart === true,
+        values: restartValues(answer),
         launchAgent: answer?.launchAgent !== false,
+        restartState: restartStateOf(answer),
         unreachable: !answer,
         error: null,
       });
     } catch {
-      setTool({ loaded: true, autoRestart: false, launchAgent: true, unreachable: true, error: null });
+      setTool({ ...tool, loaded: true, unreachable: true, error: null });
     }
   }
 
-  async function saveAutoRestart(on) {
+  // Saves some restart options; the controls follow the change at once.
+  async function saveRestart(changes) {
     const before = tool;
-    setTool({ ...before, autoRestart: on, error: null }); // the switch follows the click at once
+    setTool({ ...before, values: { ...before.values, ...changes }, error: null });
     try {
-      const answer = await request("POST", { autoRestart: on });
+      const answer = await request("POST", changes);
       if (!answer) throw new Error("no answer from T3 Code");
       setTool({
         ...before,
-        autoRestart: answer.autoRestart === true,
+        values: restartValues(answer),
         launchAgent: answer.launchAgent !== false,
+        restartState: restartStateOf(answer) ?? before.restartState,
         error: null,
       });
     } catch (error) {
       setTool({ ...before, error: `Could not save: ${error?.message ?? error}` });
     }
+  }
+  // The old switch: on is "auto", off is "never".
+  const saveAutoRestart = (on) => saveRestart({ restartMode: on ? "auto" : "never" });
+
+  // "Outside working hours" needs the hours, which live on this device (Review reminders): the
+  // launch agent gets a copy, refreshed whenever they change here or the Updates tab is shown.
+  function restartHours() {
+    if (!reviewsReady()) return null;
+    const { timeZone, workingHours } = effectiveHours(reviewSettings.get(), getReviewStatus());
+    return { timeZone, workingHours };
+  }
+  function syncRestartHours() {
+    const t = getTool();
+    if (!t.loaded || t.unreachable || t.values.restartWindow !== "outside-working-hours") return;
+    const hours = restartHours();
+    if (JSON.stringify(hours) !== JSON.stringify(t.values.restartWorkingHours))
+      void saveRestart({ restartWorkingHours: hours });
   }
 
   // ---------------------------------------------------------------- the header: version and links
@@ -376,6 +425,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     }
     reviewStatus = next;
     for (const listener of [...reviewListeners]) listener();
+    syncRestartHours();
   }
 
   // ---- working hours: Labs (if set) > Worky's VS Code settings > Mon–Fri 09:00–17:00
@@ -450,18 +500,21 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         : { ...current, workingHours: { ...current.workingHours, [field]: value } };
     const errors = validateHours(next);
     setDraft({ ...next, errors });
-    if (Object.keys(errors).length === 0)
+    if (Object.keys(errors).length === 0) {
       reviewSettings.set({
         hours: {
           timeZone: next.timeZone,
           workingHours: Object.fromEntries(WEEKDAYS.map((day) => [day, next.workingHours[day].trim()])),
         },
       });
+      syncRestartHours();
+    }
   }
 
   function resetHours() {
     setDraft(null);
     reviewSettings.set({ hours: null });
+    syncRestartHours();
   }
 
   function zoneChoices(current) {
@@ -1183,36 +1236,225 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
-  const RESTART_TITLE = "Restart T3 Code automatically";
+  // ---- the restart row: how (a choice), and for "Automatically" when, as fields under it
+  const RESTART_TITLE = "Restart T3 Code";
+  const RESTART_MODES = [
+    { value: "auto", label: "Automatically" },
+    { value: "ask", label: "Ask first" },
+    { value: "never", label: "Never" },
+  ];
+  const RESTART_IDLE = [3, 5, 10, 30];
+  const RESTART_WINDOWS = [
+    { value: "any", label: "Any time" },
+    { value: "outside-working-hours", label: "Outside working hours" },
+    { value: "custom", label: "Between" },
+  ];
+  const RESTART_GIVE_UP = [
+    { value: 1, label: "1 hour" },
+    { value: 4, label: "4 hours" },
+    { value: 24, label: "A day" },
+  ];
+  const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+  const timeOf = (ms, now = Date.now()) => {
+    const date = new Date(ms);
+    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return new Date(now).toDateString() === date.toDateString()
+      ? time
+      : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+  };
+
+  // What the background job is doing about this T3 Code, in words; null when nothing is due.
+  function restartStateText(values, state, now = Date.now()) {
+    if (!state?.needed) return null;
+    if (state.gaveUp && values.restartMode === "auto") {
+      const h = values.restartGiveUpHours;
+      const tried = h === 24 ? "a day" : h === 1 ? "an hour" : `${h} hours`;
+      return `Gave up after trying for ${tried}: restart T3 Code to load the new extras.`;
+    }
+    if (state.gaveUp || values.restartMode === "never")
+      return "T3 Code still runs the previous extras: restart it to load the new ones.";
+    const waiting = state.waiting;
+    const why =
+      waiting === "you are using T3 Code"
+        ? "waiting until you're idle"
+        : waiting === "threads are running"
+          ? "waiting for threads to finish"
+          : waiting === "a command is running in one of its terminals"
+            ? "waiting for a terminal command to finish"
+            : waiting === "you chose Later"
+              ? `you chose Later${Number.isFinite(state.askAgainAt) ? `; asking again at ${timeOf(state.askAgainAt, now)}` : ""}`
+              : waiting === "you are away"
+                ? "it asks once you're back"
+                : waiting
+                  ? waiting.startsWith("it waits ")
+                    ? `waiting ${waiting.slice("it waits ".length)}`
+                    : `waiting: ${waiting}`
+                  : values.restartMode === "ask"
+                    ? "it asks within two minutes"
+                    : "checked every two minutes";
+    return Number.isFinite(state.pendingSince)
+      ? `Restart pending since ${timeOf(state.pendingSince, now)} — ${why}.`
+      : `Restart needed — ${why}.`;
+  }
+
+  const RESTART_DESCRIPTIONS = {
+    auto: "Quits and reopens T3 Code after the extras are re-applied, once no thread or terminal command is running and you've been away for the time below. Checked every two minutes.",
+    ask: "After the extras are re-applied, a dialog asks: Restart now, Later (asked again in an hour) or Don't ask again. Only while no thread or terminal command is running.",
+    never: "T3 Code is never restarted for you; a notification says when a restart is needed to load the extras.",
+  };
+
   function RestartRow() {
-    const { React, jsx, Row, Switch, scopedSwitch } = bindings();
+    const { React, jsx, jsxs, Row } = bindings();
     const t = React.useSyncExternalStore(subscribeTool, getTool, getTool);
     React.useEffect(() => {
-      if (config.restart.available && !getTool().loaded) loadTool();
+      if (!config.restart.available) return undefined;
+      if (!getTool().loaded) loadTool();
+      else syncRestartHours();
+      if (reviewsReady() && !getReviewStatus().loaded) void loadReviewStatus();
+      // What the background job is doing changes on its own: looked at again while shown.
+      const again = globalThis.setInterval?.(() => void loadTool(), 30 * 1000);
+      return () => globalThis.clearInterval?.(again);
     }, []);
     const usable = config.restart.available && t.loaded && !t.unreachable;
+    const v = t.values;
+    const mode = usable ? v.restartMode : "never";
     const status = !config.restart.available
       ? unavailableText
       : t.unreachable
         ? "Only in the T3 Code desktop app."
         : (t.error ??
-          (t.autoRestart && !t.launchAgent
+          (mode !== "never" && !t.launchAgent
             ? "The background job that restarts T3 Code isn't installed. Run the install command again."
-            : null));
+            : usable
+              ? restartStateText(v, t.restartState)
+              : null));
+    // The same dropdown as New thread provider (picker.js), without a search: the lists are short.
+    const select = (key, label, options, value, onPick, attribute = key) =>
+      dropdown({
+        value: String(value),
+        options: options.map((o) => ({ value: String(o.value), label: o.label })),
+        search: false,
+        minWidth: 180,
+        label,
+        title: label,
+        disabled: !usable,
+        className: "t3x-x-restart-sel",
+        "data-t3code-extras-restart": attribute,
+        "data-value": String(value),
+        onChange: (picked) => {
+          const option = options.find((o) => String(o.value) === String(picked));
+          if (option && String(option.value) !== String(getTool().values[key])) onPick(option.value);
+        },
+      });
+    const clock = (key, label) =>
+      jsx(
+        "input",
+        {
+          className: "t3x-x-sel t3x-x-time",
+          type: "time",
+          defaultValue: v[key],
+          disabled: !usable,
+          "aria-label": label,
+          title: label,
+          "data-t3code-extras-restart": key,
+          onChange: (e) => {
+            const value = String(e.target.value);
+            if (CLOCK.test(value) && value !== getTool().values[key]) void saveRestart({ [key]: value });
+          },
+        },
+        `${key}-${v[key]}`,
+      );
+    const field = (id, label, control, extra = null) =>
+      jsxs(
+        "div",
+        {
+          className: "t3x-x-field",
+          "data-t3code-extras-restart-field": id,
+          children: [jsx("span", { className: "t3x-x-label", children: label }), control, extra],
+        },
+        id,
+      );
+    const pickWindow = (value) =>
+      void saveRestart(
+        value === "outside-working-hours"
+          ? { restartWindow: value, restartWorkingHours: restartHours() }
+          : { restartWindow: value },
+      );
+    const fields =
+      mode === "auto"
+        ? jsxs("div", {
+            className: "t3x-x-fields",
+            children: [
+              field(
+                "idle",
+                "After you've been away for",
+                select(
+                  "restartIdleMinutes",
+                  "Restart after you've been away for",
+                  RESTART_IDLE.map((m) => ({ value: m, label: `${m} min` })),
+                  v.restartIdleMinutes,
+                  (m) => void saveRestart({ restartIdleMinutes: m }),
+                ),
+              ),
+              field(
+                "window",
+                "When",
+                select("restartWindow", "Restart when", RESTART_WINDOWS, v.restartWindow, pickWindow),
+                v.restartWindow === "custom"
+                  ? jsxs(
+                      "span",
+                      {
+                        className: "t3x-x-field",
+                        children: [
+                          clock("restartWindowFrom", "From"),
+                          jsx("span", { className: "t3x-x-label", children: "to" }),
+                          clock("restartWindowTo", "To"),
+                        ],
+                      },
+                      "range",
+                    )
+                  : v.restartWindow === "outside-working-hours"
+                    ? jsx("span", { className: "t3x-x-label", children: hoursHint() }, "hours")
+                    : null,
+              ),
+              field(
+                "give-up",
+                "Keep trying for",
+                select(
+                  "restartGiveUpHours",
+                  "Keep trying for",
+                  RESTART_GIVE_UP,
+                  v.restartGiveUpHours,
+                  (h) => void saveRestart({ restartGiveUpHours: h }),
+                ),
+              ),
+            ],
+          })
+        : null;
     return jsx(Row, {
       title: RESTART_TITLE,
-      description:
-        "Quits and reopens T3 Code after the extras are re-applied, once no thread or terminal command is running and you're idle. Checked every two minutes; gives up after an hour.",
+      description: RESTART_DESCRIPTIONS[mode] ?? RESTART_DESCRIPTIONS.never,
       status: status || null,
-      control: jsx(Switch, {
-        ...(scopedSwitch ? { settingKeys: [] } : {}),
-        checked: usable && t.autoRestart,
-        disabled: !usable,
-        onCheckedChange: (checked) => void saveAutoRestart(checked),
-        "aria-label": RESTART_TITLE,
-      }),
+      control: select(
+        "restartMode",
+        RESTART_TITLE,
+        RESTART_MODES,
+        mode,
+        (m) => void saveRestart({ restartMode: m }),
+        "mode",
+      ),
+      children: fields,
       "data-t3code-extras-switch": "auto-restart",
+      "data-t3code-extras-restart-mode": mode,
     });
+  }
+
+  // The working hours in use, short: "Mon–Fri 09:00–17:00 · Europe/Vilnius (Reviews tab)".
+  function hoursHint() {
+    const hours = restartHours();
+    if (!hours) return "Mon–Fri 09:00–17:00 on this Mac's clock";
+    return `${reviewRules.schedule(hours, "labs").text} (set on the Reviews tab)`;
   }
 
   // The installed build, for the Updates tab: the same version and links as the header.
@@ -1369,6 +1611,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-field{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .t3x-x-label{color:var(--muted-foreground)}
 .t3x-x-provider .t3x-pk-trigger,select.t3x-x-provider{max-width:18rem}
+.t3x-x-sel{background:var(--secondary);color:inherit;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px}
+.t3x-x-sel:disabled{opacity:.5}
+.t3x-x-time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--foreground)}
 .t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
 .t3x-x-off .t3x-x-repo{opacity:.6}
 @media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
@@ -1486,6 +1731,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       snapshot,
       loadTool,
       saveAutoRestart,
+      saveRestart,
+      restartStateText,
+      syncRestartHours,
       getTool,
       loadReviewStatus,
       effectiveHours,

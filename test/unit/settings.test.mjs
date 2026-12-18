@@ -15,6 +15,7 @@ import {
   withFetch,
   withStorage,
 } from "../../src/features/settings/selftest.mjs";
+import { elements } from "../../src/features/review-reminders/selftest.mjs";
 
 // The feature switches on the Overview tab.
 const overviewRows = (client) =>
@@ -189,10 +190,14 @@ test("an error in the section hides only the section", async () => {
   });
 });
 
-test("the restart row: off and disabled without the update service, in a browser, and shows a failed save", async () => {
+const modeOf = (row) => row.props.control.props;
+// A segmented control's choice, clicked.
+const pick = (control, value) => control.props.onChange(String(value));
+
+test("the restart row: disabled without the update service, in a browser, and shows a failed save", async () => {
   const { plan, code } = await buildSettingsPatch(chunk(), { built: ["usage", "quick-actions", "update-notice"] });
   const without = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
-  assert.equal(switchOf(without.RestartRow()).props.disabled, true);
+  assert.equal(modeOf(without.RestartRow()).disabled, true);
   assert.match(without.RestartRow().props.status, /Not added to this T3 Code version/);
 
   const { code: full } = await buildSettingsPatch(chunk(), { built: ALL });
@@ -201,35 +206,125 @@ test("the restart row: off and disabled without the update service, in a browser
   await withFetch(page, async () => {
     const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
-    assert.equal(switchOf(client.RestartRow()).props.disabled, true);
+    assert.equal(modeOf(client.RestartRow()).disabled, true);
     assert.match(client.RestartRow().props.status, /Only in the T3 Code desktop app/);
   });
 
-  const service = fakeSettingsService({ autoRestart: true });
+  const service = fakeSettingsService({ restartMode: "auto" });
   await withFetch(service.fetch, async () => {
     const client = evaluatePrelude(full, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
-    assert.equal(switchOf(client.RestartRow()).props.checked, true, "reads the saved setting");
+    assert.equal(modeOf(client.RestartRow()).value, "auto", "reads the saved setting");
     assert.equal(client.RestartRow().props.status, null);
     const offline = async () => {
       throw new TypeError("fetch failed");
     };
-    await withFetch(offline, () => client.saveAutoRestart(false));
+    await withFetch(offline, () => client.saveRestart({ restartMode: "never" }));
     const row = client.RestartRow();
-    assert.equal(switchOf(row).props.checked, true, "back to what is saved");
+    assert.equal(modeOf(row).value, "auto", "back to what is saved");
     assert.match(row.props.status, /Could not save: fetch failed/);
   });
 });
 
-test("the restart row warns when it is on but the background job that restarts T3 Code isn't installed", async () => {
+test("the restart row: an older main process with only the switch is read as Automatically or Never", async () => {
   const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
-  const service = fakeSettingsService({ autoRestart: true, launchAgent: false });
+  for (const [autoRestart, mode] of [
+    [true, "auto"],
+    [false, "never"],
+  ]) {
+    const service = fakeSettingsService({ autoRestart });
+    await withFetch(service.fetch, async () => {
+      const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+      await client.loadTool();
+      assert.equal(modeOf(client.RestartRow()).value, mode);
+    });
+  }
+});
+
+test("the restart row: how, then for Automatically the idle time, a time window and how long to keep trying", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const service = fakeSettingsService({ restartMode: "auto" });
+  await withFetch(service.fetch, async () => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+    await client.loadTool();
+    const controls = () =>
+      Object.fromEntries(
+        elements(client.RestartRow().props.children)
+          .filter((e) => e.props?.["data-t3code-extras-restart"])
+          .map((e) => [e.props["data-t3code-extras-restart"], e]),
+      );
+    assert.deepEqual(Object.keys(controls()), ["restartIdleMinutes", "restartWindow", "restartGiveUpHours"]);
+    assert.deepEqual(
+      controls().restartIdleMinutes.props.options.map((o) => o.value),
+      ["3", "5", "10", "30"],
+    );
+    assert.equal(controls().restartIdleMinutes.props.value, "3", "today's 3 minutes by default");
+    assert.equal(controls().restartGiveUpHours.props.value, "1", "today's hour by default");
+    pick(controls().restartIdleMinutes, 10);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.saved.restartIdleMinutes, 10, "a number, not a string");
+    pick(controls().restartWindow, "custom");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.saved.restartWindow, "custom");
+    const c = controls();
+    assert.ok(c.restartWindowFrom && c.restartWindowTo, "a from–to range");
+    c.restartWindowFrom.props.onChange({ target: { value: "7:00" } });
+    c.restartWindowFrom.props.onChange({ target: { value: "22:30" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.saved.restartWindowFrom, "22:30", "only a valid time is saved");
+    pick(controls().restartWindow, "outside-working-hours");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.saved.restartWindow, "outside-working-hours");
+    assert.equal(typeof service.saved.restartWorkingHours?.timeZone, "string", "the working hours are copied");
+    assert.equal(service.saved.restartWorkingHours.workingHours.monday, "09:00-17:00");
+    pick(client.RestartRow().props.control, "ask");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(service.saved.restartMode, "ask");
+    assert.equal(client.RestartRow().props.children, null, "timing only for Automatically");
+  });
+});
+
+test("the restart row shows what the background job is doing", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+  const now = new Date(2026, 11, 18, 15, 30).getTime();
+  const since = new Date(2026, 11, 18, 14, 57).getTime();
+  const auto = { restartMode: "auto" };
+  const text = (values, state) => client.restartStateText(values, state, now);
+  assert.equal(text(auto, { needed: false }), null);
+  assert.equal(text(auto, null), null);
+  const pending = text(auto, { needed: true, pendingSince: since, waiting: "you are using T3 Code" });
+  assert.match(pending, /^Restart pending since .*57.* — waiting until you're idle\.$/);
+  assert.match(text(auto, { needed: true, pendingSince: since, waiting: "threads are running" }), /threads to finish/);
+  assert.match(
+    text(auto, { needed: true, pendingSince: since, waiting: "it waits until your working hours are over" }),
+    /— waiting until your working hours are over\.$/,
+  );
+  assert.match(text(auto, { needed: true, waiting: "it waits for 18:00–08:00" }), /— waiting for 18:00–08:00\.$/);
+  assert.equal(
+    text({ ...auto, restartGiveUpHours: 24 }, { needed: true, gaveUp: true }),
+    "Gave up after trying for a day: restart T3 Code to load the new extras.",
+  );
+  assert.match(text({ restartMode: "ask" }, { needed: true, gaveUp: true }), /restart it to load/);
+  assert.match(text({ restartMode: "never" }, { needed: true }), /restart it to load/);
+  assert.match(
+    text(
+      { restartMode: "ask" },
+      { needed: true, pendingSince: since, waiting: "you chose Later", askAgainAt: now + 1 },
+    ),
+    /you chose Later; asking again at/,
+  );
+});
+
+test("the restart row warns when it restarts but the background job that restarts T3 Code isn't installed", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const service = fakeSettingsService({ restartMode: "auto", launchAgent: false });
   await withFetch(service.fetch, async () => {
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
     await client.loadTool();
     assert.match(client.RestartRow().props.status, /background job .* isn't installed/);
-    await client.saveAutoRestart(false);
-    assert.equal(client.RestartRow().props.status, null, "nothing to warn about while off");
+    await client.saveRestart({ restartMode: "never" });
+    assert.equal(client.RestartRow().props.status, null, "nothing to warn about with Never");
   });
 });
 

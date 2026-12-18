@@ -1,7 +1,12 @@
-// Restarts T3 Code by itself once the extras were applied, when "Restart T3 Code automatically" is
-// on in Settings > T3 Code Extras (config.json `autoRestart`, off by default). The launch agent calls
-// `afterApply` after every `apply --auto`, and runs every two minutes, so a restart that has to wait
-// is simply looked at again on the next run; nothing stays running in between.
+// Restarts T3 Code once the extras were applied, as chosen under "Restart T3 Code" in Settings > T3 Code
+// Extras > Updates (config.json `restartMode`, see src/tool-config.js; "never" by default):
+//   auto   by itself, once idle, optionally only within a time window, giving up after a while
+//   ask    a macOS dialog asks first: Restart now / Later (asked again in an hour) / Don't ask again
+//   never  nothing here; the user is told a restart is needed (src/cli.mjs)
+// The launch agent calls `afterApply` after every `apply --auto`, and runs every two minutes, so a
+// restart that has to wait is simply looked at again on the next run; nothing stays running in
+// between. (The page in T3 Code can't ask: after a T3 Code update, the running T3 Code is the new,
+// not yet patched one.)
 //
 // When T3 Code needs a restart: its main process started before app.asar last changed, so it still
 // runs the old code. That covers a re-apply after a T3 Code update and an install from the update
@@ -12,7 +17,10 @@
 // When it restarts: only when T3 Code is idle (see `busyReason`): no agent run is live in T3's own
 // records, no command runs in one of its terminals, and the user isn't using it (away from the
 // keyboard for 3 minutes, or another app in front). Anything that can't be checked counts as busy:
-// a restart is never guessed. After an hour of waiting it gives up and asks the user instead.
+// a restart is never guessed. "Away" is the idle time chosen (3 minutes by default). Outside its time
+// window (if one is chosen) it doesn't even look; after the time chosen (an hour by default) of
+// waiting inside the window it gives up and tells the user instead. "Ask" asks only while no thread
+// or terminal command runs and the user is at the Mac, and checks again after "Restart now".
 //
 // How: SIGTERM to T3 Code's main process only (the app's executable, started by launchd), which T3
 // handles like Quit: it shuts its server, terminals and windows down itself. Once that process is
@@ -26,11 +34,21 @@ import fs from "./fs.mjs";
 import * as macos from "./macos.mjs";
 import { appStore, homeDir } from "./state.mjs";
 import { createToolConfig } from "./tool-config.js";
+import { createReviewRules } from "./features/review-reminders/rules.js";
 
 // Agent runs in these states are live (T3 Code's server uses the same list to find unfinished runs).
 export const LIVE_RUN_STATUSES = ["queued", "preparing", "starting", "running", "waiting"];
 export const WAIT_FOR_IDLE_MS = 60 * 60 * 1000;
 export const USER_IDLE_MS = 3 * 60 * 1000;
+// "Ask": how long the dialog waits for an answer, and when it asks again after Later (or none).
+export const ASK_TIMEOUT_S = 10 * 60;
+export const ASK_AGAIN_MS = 60 * 60 * 1000;
+// Saving the answer: how often the app's lock is tried, and the pause in between.
+const REMEMBER_ATTEMPTS = 10;
+const REMEMBER_PAUSE_MS = 1000;
+export const ASK_BUTTONS = { never: "Don't ask again", later: "Later", now: "Restart now" };
+// Left to right. Later is the default button (Return): restarting takes a click.
+export const ASK_ORDER = [ASK_BUTTONS.never, ASK_BUTTONS.now, ASK_BUTTONS.later];
 const QUIT_TIMEOUT_MS = 60 * 1000;
 const POLL_MS = 500;
 // After T3 quits: how long LaunchServices may take to forget it, how long a new main process may
@@ -43,6 +61,56 @@ export const NOT_REOPENED = "T3 Code quit but could not be opened again";
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh"]);
 
 export const readToolConfig = () => createToolConfig(fs, path.join(homeDir(), "config.json")).read();
+
+// The restart options from a config (a cleaned one, or an older shape with only `autoRestart`).
+export function restartOptions(config = {}) {
+  const mode = ["auto", "ask", "never"].includes(config.restartMode)
+    ? config.restartMode
+    : config.autoRestart === true
+      ? "auto"
+      : "never";
+  return {
+    mode,
+    idleMs: (config.restartIdleMinutes ?? 3) * 60 * 1000,
+    giveUpMs: (config.restartGiveUpHours ?? 1) * 60 * 60 * 1000,
+    window: config.restartWindow ?? "any",
+    from: config.restartWindowFrom ?? "18:00",
+    to: config.restartWindowTo ?? "08:00",
+    workingHours: config.restartWorkingHours ?? null,
+  };
+}
+
+// ---- the time window
+const minutesOf = (clock) => {
+  const [h, m] = clock.split(":").map(Number);
+  return h * 60 + m;
+};
+const rules = createReviewRules();
+
+// Why it can't restart at `now` because of the time window, or null when it may.
+//   any                     always
+//   outside-working-hours   Review reminders' working hours as copied by the extras settings page (or the
+//                           default, Mon–Fri 09:00–17:00 on this Mac's clock)
+//   custom                  from–to on this Mac's clock; may cross midnight; from === to: always
+export function windowReason(
+  options,
+  now,
+  { localMinutes = (t) => new Date(t).getHours() * 60 + new Date(t).getMinutes() } = {},
+) {
+  if (options.window === "outside-working-hours") {
+    const s = rules.schedule(options.workingHours ?? {}, "labs");
+    return rules.workingMinutes(s, now, now + 60 * 1000) > 0 ? "it waits until your working hours are over" : null;
+  }
+  if (options.window === "custom") {
+    const from = minutesOf(options.from);
+    const to = minutesOf(options.to);
+    if (from === to) return null;
+    const t = localMinutes(now);
+    const inside = from < to ? t >= from && t < to : t >= from || t < to;
+    return inside ? null : `it waits for ${options.from}–${options.to}`;
+  }
+  return null;
+}
 
 // ---- is T3 Code busy?
 // T3 Code's server keeps its state, agent runs included, in this SQLite database (T3CODE_HOME, or ~/.t3).
@@ -137,16 +205,22 @@ export function frontmostPid() {
   return info.status === 0 ? parseFrontPid(info.stdout) : null;
 }
 
-// Why T3 Code can't be restarted now, or null when it can.
+// Why T3 Code can't be restarted now, or null when it can. `awayMs`: how long without input counts
+// as away. `ask`: the user is asked first, so they must be at the Mac (not away) instead.
 export async function busyReason(
   main,
   table,
   { threads = () => threadActivity(t3StateDatabase()), idleMs = userIdleMs, front = frontmostPid } = {},
+  { awayMs = USER_IDLE_MS, ask = false } = {},
 ) {
   // The user: away for a while, or working in another app. Unknown counts as present.
-  const away = (idleMs() ?? 0) >= USER_IDLE_MS;
-  const frontPid = front();
-  if (!away && (frontPid === null || frontPid === main.pid)) return "you are using T3 Code";
+  const away = (idleMs() ?? 0) >= awayMs;
+  if (ask) {
+    if (away) return "you are away";
+  } else {
+    const frontPid = front();
+    if (!away && (frontPid === null || frontPid === main.pid)) return "you are using T3 Code";
+  }
   if (busyTerminals(table, main) > 0) return "a command is running in one of its terminals";
   const runs = await threads();
   if (runs === "busy") return "threads are running";
@@ -159,29 +233,64 @@ export async function busyReason(
 export const runsOldCode = (main, archiveChangedAt) => Boolean(main) && main.startedAt + 1000 <= archiveChangedAt;
 
 // What to do for one app after `apply --auto`:
-//   { action: "none" | "wait" | "restart" | "give-up", pendingSince, reason }
-// `busy()` (-> a reason, or null when idle) is only asked when a restart is due.
+//   { action: "none" | "wait" | "restart" | "give-up" | "ask", pendingSince, windowSince, triedMs, reason }
+// pendingSince: since when a restart is due (shown in Settings). The give-up clock counts only time
+// inside the time window: triedMs is the time tried in earlier openings of the window, windowSince
+// when the current opening started (null while the window is closed). So "Keep trying for a day"
+// with 18:00–08:00 gives up after about a day and a half, not never. `mode`: auto | ask | never.
+// `outside()` (-> a reason, or null) and `busy()` (-> a reason, or null when idle) are only asked
+// when a restart is due.
 export async function restartDecision({
-  enabled,
+  mode,
   applyStatus,
   paused,
   main,
   archiveChangedAt,
   pendingSince = null,
+  windowSince = null,
+  triedMs = 0,
   gaveUpFor = null,
+  askAgainAt = null,
+  giveUpMs = WAIT_FOR_IDLE_MS,
   now,
+  outside = () => null,
   busy,
 }) {
-  const none = { action: "none", pendingSince: null, reason: null };
-  if (!enabled || paused || (applyStatus !== "applied" && applyStatus !== "current")) return none;
+  const none = { action: "none", pendingSince: null, windowSince: null, triedMs: 0, reason: null };
+  if (mode !== "auto" && mode !== "ask") return none;
+  if (paused || (applyStatus !== "applied" && applyStatus !== "current")) return none;
   if (!runsOldCode(main, archiveChangedAt)) return none;
-  if (gaveUpFor === archiveChangedAt) return none; // the user was already asked for this archive
+  if (gaveUpFor === archiveChangedAt) return none; // the user was already told for this archive
   const since = pendingSince ?? now;
+  const result = (action, reason, opened = null, tried = triedMs) => ({
+    action,
+    pendingSince: since,
+    windowSince: opened,
+    triedMs: tried,
+    reason,
+  });
+  if (mode === "ask") {
+    if (askAgainAt !== null && askAgainAt > now) return result("wait", "you chose Later");
+    const reason = await busy();
+    return reason === null ? result("ask", null) : result("wait", reason);
+  }
+  const closed = outside();
+  // The window just closed: the time of this opening is kept for the next one.
+  if (closed !== null)
+    return result("wait", closed, null, triedMs + (windowSince === null ? 0 : Math.max(0, now - windowSince)));
+  const opened = windowSince ?? now;
   const reason = await busy();
-  if (reason === null) return { action: "restart", pendingSince: since, reason: null };
-  if (now - since >= WAIT_FOR_IDLE_MS) return { action: "give-up", pendingSince: null, reason };
-  return { action: "wait", pendingSince: since, reason };
+  if (reason === null) return result("restart", null, opened);
+  if (triedMs + (now - opened) >= giveUpMs)
+    return { action: "give-up", pendingSince: null, windowSince: null, triedMs: 0, reason };
+  return result("wait", reason, opened);
 }
+
+// "an hour", "4 hours", "a day": for the give-up messages.
+export const hoursText = (ms) => {
+  const hours = Math.round(ms / 3_600_000);
+  return hours === 1 ? "an hour" : hours === 24 ? "a day" : `${hours} hours`;
+};
 
 // ---- the restart
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -274,68 +383,163 @@ export async function afterApply(app, result, deps = {}) {
     store = appStore(app.path),
     table = () => macos.processTable(),
     archiveChangedAt = () => fs.statSync(app.asar).mtimeMs,
-    busy = (main, processes) => busyReason(main, processes),
+    busy = (main, processes, rules) => busyReason(main, processes, undefined, rules),
+    outside = (options, at) => windowReason(options, at),
+    dialog = macos.askDialog,
+    ask = (text) =>
+      dialog("T3 Code Extras", text, ASK_ORDER, { safe: ASK_BUTTONS.later, timeoutSeconds: ASK_TIMEOUT_S }),
     restart = (main) => restartApp(app, main, { log: (line) => log(`${app.name}: ${line}`) }),
     notify = (text) => macos.notify("T3 Code Extras", text),
     log = () => {},
     now = () => Date.now(),
+    wait = sleep,
   } = deps;
-  if (!config.autoRestart) {
-    if (store.load().restartPendingSince) store.save({ restartPendingSince: null });
+  const options = restartOptions(config);
+  const CLEARED = {
+    restartTriedMs: 0,
+    restartPendingSince: null,
+    restartWindowSince: null,
+    restartWaiting: null,
+    restartAskAgainAt: null,
+  };
+  if (options.mode === "never") {
+    const state = store.load();
+    if (state.restartPendingSince || state.restartWaiting) store.save(CLEARED);
     return "none";
   }
+  const rules = { awayMs: options.idleMs, ask: options.mode === "ask" };
+
+  // Quits and reopens T3 Code (under the lock); logs and notifies every outcome.
+  async function restartNow(main, changedAt, why) {
+    store.save(CLEARED);
+    log(`${app.name}: ${why}; restarting it to load the extras`);
+    const { problem, leftovers, pid } = await restart(main);
+    if (leftovers.length) log(`${app.name}: still winding down after quitting: pids ${leftovers.map((p) => p.pid)}`);
+    // Every outcome is logged, success too: apply.log alone must tell what happened.
+    if (problem) {
+      store.save({ restartGaveUpFor: changedAt });
+      log(`${app.name}: not restarted: ${problem}`);
+      // T3 is closed now and the user has to open it; otherwise it still runs the old code.
+      notify(
+        problem === NOT_REOPENED
+          ? `${app.name} quit but could not be opened again. Open it yourself.`
+          : `${app.name}: ${problem}. Restart T3 Code to load the extras.`,
+      );
+    } else {
+      log(`${app.name}: restarted (new pid ${pid})`);
+      notify(`${app.name} was restarted to load T3 Code Extras.`);
+    }
+  }
+
+  let asking = null;
   try {
     // Under the app's lock: nothing writes the app between the decision and the reopened app.
-    return await store.withLock(async () => {
+    const action = await store.withLock(async () => {
       const state = store.load();
       const processes = table();
       const main = mainProcess(app, processes);
       const changedAt = archiveChangedAt();
+      const at = now();
       const decision = await restartDecision({
-        enabled: true,
+        mode: options.mode,
         applyStatus: result.status,
         paused: state.disabled === true,
         main,
         archiveChangedAt: changedAt,
         pendingSince: state.restartPendingSince ?? null,
+        windowSince: state.restartWindowSince ?? null,
+        triedMs: Number.isFinite(state.restartTriedMs) ? state.restartTriedMs : 0,
         gaveUpFor: state.restartGaveUpFor ?? null,
-        now: now(),
-        busy: () => busy(main, processes),
+        askAgainAt: state.restartAskAgainAt ?? null,
+        giveUpMs: options.giveUpMs,
+        now: at,
+        outside: () => outside(options, at),
+        busy: () => busy(main, processes, rules),
       });
-      if ((state.restartPendingSince ?? null) !== decision.pendingSince)
-        store.save({ restartPendingSince: decision.pendingSince });
+      const next = {
+        restartPendingSince: decision.pendingSince,
+        restartWindowSince: decision.windowSince,
+        restartTriedMs: decision.triedMs,
+        restartWaiting: decision.action === "wait" ? decision.reason : null,
+        // T3 Code restarted (or the setting changed): a Later no longer applies.
+        ...(decision.action === "none" ? { restartAskAgainAt: null } : {}),
+      };
+      if (Object.entries(next).some(([key, value]) => (state[key] ?? null) !== value)) store.save(next);
       if (decision.action === "wait") log(`${app.name}: not restarted yet: ${decision.reason}`);
       if (decision.action === "give-up") {
         store.save({ restartGaveUpFor: changedAt });
-        log(`${app.name}: not restarted: ${decision.reason} for an hour`);
-        notify(`${app.name} was not restarted: ${decision.reason}. Restart T3 Code to load the extras.`);
+        const waited = hoursText(options.giveUpMs);
+        log(`${app.name}: not restarted: gave up after trying for ${waited}: ${decision.reason}`);
+        notify(
+          `${app.name} was not restarted: gave up after trying for ${waited} (${decision.reason}). Restart T3 Code to load the extras.`,
+        );
       }
-      if (decision.action === "restart") {
-        store.save({ restartPendingSince: null });
-        log(`${app.name}: idle; restarting it to load the extras`);
-        const { problem, leftovers, pid } = await restart(main);
-        if (leftovers.length)
-          log(`${app.name}: still winding down after quitting: pids ${leftovers.map((p) => p.pid)}`);
-        // Every outcome is logged, success too: apply.log alone must tell what happened.
-        if (problem) {
-          store.save({ restartGaveUpFor: changedAt });
-          log(`${app.name}: not restarted: ${problem}`);
-          // T3 is closed now and the user has to open it; otherwise it still runs the old code.
-          notify(
-            problem === NOT_REOPENED
-              ? `${app.name} quit but could not be opened again. Open it yourself.`
-              : `${app.name}: ${problem}. Restart T3 Code to load the extras.`,
-          );
-        } else {
-          log(`${app.name}: restarted (new pid ${pid})`);
-          notify(`${app.name} was restarted to load T3 Code Extras.`);
-        }
-      }
+      if (decision.action === "restart") await restartNow(main, changedAt, "idle");
+      if (decision.action === "ask") asking = { pid: main.pid, changedAt };
       return decision.action;
     });
+    if (action !== "ask") return action;
   } catch (error) {
     if (error.code !== "LOCKED") throw error;
     log(`${app.name}: not restarted yet: another run is working on it`);
     return "wait";
+  }
+
+  // "Ask": the dialog waits for the user outside the lock (an install or revert may run meanwhile),
+  // so everything is checked again after "Restart now".
+  log(`${app.name}: asking whether to restart it`);
+  const answer = ask(
+    `${app.name} needs a restart to load T3 Code Extras. Restarting quits and reopens it; no thread or terminal command is running right now.`,
+  );
+  // The answer must not be lost: the lock is tried a few times (another run holds it for seconds to
+  // minutes), and then the answer is saved anyway (the state file is written atomically).
+  async function remember(changes) {
+    for (let attempt = 0; attempt < REMEMBER_ATTEMPTS; attempt++) {
+      try {
+        return await store.withLock(async () => store.save(changes));
+      } catch (error) {
+        if (error.code !== "LOCKED") throw error;
+        await wait(REMEMBER_PAUSE_MS);
+      }
+    }
+    store.save(changes);
+  }
+  if (answer === ASK_BUTTONS.never) {
+    log(`${app.name}: not restarted: you chose not to be asked again for this update`);
+    await remember({ ...CLEARED, restartGaveUpFor: asking.changedAt });
+    return "declined";
+  }
+  if (answer !== ASK_BUTTONS.now) {
+    log(
+      `${app.name}: not restarted: ${answer === ASK_BUTTONS.later ? "you chose Later" : "no answer"}; asking again in an hour`,
+    );
+    await remember({ restartAskAgainAt: now() + ASK_AGAIN_MS, restartWaiting: "you chose Later" });
+    return "later";
+  }
+  try {
+    return await store.withLock(async () => {
+      const processes = table();
+      const main = mainProcess(app, processes);
+      const state = store.load();
+      if (!main || main.pid !== asking.pid || archiveChangedAt() !== asking.changedAt || state.disabled === true) {
+        log(`${app.name}: not restarted: it changed while you were asked`);
+        return "none";
+      }
+      const reason = await busy(main, processes, { ...rules, ask: true, awayMs: Infinity });
+      if (reason !== null) {
+        // Something started while the dialog was open: like Later, asked again in an hour.
+        store.save({ restartAskAgainAt: now() + ASK_AGAIN_MS, restartWaiting: "you chose Later" });
+        log(`${app.name}: not restarted: ${reason}; asking again in an hour`);
+        notify(`${app.name} was not restarted: ${reason}. You'll be asked again in an hour.`);
+        return "later";
+      }
+      await restartNow(main, asking.changedAt, "you chose Restart now");
+      return "restart";
+    });
+  } catch (error) {
+    if (error.code !== "LOCKED") throw error;
+    log(`${app.name}: not restarted: another run is working on it; asking again in an hour`);
+    await remember({ restartAskAgainAt: now() + ASK_AGAIN_MS });
+    return "later";
   }
 }
