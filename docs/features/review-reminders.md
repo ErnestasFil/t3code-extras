@@ -22,7 +22,7 @@ feature was built: where they differ, this page is right._
 - [The Reviews section](#the-reviews-section)
 - [My PRs](#my-prs)
 - [Pop-ups](#pop-ups)
-- [Options in Labs](#options-in-labs)
+- [Options in Settings](#options-in-settings)
 - [How often GitHub is asked](#how-often-github-is-asked)
 - [GitHub cost](#github-cost)
 - [Problems and messages](#problems-and-messages)
@@ -30,8 +30,8 @@ feature was built: where they differ, this page is right._
 
 ## Where to turn it on or off
 
-Settings → Labs → T3 Code Extras → **Reviews** tab (or the **Overview** tab). It is on by default. Its options are
-on the same tab, under the switch (see [Options in Labs](#options-in-labs)). With the feature off, `gh` is never
+Settings → T3 Code Extras → **Reviews** tab (or the **Overview** tab). It is on by default. Its options are
+on the same tab, under the switch (see [Options in Settings](#options-in-settings)). With the feature off, `gh` is never
 run.
 
 ## Which projects take part
@@ -39,13 +39,13 @@ run.
 - Every T3 project whose folder is a git checkout with a GitHub remote: `origin`, or else the first GitHub remote.
 - Projects whose repository has a `worky.json` with `reviewTimeHours` get the countdown.
 - Projects on GitHub without review time are shown too, unless you turn **Include projects without worky.json**
-  off in Labs. Their requests have a grey stripe and how long ago they were asked, never amber or overdue, and they
+  off in the extras settings. Their requests have a grey stripe and how long ago they were asked, never amber or overdue, and they
   get only the "review requested" pop-up. They come after the projects with review time. My PRs works for them as
   usual.
 - Settings are per GitHub repository, however many T3 projects it has (worktree projects included). Whether a
   repository has review time is decided per repository too, so a worktree project on a branch without
   `worky.json` follows its repository.
-- With no T3 project on GitHub, the section is hidden. Labs says so instead.
+- With no T3 project on GitHub, the section is hidden. The extras settings say so instead.
 
 ## The worky.json rules
 
@@ -81,14 +81,14 @@ is used, so a checkout of an older branch still follows the team's rules:
 It is read with `git show <ref>:worky.json` from what was last fetched. Nothing is fetched. Any git failure counts
 as "no review time". A working-tree file that has `reviewTimeHours` always wins.
 
-Labs shows which file each project uses, for example "worky.json · 8h from origin/development" or
+The extras settings show which file each project uses, for example "worky.json · 8h from origin/development" or
 "no review time".
 
 ## Working hours
 
 The countdown counts working hours only. They come from the first of these that is set:
 
-1. **Labs**: the hours you set under **Working hours** (a time zone and a range per day).
+1. **The extras settings**: the hours you set under **Working hours** (a time zone and a range per day).
 2. **Worky's VS Code settings**: `worky.reviews.workingHours` and `worky.reviews.timeZone` in the user settings of
    VS Code, or else VS Code Insiders, or else Cursor. A day that isn't named there is a day off.
 3. **The default**: Monday to Friday 09:00–17:00 in your Mac's time zone.
@@ -96,8 +96,8 @@ The countdown counts working hours only. They come from the first of these that 
 The format is Worky's: a day is `"09:00-17:00"`, several ranges are `"09:00-12:00, 13:00-17:00"`, and `""` is a
 day off.
 
-- Labs shows which source is in use ("set here", "Worky's VS Code settings" or "the default").
-- The Labs editor has a time zone picker (default: this Mac's zone) and a field per day, Monday to Sunday. It is
+- The extras settings show which source is in use ("set here", "Worky's VS Code settings" or "the default").
+- The editor in the extras settings has a time zone picker (default: this Mac's zone) and a field per day, Monday to Sunday. It is
   checked as you type, and saves only when every field is valid. Changes apply right away.
 - **Reset to Worky's settings** (when VS Code has them) or **Reset to default** goes back to the next source.
 - Unknown day names or a week with no working time at all are errors. The default hours are used then.
@@ -106,7 +106,7 @@ day off.
 ## The Reviews section
 
 - Only pull requests that request **your** review count. Drafts don't.
-- Requests that ask only your team are shown without a timer, with a dashed grey stripe. **Team requests** in Labs
+- Requests that ask only your team are shown without a timer, with a dashed grey stripe. **Team requests** in the extras settings
   shows them as rows, folds them into one line (the default) or hides them.
 - The clock starts at the latest request for you, or when the pull request was marked ready if that was later.
 - The stripe is green with time left, amber from **Warn earlier** (default: 1 hour left) and red when overdue.
@@ -159,10 +159,10 @@ _Design mockup of the four timer styles, with made-up data._
   - Rename it yourself and your name stays.
   - A renamed thread still opens from its row: threads are matched by branch, worktree and pull request link,
     never by name.
-- The new thread uses the provider and model chosen under **New thread provider** in Labs: the repository's own
+- The new thread uses the provider and model chosen under **New thread provider** in the extras settings: the repository's own
   choice, else the global one. With **T3 default** (the default) it gets what T3 Code picks for any new thread. If
   a chosen provider instance or model is gone or turned off, the next choice is used (repository → global → T3
-  default), and Labs marks the choice as unavailable.
+  default), and the extras settings mark the choice as unavailable.
 - Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
 
 ## My PRs
@@ -183,7 +183,7 @@ My PRs lists only your open pull requests that need you:
 
 Hidden:
 
-- pull requests that are just waiting for a review, unless **Also show PRs waiting for review** is on in Labs
+- pull requests that are just waiting for a review, unless **Also show PRs waiting for review** is on in the extras settings
   (it is off by default);
 - merged and closed pull requests, always.
 
@@ -195,7 +195,7 @@ Its row menu has **Open thread** (or **New thread**), **Send review comments to 
 thread's composer as a draft, below anything already there. It is never sent for you. Without a thread, the
 comments are copied to the clipboard instead.
 
-My PRs can be turned off in Labs (**Show my PRs**), or per repository.
+My PRs can be turned off in the extras settings (**Show my PRs**), or per repository.
 
 ## Pop-ups
 
@@ -213,12 +213,19 @@ A pop-up in T3 Code, and a macOS notification while T3 Code is in the background
 - Projects without review time only get the "review requested" pop-up.
 - For new comments, only the newest five pop up.
 - Nothing pops up for what was already there when T3 Code started checking.
-- **Pop-ups**, **Pop-ups for reviews** and **Pop-ups for my PRs** in Labs turn them off.
+- **Pop-ups**, **Pop-ups for reviews** and **Pop-ups for my PRs** in the extras settings turn them off.
 
-## Options in Labs
+## Options in Settings
 
-All on the **Reviews** tab of **Settings → Labs → T3 Code Extras**, under the **Review reminders** switch, in four
+All on the **Reviews** tab of **Settings → T3 Code Extras**, under the **Review reminders** switch, in four
 sections. Changes apply right away, with no restart. With the switch off, only the switch is shown.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-reviews-dark.png">
+  <img src="../images/extras-tab-reviews.png" width="800" alt="The Reviews tab: the switch, then Sidebar with the timer styles, Pop-ups, Schedule and Projects, with made-up repositories">
+</picture>
+
+_Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 | Section  | Option                              | Default    | What it does                                                         |
 | -------- | ----------------------------------- | ---------- | -------------------------------------------------------------------- |
@@ -242,13 +249,39 @@ A thread made from a Reviews or My PRs row gets this provider instance and model
 composer. The list is T3 Code's own: every provider instance by its name (Codex, Claude, or your own instances),
 with its models. New instances and models show up there by themselves.
 
+The choice is a dropdown that looks like T3 Code's own selects. Click it (or focus it and press ↓, Enter or
+Space) and type to search: every word must be in the instance's name or the model's name, in any case (`claude
+opus`). ↑/↓ move, Enter picks, Escape or a click outside closes. The list starts with **Default (…)** and **T3
+default**, then one group per provider instance with its models; an instance that is off is greyed out and can't
+be picked.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-dark.png">
+  <img src="../images/new-thread-provider-light.png" width="560" alt="New thread provider: a repository row set to Default, and the global choice open with T3 default and a group per provider instance">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-search-dark.png">
+  <img src="../images/new-thread-provider-search-light.png" width="560" alt="New thread provider while searching: claude son leaves only Work Claude's Sonnet">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-closed-dark.png">
+  <img src="../images/new-thread-provider-closed-light.png" width="560" alt="Repository rows with their own New thread provider: Default (…), T3 default, and a chosen model">
+</picture>
+
 - The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
   leaves the choice to T3 Code.
 - Each repository row has its own **New thread provider**: **Default (…)** follows the global choice (the brackets
   say what that is now), **T3 default** leaves it to T3 Code for this repository, or pick an instance and model.
 - A choice that no longer exists (a removed instance, a renamed model) or an instance that is off is shown as
-  "(unavailable)", and is skipped silently: a repository's choice falls back to the global one, the global one to
+  "unavailable" (in red, at the top of the list), and is skipped silently: a repository's choice falls back to the global one, the global one to
   T3 Code's default. The repository row says which one is used instead.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-off-dark.png">
+  <img src="../images/new-thread-provider-off-light.png" width="560" alt="A saved choice on a provider instance that is off: marked in red in its greyed-out group, and the trigger outlined">
+</picture>
 - If you already picked a model yourself in the project's unsent new-thread draft, your pick is kept.
 
 ### Per-repository settings
@@ -264,13 +297,13 @@ projects it covers.
 - **My PRs**: My PRs for this repository.
 - **New thread provider**: see above.
 
-New repositories get the defaults, with no restart (Labs reloads its list every 30 seconds). The settings of a
+New repositories get the defaults, with no restart (the extras settings reload their list every 30 seconds). The settings of a
 repository you haven't had for 30 days are removed. Settings saved by earlier versions are kept as they are.
 
 ## How often GitHub is asked
 
 - Projects with review time are checked every 5 minutes by default, the others every 15. Both can be changed in
-  Labs, and each repository can have its own interval.
+  the extras settings, and each repository can have its own interval.
 - Checks run only while a T3 Code window is in front and the sidebar shows. In the background, at most every 15
   minutes.
 - When a window comes back to the front after being away for at least the shortest interval, it checks the
@@ -300,7 +333,7 @@ GitHub's limit is 5,000 points an hour. When close to it (under a fifth left, or
 check's cost), or after a rate-limited answer, it waits for GitHub's reset time, and the section shows **Retry at
 HH:MM**.
 
-Only the GitHub repositories of your T3 projects that are switched on in Labs are asked about. With none, or with
+Only the GitHub repositories of your T3 projects that are switched on in the extras settings are asked about. With none, or with
 the feature off, `gh` is never run.
 
 ## Problems and messages

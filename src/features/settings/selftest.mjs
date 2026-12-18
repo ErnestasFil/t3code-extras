@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
 import { elements, textOf } from "../review-reminders/selftest.mjs";
-import { CLIENT } from "./locate.mjs";
+import { CLIENT, LABS_ROUTE } from "./locate.mjs";
+import { parseModule } from "../../ast.mjs";
 
 const STORAGE_KEY = "t3code-extras:features:v1";
 
@@ -16,6 +17,10 @@ const component = (name) => Object.defineProperty(function () {}, "name", { valu
 export const fakeReact = {
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   useEffect: () => {},
+  useLayoutEffect: () => {},
+  useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+  useRef: (current = null) => ({ current }),
+  useId: () => ":t3x:",
   Component: class {
     constructor(props) {
       this.props = props;
@@ -30,6 +35,8 @@ export function pageStubs(bindings) {
     [bindings.Section, component("Section")],
     [bindings.Row, component("Row")],
     [bindings.Switch, component("Switch")],
+    [bindings.PageWrapper, component("PageWrapper")],
+    [bindings.useNavigate, () => () => {}],
   ]);
 }
 
@@ -93,7 +100,9 @@ export async function withFetch(fetch, fn) {
 
 // Renders a stand-in tree: calls our function components (and the error boundary) until only T3's
 // section, row and switch stand-ins and plain elements are left, every prop included.
-const T3_PARTS = new Set(["Section", "Row", "Switch"]);
+// The dropdown (picker.js) is left as it is: its props are what the settings give it. T3's page
+// container holds the extras on their own page.
+const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker", "PageWrapper"]);
 export function render(node) {
   if (Array.isArray(node)) return node.map(render);
   if (!node || typeof node !== "object" || !("type" in node) || !("props" in node)) return node;
@@ -125,9 +134,10 @@ export async function selfTest(
   patchedSource,
   plan,
   switches,
-  { restartAvailable = true, reviewsAvailable = false, about = null, updateAvailable = false } = {},
+  { restartAvailable = true, reviewsAvailable = false, about = null, updateAvailable = false, route = null } = {},
 ) {
   const report = [];
+  if (route) report.push(...selfTestOwnPage(patchedSource, plan, route));
   const inserted = checkInsertedProps(patchedSource, CLIENT);
   assert.equal(inserted, 1, "one section on the Labs page");
   report.push(`emitted code: ${inserted} inserted section wired correctly`);
@@ -446,44 +456,64 @@ export async function selfTestReviewOptions(patchedSource, plan) {
           { instanceId: "codex", name: "Codex", available: true, models: [{ slug: "gpt-5", name: "GPT-5" }] },
           { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
         ];
+        // The dropdown (picker.js): T3-looking, with a search field; its options are the choices.
         const globalPicker = () => optionRows().newThreadModel.row.props.control;
         const repoPicker = (i = 0) => fieldsOf(repoRows()[i]).provider;
-        const labels = (select) => select.props.children.map((o) => o.props.label ?? o.props.children);
+        const labels = (picker) => picker.props.options.map((o) => o.group ?? o.label);
+        const valueOf = (picker, group, i = 0) => picker.props.options.find((o) => o.group === group).items[i].value;
         let picker = globalPicker();
+        assert.equal(picker.type.name, "Picker", "the searchable dropdown, not a native select");
         assert.equal(picker.props.value, "", "T3 default");
+        assert.equal(picker.props.label, "New thread provider");
         assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work"]);
-        assert.equal(picker.props.children[2].props.children[0].props.children, "Claude Work · Opus");
+        assert.equal(picker.props.options[2].items[0].display, "Claude Work · Opus");
         assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work"]);
-        picker.props.onChange({ target: { value: picker.props.children[2].props.children[0].props.value } });
+        // Open, with a search: only what matches (instance or model name, any case) is listed.
+        const openRows = (p, query) =>
+          elements(render(p.type({ ...p.props, defaultOpen: true, defaultQuery: query }))).filter(
+            (e) => e.props.role === "option",
+          );
+        const shown = (p, query) => openRows(p, query).map((e) => textOf(e));
+        assert.deepEqual(shown(picker, ""), ["T3 default", "GPT-5", "Opus"], "T3 default, then every model");
+        assert.deepEqual(shown(picker, "OPUS"), ["Opus"]);
+        assert.deepEqual(shown(picker, "codex"), ["GPT-5"]);
+        assert.deepEqual(shown(picker, "claude op"), ["Opus"]);
+        assert.equal(openRows(picker, "nothing like it").length, 0);
+        picker.props.onChange(valueOf(picker, "Claude Work"));
         assert.deepEqual(prefsNow().newThreadModel, { instanceId: "claude-work", model: "opus" });
         assert.equal(globalPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker().props.value, "", "a repository follows the global choice");
         assert.equal(labels(repoPicker())[0], "Default (Claude Work · Opus)");
         // One repository with its own: an instance, or T3's default.
-        const codex = repoPicker().props.children[2].props.children[0].props.value;
-        repoPicker().props.onChange({ target: { value: codex } });
+        const codex = valueOf(repoPicker(), "Codex");
+        repoPicker().props.onChange(codex);
         assert.deepEqual(prefsNow().projects["acme/storefront"].model, { instanceId: "codex", model: "gpt-5" });
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker(1).props.value, "", "the other repository still follows the global one");
-        repoPicker().props.onChange({ target: { value: "t3" } });
+        repoPicker().props.onChange("t3");
         assert.equal(prefsNow().projects["acme/storefront"].model, "t3");
-        repoPicker().props.onChange({ target: { value: codex } });
+        repoPicker().props.onChange(codex);
         // Gone: shown as unavailable, and a new thread falls back (the repository's -> global -> T3).
         globalThis.__t3xReviewProviders = () => [
           { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
         ];
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "unavailable");
-        assert.match(repoPicker().props.children[2].props.children, /codex · gpt-5 \(unavailable\)/);
+        assert.equal(repoPicker().props.invalid, true);
+        assert.deepEqual(
+          { label: repoPicker().props.options[2].label, hint: repoPicker().props.options[2].hint },
+          { label: "codex · gpt-5", hint: "unavailable" },
+        );
         assert.match(textOf(repoRows()[0].props.children), /Unavailable: Claude Work · Opus is used/);
         globalThis.__t3xReviewProviders = () => [];
         picker = globalPicker();
         assert.equal(picker.props["data-t3code-extras-review-provider"], "unavailable");
-        assert.match(picker.props.children[1].props.children, /claude-work · opus \(unavailable\)/);
+        assert.equal(picker.props.options[1].label, "claude-work · opus");
+        assert.match(textOf(render(picker.type(picker.props))), /claude-work · opus/, "shown on the trigger");
         assert.match(optionRows().newThreadModel.row.props.description, /gets T3's default/);
         assert.match(textOf(repoRows()[0].props.children), /Unavailable: T3 default is used/);
-        repoPicker().props.onChange({ target: { value: "" } });
+        repoPicker().props.onChange("");
         assert.equal(prefsNow().projects["acme/storefront"], undefined, "Default: nothing of its own");
-        picker.props.onChange({ target: { value: "" } });
+        picker.props.onChange("");
         assert.equal(prefsNow().newThreadModel, null, "back to T3 default");
       } finally {
         if (hadProviders) globalThis.__t3xReviewProviders = savedProviders;
@@ -546,4 +576,85 @@ export async function selfTestReviewOptions(patchedSource, plan) {
   );
   report.push("reviews tab: ok");
   return report;
+}
+
+// A page of its own: the Labs route's component draws the extras, in T3's page container, on their
+// route and T3's Labs page everywhere else; the Labs page has a row leading to them.
+export function selfTestOwnPage(patchedSource, plan, route) {
+  const ast = parseModule(patchedSource);
+  const exported = ast.body
+    .filter((node) => node.type === "ExportNamedDeclaration" && !node.source)
+    .flatMap((node) => node.specifiers)
+    .find((s) => (s.exported.name ?? s.exported.value) === "component");
+  assert.equal(exported?.local.name, LABS_ROUTE, "the Labs route's component is wrapped");
+  const wrapper = ast.body.find((node) => node.type === "FunctionDeclaration" && node.id?.name === LABS_ROUTE);
+  assert.ok(wrapper, "the wrapper is declared");
+  assert.ok(plan.bindings.PageWrapper, "T3's page container");
+  assert.ok(
+    ast.body.some(
+      (node) =>
+        (node.type === "FunctionDeclaration" && node.id?.name === route.component) ||
+        (node.type === "VariableDeclaration" && node.declarations.some((d) => d.id.name === route.component)),
+    ),
+    "T3's Labs component is still there",
+  );
+  const navigations = [];
+  const stubs = pageStubs(plan.bindings);
+  if (plan.bindings.useNavigate) stubs.set(plan.bindings.useNavigate, () => (to) => navigations.push(to));
+  const savedLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const at = (hash, pathname = "/") =>
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { hash, pathname } });
+  withStorage(() => {
+    try {
+      const client = evaluatePrelude(patchedSource, CLIENT, stubs);
+      const Labs = component("Labs");
+      const wrapped = new Function(
+        CLIENT,
+        route.component,
+        `${patchedSource.slice(wrapper.start, wrapper.end)}; return ${LABS_ROUTE};`,
+      )(client, Labs);
+      for (const [hash, pathname, ours] of [
+        ["#/settings/t3code-extras", "/index.html", true],
+        ["#/settings/t3code-extras?machine=a", "/index.html", true],
+        ["#/settings/labs", "/index.html", false],
+        ["", "/settings/t3code-extras", true],
+        ["", "/settings/labs", false],
+        ["#/settings/t3code-extras-other", "/", false],
+      ]) {
+        at(hash, pathname);
+        const drawn = wrapped({});
+        if (!ours) {
+          assert.equal(drawn.type, Labs, `${hash || pathname}: T3's Labs page`);
+          continue;
+        }
+        assert.equal(drawn.type.name, "PageWrapper", `${hash || pathname}: in T3's page container`);
+        const page = render(drawn);
+        const sections = elements(page).filter((e) => e.type?.name === "Section");
+        assert.equal(sections[0]?.props.id, "t3code-extras", "the header first");
+      }
+      // The Labs page: one row leading to the extras' page, none of the extras themselves.
+      at("#/settings/labs", "/index.html");
+      const onLabs = render(client.Section({}));
+      const sections = elements(onLabs).filter((e) => e.type?.name === "Section");
+      if (plan.bindings.useNavigate) {
+        assert.deepEqual(
+          sections.map((e) => e.props.id),
+          ["t3code-extras-link"],
+          "only a link on the Labs page",
+        );
+        const button = elements(onLabs).find((e) => e.type === "button");
+        button.props.onClick({ preventDefault() {} });
+        assert.deepEqual(navigations, [{ to: "/settings/t3code-extras" }], "the row opens the extras' page");
+      } else assert.deepEqual(sections, [], "nothing on the Labs page without T3's navigate hook");
+    } finally {
+      if (savedLocation) Object.defineProperty(globalThis, "location", savedLocation);
+      else delete globalThis.location;
+    }
+  });
+  return [
+    "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
+    plan.bindings.useNavigate
+      ? "page: a row on the Labs page leads there"
+      : "page: no link row (navigate hook not found)",
+  ];
 }

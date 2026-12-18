@@ -54,7 +54,16 @@ afterEach(() => delete globalThis.window);
 
 test("the section goes right after T3's Beta section, inside the Labs page", () => {
   const { edits, bindings, page } = planSettings(chunk());
-  assert.deepEqual(bindings, { jsx: "K", React: "G", Section: "R", Row: "B", Switch: "W", scopedSwitch: false });
+  assert.deepEqual(bindings, {
+    useNavigate: null,
+    jsx: "K",
+    React: "G",
+    Section: "R",
+    Row: "B",
+    Switch: "W",
+    scopedSwitch: false,
+    PageWrapper: "L",
+  });
   assert.equal(page, "L");
   const source = chunk();
   const patched = [...edits].reverse().reduce((s, e) => s.slice(0, e.start) + e.text + s.slice(e.end), source);

@@ -4,10 +4,12 @@ import { updateNoticeFeature, updateServiceFeature } from "./update-notice/index
 import { reviewRemindersFeature, reviewServiceFeature } from "./review-reminders/index.mjs";
 import { reviewSetupLockFeature } from "./review-reminders/setup-lock.mjs";
 import { reviewDraftTitleFeature } from "./review-reminders/draft-title.mjs";
-import { settingsFeature } from "./settings/index.mjs";
+import { settingsFeature, settingsNavigationFeature, settingsRouteFeature } from "./settings/index.mjs";
 import { usageFeature } from "./usage/index.mjs";
 
-// Settings comes last: its switches show which of the others were applied. The Quick actions
+// Settings comes last: its switches show which of the others were applied. Before it, the settings
+// route (main chunk) and then the Settings sidebar entry (layout chunk, only with the route): with
+// both, the extras get a page of their own instead of a place on the Labs page. The Quick actions
 // section comes before Quick actions, which gives the block that section when it was applied. The
 // setup lock patches the chat chunk after Quick actions; the draft title patches the chunk with
 // T3's builder of a draft's thread (its chat header).
@@ -21,5 +23,7 @@ export const features = [
   reviewRemindersFeature,
   reviewSetupLockFeature,
   reviewDraftTitleFeature,
+  settingsRouteFeature,
+  settingsNavigationFeature,
   settingsFeature,
 ];

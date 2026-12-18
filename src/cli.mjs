@@ -120,7 +120,7 @@ function applyAll(apps, { auto }) {
           macos.notify("T3 Code Extras", `${app.name} ${result.version}: not applied. ${result.error}`.slice(0, 200));
         return false;
       }
-      // The launch agent restarts T3 Code when the user asked for it (Settings > Labs); see restart.mjs.
+      // The launch agent restarts T3 Code when the user asked for it (Settings > T3 Code Extras); see restart.mjs.
       const restart = auto ? await afterApply(app, result, { log }) : "none";
       if (result.status === "applied") {
         log(`${app.name} ${result.version}: applied ${result.built.map((b) => b.feature.id).join(", ")}`);

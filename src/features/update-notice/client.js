@@ -12,7 +12,7 @@
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
 // fail and nothing is shown.
 //
-// Other chunks can open the dialog: the Labs page's "v0.4.1 available" sends `config.openEvent` on
+// Other chunks can open the dialog: the extras settings' "v0.4.1 available" sends `config.openEvent` on
 // the window, cancelable. A mounted notice with something to show answers by opening its dialog
 // and cancelling the event, so the sender knows it was handled (and only one notice answers).
 export function createUpdateNoticeClient(getPage, flags, config) {

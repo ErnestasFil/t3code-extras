@@ -1,5 +1,5 @@
 // Restarts T3 Code by itself once the extras were applied, when "Restart T3 Code automatically" is
-// on in Settings > Labs (config.json `autoRestart`, off by default). The launch agent calls
+// on in Settings > T3 Code Extras (config.json `autoRestart`, off by default). The launch agent calls
 // `afterApply` after every `apply --auto`, and runs every two minutes, so a restart that has to wait
 // is simply looked at again on the next run; nothing stays running in between.
 //
