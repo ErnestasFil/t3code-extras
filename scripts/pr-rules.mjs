@@ -13,11 +13,13 @@
 // which the maintainer reviews: a change to either (or to the design lint) fails the "CI changes
 // reviewed" rule until the maintainer adds the CI_REVIEWED_LABEL.
 //
-// Approval labels (APPROVAL_LABELS) are one-shot per head commit. A label counts when it is on the
-// pull request now, or when the issue timeline shows a maintainer (write, maintain or admin access)
-// added it after the latest push and no one but the workflow's bot removed it since. After a
-// passing run, the workflow removes the labels it used, so the next push needs a fresh approval and
-// the run that the removal starts still passes.
+// Approval labels (APPROVAL_LABELS) are one-shot per head commit. A label counts when the issue
+// timeline shows a maintainer (write, maintain or admin access) added it after the latest push and
+// no one but the workflow's bot removed it since. A label still on the pull request from before the
+// latest push ("stale") doesn't count. Only when the timeline can't be read does a label on the pull
+// request count as it is. After a passing run the workflow removes the approval labels, after a
+// failing one the stale ones, so the next push needs a fresh approval and the run that the removal
+// starts still passes.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -293,13 +295,34 @@ export function approvalsFromTimeline({ timeline = [], pushedAt, maintainers, he
   return approvals;
 }
 
-// The approval labels to remove after a run: those on the pull request now, if every rule passed.
-export function labelsToRemove(results, labels) {
-  return results.every((r) => r.ok) ? labels.filter((l) => APPROVAL_LABELS.includes(l)) : [];
+// Approval labels on the pull request that don't approve its head: added before the latest push,
+// or not by a maintainer. None when the timeline couldn't be read (`timelineKnown` false).
+export function staleLabels(labels, approvals, timelineKnown) {
+  return timelineKnown ? labels.filter((l) => APPROVAL_LABELS.includes(l) && !approvals[l]) : [];
 }
 
-export function checkAll({ title, body, labels = [], approvals = {}, files = [], commits = [] }) {
-  const approved = [...labels, ...Object.keys(approvals)];
+// The approval labels to remove after a run: all on the pull request if every rule passed (they
+// were used), otherwise the stale ones, so the maintainer can add a label afresh.
+export function labelsToRemove(results, labels, stale = []) {
+  return results.every((r) => r.ok) ? labels.filter((l) => APPROVAL_LABELS.includes(l)) : stale;
+}
+
+// One line per approval label, for the job summaries: who approved what, or why it doesn't count.
+export function approvalNotes({ labels = [], approvals = {}, stale = [] }) {
+  const notes = {};
+  for (const label of APPROVAL_LABELS) {
+    const a = approvals[label];
+    if (a) notes[label] = `Approved by @${a.by} at ${a.at} for ${a.sha}`;
+    else if (stale.includes(label)) {
+      notes[label] =
+        "Added before the latest push or not by a maintainer, so it doesn't approve this head; add it again to approve";
+    } else if (labels.includes(label)) notes[label] = "On the pull request";
+  }
+  return notes;
+}
+
+export function checkAll({ title, body, labels = [], approvals = {}, stale = [], files = [], commits = [] }) {
+  const approved = [...labels.filter((l) => !stale.includes(l)), ...Object.keys(approvals)];
   return [
     checkTitle(title),
     checkBody(body),
@@ -310,7 +333,7 @@ export function checkAll({ title, body, labels = [], approvals = {}, files = [],
   ];
 }
 
-export function renderSummary(results, { labels = [], approvals = {} } = {}) {
+export function renderSummary(results, { labels = [], approvals = {}, stale = [] } = {}) {
   const failed = results.filter((r) => !r.ok);
   const lines = [failed.length ? `## PR rules: ${failed.length} failed` : "## PR rules: all passed", ""];
   for (const r of results) {
@@ -319,16 +342,9 @@ export function renderSummary(results, { labels = [], approvals = {} } = {}) {
     if (!r.ok) lines.push(`  - How to fix: ${r.fix}`);
     for (const n of r.notes) lines.push(`  - Note: ${n}`);
   }
-  const used = APPROVAL_LABELS.filter((l) => labels.includes(l) || approvals[l]);
-  if (used.length) lines.push("", "Approvals:");
-  for (const label of used) {
-    const a = approvals[label];
-    lines.push(
-      a
-        ? `- \`${label}\`: Approved by @${a.by} at ${a.at} for ${a.sha}`
-        : `- \`${label}\`: on the pull request (not added by a maintainer since the latest push)`,
-    );
-  }
+  const notes = Object.entries(approvalNotes({ labels, approvals, stale }));
+  if (notes.length) lines.push("", "Approvals:");
+  for (const [label, note] of notes) lines.push(`- \`${label}\`: ${note}`);
   lines.push("", 'The rules are in CONTRIBUTING.md, under "Pull request rules".');
   return lines.join("\n") + "\n";
 }
@@ -359,7 +375,13 @@ function fromGitHub(repo, number, headSha) {
     title: pr.title,
     body: pr.body ?? "",
     labels: pr.labels.map((l) => l.name),
-    approvals: approvalsFromGitHub(repo, number, sha, { api, pages }),
+    ...approvalsFromGitHub(
+      repo,
+      number,
+      sha,
+      pr.labels.map((l) => l.name),
+      { api, pages },
+    ),
     files: pages(`repos/${repo}/pulls/${number}/files?per_page=100`, ".[] | .filename | tojson"),
     // The commits API lists at most 250 commits; a longer pull request is checked on its first 250.
     commits: pages(
@@ -371,7 +393,7 @@ function fromGitHub(repo, number, headSha) {
 
 // Approvals from the timeline. Any API failure means no timeline approvals (labels on the pull
 // request still count), never a crash.
-function approvalsFromGitHub(repo, number, sha, { api, pages }) {
+function approvalsFromGitHub(repo, number, sha, labels, { api, pages }) {
   const attempt = (fn, fallback) => {
     try {
       return fn();
@@ -407,7 +429,9 @@ function approvalsFromGitHub(repo, number, sha, { api, pages }) {
         ),
     ),
   );
-  return approvalsFromTimeline({ timeline, pushedAt: headPushedAt({ runs, timeline }), maintainers, headSha: sha });
+  const pushedAt = timeline.length ? headPushedAt({ runs, timeline }) : null;
+  const approvals = approvalsFromTimeline({ timeline, pushedAt, maintainers, headSha: sha });
+  return { approvals, stale: staleLabels(labels, approvals, pushedAt != null) };
 }
 
 function fromGit(base) {
@@ -465,10 +489,10 @@ function main(argv) {
   }
   // For the workflow's label removal job: which labels to remove, and who approved them.
   if (process.env.GITHUB_OUTPUT) {
-    const remove = labelsToRemove(results, input.labels ?? []);
+    const remove = labelsToRemove(results, input.labels ?? [], input.stale ?? []);
     fs.appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `remove-labels=${remove.join(",")}\napprovals=${JSON.stringify(input.approvals ?? {})}\n`,
+      `remove-labels=${remove.join(",")}\nlabel-notes=${JSON.stringify(approvalNotes(input))}\n`,
     );
   }
   process.exitCode = results.every((r) => r.ok) ? 0 : 1;

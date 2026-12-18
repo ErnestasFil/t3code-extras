@@ -11,9 +11,10 @@ name: PR rules
 # changing the workflow, which the maintainer reviews: the script fails on a change to either (or
 # to the design lint) until the maintainer adds the "ci-change-reviewed" label.
 #
-# Approval labels are one-shot per head commit: after a passing run, `remove-approval-labels`
-# removes the ones it used. The run that removal starts still passes, because the script also
-# counts a label a maintainer added after the latest push (from the issue timeline).
+# Approval labels are one-shot per head commit: the script counts a label a maintainer added after
+# the latest push (from the issue timeline), not one left on from before it. After a passing run,
+# `remove-approval-labels` removes the approval labels; after a failing one, the stale ones. The run
+# that removal starts still passes on the timeline.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
@@ -36,7 +37,7 @@ jobs:
       actions: read
     outputs:
       remove-labels: ${{ steps.check.outputs.remove-labels }}
-      approvals: ${{ steps.check.outputs.approvals }}
+      label-notes: ${{ steps.check.outputs.label-notes }}
     steps:
       # The merge commit and its parents: HEAD^1 is the base branch.
       - uses: actions/checkout@v4
@@ -55,21 +56,30 @@ jobs:
           node-version: 24
       # No `npm ci`: the script has no dependencies. Title, description, labels, files, commits and
       # the timeline come from the GitHub API, so a re-run sees the current ones.
+      # The result is kept for the last step, so the outputs for the removal job are set either way.
       - name: Check the pull request
         id: check
-        run: node scripts/pr-rules.mjs
+        run: |
+          set +e
+          node scripts/pr-rules.mjs
+          echo "status=$?" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Result
+        run: exit "$STATUS"
+        env:
+          STATUS: ${{ steps.check.outputs.status }}
 
-  # Removes the approval labels a passing run used. No checkout and no code from the pull request:
+  # Removes the approval labels a passing run used, or the stale ones after a failing run (so the
+  # maintainer can add them afresh). No checkout and no code from the pull request:
   # only `gh api` with the event's pull request number. A fork's token can't write, so there the
   # labels stay and the summary says so. Never fails the check.
   remove-approval-labels:
     name: Remove approval labels
     needs: rules
-    if: needs.rules.outputs.remove-labels != ''
+    if: always() && needs.rules.outputs.remove-labels != ''
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -80,12 +90,12 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
           LABELS: ${{ needs.rules.outputs.remove-labels }}
-          APPROVALS: ${{ needs.rules.outputs.approvals }}
+          NOTES: ${{ needs.rules.outputs.label-notes }}
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           echo "## Approval labels" >> "$GITHUB_STEP_SUMMARY"
           for label in ${LABELS//,/ }; do
-            who=$(jq -r --arg l "$label" '.[$l] // empty | "Approved by @\(.by) at \(.at) for \(.sha)"' <<<"$APPROVALS" || true)
+            who=$(jq -r --arg l "$label" '.[$l] // empty' <<<"$NOTES" || true)
             who=${who:-"On the pull request"}
             if [ "$FORK" = "true" ]; then
               echo "- \`$label\`: $who; label left in place: fork PR, remove it by hand" >> "$GITHUB_STEP_SUMMARY"

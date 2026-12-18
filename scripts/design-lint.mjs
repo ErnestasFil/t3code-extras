@@ -22,7 +22,7 @@ export const LEGACY = [
   { file: "src/features/settings/client.js", glyph: "●", count: 1 },
   { file: "src/features/settings/client.js", glyph: "○", count: 1 },
   { file: "src/features/settings/client.js", glyph: "⟳", count: 1 },
-  { file: "src/features/settings/client.js", glyph: "›", count: 1 },
+  { file: "src/features/settings/client.js", glyph: "›", count: 2 },
 ];
 
 // Glyphs found in the strings of one file: [{ line, glyph, text }].

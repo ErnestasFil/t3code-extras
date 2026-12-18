@@ -12,6 +12,8 @@ import {
   approvalsFromTimeline,
   headPushedAt,
   labelsToRemove,
+  approvalNotes,
+  staleLabels,
   renderSummary,
   sections,
   workflowCommand,
@@ -321,4 +323,40 @@ test("the run after the bot removed the labels passes on the timeline's approval
 test("a failing run removes no labels", () => {
   const results = checkAll({ title: "nope", body: filled, labels: ["ci-change-reviewed"] });
   assert.deepEqual(labelsToRemove(results, ["ci-change-reviewed"]), []);
+});
+
+test("a label left on from before the latest push doesn't approve the new head, and is removed", () => {
+  const input = { title: "CI: approval labels last one push", body: filled, files: [".github/workflows/ci.yml"] };
+  const labels = ["ci-change-reviewed"];
+  // Added at 10:10, then a push at 10:30 (the head's first run); the label is still on.
+  const fresh = approvals([labeled("2026-12-18T10:10:00Z")], [{ created_at: "2026-12-18T10:30:00Z" }]);
+  const stale = staleLabels(labels, fresh, true);
+  assert.deepEqual(stale, ["ci-change-reviewed"]);
+  const results = checkAll({ ...input, labels, approvals: fresh, stale });
+  assert.deepEqual(
+    results.filter((r) => !r.ok).map((r) => r.rule),
+    ["CI changes reviewed"],
+  );
+  assert.deepEqual(labelsToRemove(results, labels, stale), ["ci-change-reviewed"], "cleared for a fresh approval");
+  assert.match(renderSummary(results, { labels, approvals: fresh, stale }), /doesn't approve this head; add it again/);
+  // Without a readable timeline, a label on the pull request counts as it is.
+  assert.deepEqual(staleLabels(labels, {}, false), []);
+  assert.ok(checkAll({ ...input, labels, approvals: {}, stale: [] }).every((r) => r.ok));
+});
+
+test("approval notes for the removal job's summary", () => {
+  const a = { by: "maintainer", at: "2026-12-18T10:10:00Z", sha: SHA };
+  assert.deepEqual(
+    approvalNotes({
+      labels: ["ci-change-reviewed", "no-docs-needed", "bug"],
+      approvals: { "ci-change-reviewed": a },
+      stale: ["no-docs-needed"],
+    }),
+    {
+      "no-docs-needed":
+        "Added before the latest push or not by a maintainer, so it doesn't approve this head; add it again to approve",
+      "ci-change-reviewed": `Approved by @maintainer at 2026-12-18T10:10:00Z for ${SHA}`,
+    },
+  );
+  assert.deepEqual(approvalNotes({ labels: ["no-docs-needed"] }), { "no-docs-needed": "On the pull request" });
 });
