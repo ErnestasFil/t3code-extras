@@ -9,7 +9,14 @@ each account.
 
 ## Where to turn it on or off
 
-Settings → Labs → T3 Code Extras → Usage tab → **Usage per account**. It is on by default. See [Labs settings](labs-settings.md).
+Settings → T3 Code Extras → Usage tab → **Usage per account**. It is on by default. See [Extras settings](labs-settings.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-usage-dark.png">
+  <img src="../images/extras-tab-usage.png" width="800" alt="The Usage tab of the T3 Code Extras settings: Usage per account and Custom time ranges">
+</picture>
+
+_Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ## What you get
 

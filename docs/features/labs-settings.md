@@ -1,15 +1,25 @@
-# Labs settings
+# Extras settings
 
 [Back to README](../../README.md)
 
-Every setting of the extras is in **Settings → Labs → T3 Code Extras**, below T3 Code's own Labs switches. Labs
-asks you to confirm once before it opens.
+Every setting of the extras is in **Settings → T3 Code Extras**, an entry of its own in T3 Code's Settings sidebar,
+right under **Labs** (with a puzzle icon). It opens a page inside T3's settings, like T3's own entries. T3's Labs
+page is back to just T3's own switches, plus one **T3 Code Extras settings** row with **Open ›** leading to the new
+page.
 
-![T3 Code Extras section in Settings, Labs, with a switch per feature](../images/extras-settings.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-dark.png">
+  <img src="../images/extras-settings.png" width="800" alt="Settings with the T3 Code Extras entry under Labs, open on its Overview tab with a switch per feature">
+</picture>
 
-_The picture shows the layout before the tabs: the switches are now on the Overview tab._
+_Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ## The layout
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-header-dark.png">
+  <img src="../images/extras-header.png" width="800" alt="The breadcrumb Settings / T3 Code Extras, then the T3 Code Extras title with v0.4.3, GitHub and Release notes, and the five tabs">
+</picture>
 
 T3 Code Extras has a header and five tabs. The header shows the t3code-extras version that patched T3 Code, a link
 to GitHub, the release notes of that version and, when a newer release is out, "vX.Y.Z available" (a click opens
@@ -23,19 +33,38 @@ the update dialog). The tab you last opened is shown again next time.
 | Usage         | Usage per account and Custom time ranges.                                                            |
 | Updates       | The installed version and its links, the Update notice switch and **Restart T3 Code automatically**. |
 
-T3 Code's settings sidebar has one fixed **Labs** entry; the extras stay on that page instead of adding entries of
-their own to the sidebar, which would mean changing T3 Code's navigation.
+### Where the page is
+
+T3 Code's settings sidebar is a fixed list in T3's code. t3code-extras adds one entry to it, right after Labs, and
+one route, `/settings/t3code-extras`, drawn in T3's own settings layout (same header, padding and highlight). The
+page doesn't depend on an environment, so it has no environment picker, and it skips the Labs warning.
+
+| Another settings page open                                                                                                                    | T3 Code Extras open                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| <img src="../images/extras-sidebar-inactive.png" width="240" alt="The settings sidebar with Labs selected and T3 Code Extras right under it"> | <img src="../images/extras-sidebar-active.png" width="240" alt="The settings sidebar with T3 Code Extras selected, right under Labs"> |
+
+T3's Labs page shows its own switches, then one row leading to the extras:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/labs-extras-link-dark.png">
+  <img src="../images/labs-extras-link.png" width="800" alt="T3's Labs page: its Beta switches, then a T3 Code Extras settings row with Open ›">
+</picture>
+
+If a T3 Code version changes its sidebar or routes so that the entry can't be added safely, nothing of it is added
+and the extras stay on the **Labs** page instead, below T3's own switches, exactly as before. The
+`status` command then doesn't list `settings-nav` under `features`, and `plan` says why (see
+[Troubleshooting](../../README.md#troubleshooting)). T3's own settings pages keep working either way.
 
 ## The switches
 
-| Switch                        | Default | Tab                     | Details                                                 |
-| ----------------------------- | ------- | ----------------------- | ------------------------------------------------------- |
-| Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)               |
-| Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)             |
-| Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                       |
-| Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)           |
-| Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-labs) |
-| Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart) |
+| Switch                        | Default | Tab                     | Details                                                     |
+| ----------------------------- | ------- | ----------------------- | ----------------------------------------------------------- |
+| Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)                   |
+| Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)                 |
+| Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                           |
+| Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)               |
+| Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings) |
+| Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart)     |
 
 ## How it behaves
 

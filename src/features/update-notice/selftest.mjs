@@ -296,7 +296,7 @@ export async function selfTestNotice(patchedSource, plan) {
     assert.equal(client.internals.getState().status, "restarting");
     report.push("indicator and dialog: ok");
 
-    // The Labs page's "v… available" asks for the dialog with a cancelable window event.
+    // The extras settings' "v… available" asks for the dialog with a cancelable window event.
     setState(available);
     const ask = new Event(OPEN_EVENT, { cancelable: true });
     let opened = false;
@@ -312,7 +312,7 @@ export async function selfTestNotice(patchedSource, plan) {
       "only one notice answers",
     );
     assert.match(patchedSource, new RegExp(`"openEvent":"${OPEN_EVENT}"`), "the event name is baked in");
-    report.push("opened from the Labs page: ok");
+    report.push("opened from the extras settings: ok");
 
     // A failed install is shown, and can be tried again.
     globalThis.fetch = async () => {

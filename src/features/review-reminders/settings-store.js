@@ -1,4 +1,4 @@
-// The choices of "Review reminders" (Settings > Labs > T3 Code Extras), shared by the sidebar and
+// The choices of "Review reminders" (Settings > T3 Code Extras), shared by the sidebar and
 // the Labs page. The on/off switch itself is the feature flag "review-reminders"
 // (src/client/feature-flags.js); these are the rest.
 //

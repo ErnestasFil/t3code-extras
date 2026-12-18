@@ -1,13 +1,15 @@
-// The "T3 Code Extras" part of Settings > Labs, running inside T3 Code. Injected with
-// Function.prototype.toString, so it must stay self-contained: T3's section, row and switch come in
-// through `getPage()` (found by locate.mjs), the switches through `flags` and the list of features
-// through `config` ({ switches: [{ id, title, description, available }], restart: { route,
-// available }, reviews, about, update, header }).
+// The "T3 Code Extras" settings (Settings > T3 Code Extras, or Settings > Labs), running inside T3 Code.
+// Injected with Function.prototype.toString, so it must stay self-contained: T3's section, row and
+// switch come in through `getPage()` (found by locate.mjs), the switches through `flags` and the list
+// of features through `config` ({ switches: [{ id, title, description, available }], restart:
+// { route, available }, reviews, about, update, header, page }).
 //
-// T3's settings sidebar has one Labs entry (a fixed route of T3's router), so the extras stay on that
-// page, below T3's own Labs switches: a header section (title, the t3code-extras build that patched
-// T3 Code with its GitHub and release notes links, a newer release when there is one, and a tab bar),
-// then the chosen tab's sections, all in T3's own section and row components:
+// The extras have their own entry in T3's settings sidebar, right under Labs (config.page, see
+// sidebar.mjs and Route below); where it couldn't be added to this T3 Code build they sit on the Labs
+// page, below T3's own Labs switches (Section). Either way: a header section (title, the
+// t3code-extras build that patched T3 Code with its GitHub and release notes links, a newer release
+// when there is one, and a tab bar), then the chosen tab's sections, all in T3's own section and row
+// components:
 //
 //   Overview       one switch per feature, each with a link to its tab
 //   Reviews        the Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one
@@ -329,7 +331,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       static getDerivedStateFromError() {
         return { failed: true };
       }
-      // An error hides this section; the rest of the Labs page keeps working.
+      // An error hides this section; the rest of the page keeps working.
       componentDidCatch(error) {
         console.warn("[t3code-extras settings]", error);
       }
@@ -1394,10 +1396,64 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
+  // ---------------------------------------------------------------- a page of their own
+  // config.page ({ path }), when Settings has a "T3 Code Extras" entry (sidebar.mjs): its route is
+  // drawn by the Labs route's component, wrapped by Route. The router's location is read from the
+  // window (T3's desktop app keeps it in the hash, a browser in the path); the route remounts its
+  // component on the way in and out, so this is read once per visit.
+  function onExtrasPage(location = globalThis.location) {
+    if (!config.page?.path || !location) return false;
+    try {
+      const hash = String(location.hash ?? "").split("#")[1] ?? "";
+      const path = hash.startsWith("/") ? hash.split("?")[0] : String(location.pathname ?? "");
+      return path === config.page.path || path.startsWith(`${config.page.path}/`);
+    } catch {
+      return false;
+    }
+  }
+
+  // The Labs route's component: the extras in T3's settings page container on their route, T3's
+  // Labs page (`Labs`, unchanged) everywhere else, and wherever anything is missing.
+  function Route(Labs, props) {
+    const { jsx, PageWrapper } = bindings();
+    if (!PageWrapper || !onExtrasPage()) return jsx(Labs, props ?? {});
+    return jsx(PageWrapper, { children: safely(Page, {}, "t3code-extras") });
+  }
+
+  // On the Labs page, when the extras have their own: one row leading there (only where T3's
+  // navigate hook was found; the sidebar entry is there either way).
+  function LabsLink() {
+    const { jsx, Section, Row, useNavigate } = bindings();
+    if (typeof useNavigate !== "function") return null;
+    const navigate = useNavigate();
+    const open = (event) => {
+      event?.preventDefault?.();
+      void Promise.resolve(navigate({ to: config.page.path })).catch(() => {});
+    };
+    return jsx(Section, {
+      id: `${SECTION_ID}-link`,
+      title: TITLE,
+      children: jsx(Row, {
+        title: "T3 Code Extras settings",
+        description: "Usage, Quick actions, Reviews and Updates have their own page in Settings.",
+        "data-t3code-extras-page-link": "",
+        control: jsx("button", {
+          type: "button",
+          className: "text-sm font-medium text-primary underline-offset-2 hover:underline",
+          onClick: open,
+          children: "Open \u203a",
+        }),
+      }),
+    });
+  }
+
   return {
-    Section: (props) => safely(Page, props),
+    Section: (props) => (config.page?.path ? safely(LabsLink, props, "link") : safely(Page, props)),
+    Route,
     internals: {
       Page,
+      onExtrasPage,
+      LabsLink,
       Extras,
       TabBar,
       TABS,

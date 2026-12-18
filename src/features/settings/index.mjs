@@ -1,13 +1,19 @@
-// Feature "settings": "T3 Code Extras" in T3 Code's Settings > Labs: a header with the version and
-// tabs (Overview with a switch per feature, Reviews, Quick actions, Usage, Updates). The switches are
-// those of src/client/feature-flags.js, which every feature already honours.
+// Feature "settings": the "T3 Code Extras" settings: a header with the version and tabs (Overview with
+// a switch per feature, Reviews, Quick actions, Usage, Updates). The switches are those of
+// src/client/feature-flags.js, which every feature already honours.
+//
+// They have a page of their own, Settings > T3 Code Extras, right under Labs, when "settings-route"
+// and "settings-nav" (sidebar.mjs) were applied: the Labs route's component (this chunk's export)
+// draws the page on that route, and the Labs page gets a row leading there. Otherwise they sit on the
+// Labs page below T3's own switches, as before.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { createSettingsClient } from "./client.js";
 import { createPicker } from "./picker.js";
 import { aboutInfo } from "./about.mjs";
-import { clientPrelude, planHeader, planSettings } from "./locate.mjs";
+import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate.mjs";
+import { EXTRAS_PATH, settingsNavFeature, settingsRouteFeature } from "./sidebar.mjs";
 import { selfTest } from "./selftest.mjs";
 import { OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
 import { build } from "../../build-info.mjs";
@@ -60,6 +66,9 @@ const isLabsChunk = (source) => source.includes("labs-warning-title");
 // `relPath`: where the chunk comes from, to check T3's section takes a titleAction (see planHeader).
 export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath } = {}) {
   const plan = planSettings(source);
+  // A page of its own: the sidebar entry was added (it was only added when this chunk can draw it).
+  const ownPage = built.includes("settings-nav");
+  const route = ownPage ? planLabsRoute(source) : null;
   const header = planHeader(source, plan.bindings.Section, { archive, relPath });
   const about = aboutInfo(buildInfo);
   const switches = SWITCHES.map(({ needs, ...item }) => ({
@@ -80,6 +89,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       about,
       update: { available: updateAvailable, openEvent: OPEN_EVENT },
       header: header.slot,
+      page: ownPage ? { path: EXTRAS_PATH } : null,
     },
     extraSources: [
       createReviewSettings.toString(),
@@ -89,20 +99,50 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
     ],
   });
   const at = afterImports(parseModule(source));
-  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
+  const code = applyEdits(source, [
+    ...plan.edits,
+    ...(route?.edits ?? []),
+    { start: at, end: at, text: prelude + (route?.declaration ?? "") },
+  ]);
   parseModule(code); // throws on a syntax error
-  const report = await selfTest(code, plan, switches, { restartAvailable, reviewsAvailable, about, updateAvailable });
+  const report = await selfTest(code, plan, switches, {
+    restartAvailable,
+    reviewsAvailable,
+    about,
+    updateAvailable,
+    route,
+  });
   report.push(
     header.slot === "titleAction"
       ? `header: ${about.label} after the title (T3's titleAction)`
       : `header: ${about.label} in the title (${header.reason})`,
   );
-  return { code, plan: { ...plan, header }, report };
+  report.push(
+    ownPage
+      ? `page: its own, Settings > T3 Code Extras (${EXTRAS_PATH}), and a row on the Labs page leading there`
+      : "page: on the Labs page (the Settings sidebar entry wasn't added)",
+  );
+  return { code, plan: { ...plan, header, route }, report };
 }
+
+// Whether the Labs chunk can draw a page of its own: the whole patch is built and self-tested as it
+// will be; throws when it can't. The sidebar entry is only added when it can.
+export async function checkLabsPage({ archive, built }) {
+  const relPath = findLabsChunk(archive);
+  const source = archive.readText(relPath);
+  if (!planSettings(source).bindings.PageWrapper)
+    throw new Error("locate: T3's settings page container isn't a module binding");
+  await buildSettingsPatch(source, { built: [...built, "settings-nav"], archive, relPath });
+}
+
+const findLabsChunk = (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk);
+
+export { settingsRouteFeature };
+export const settingsNavigationFeature = settingsNavFeature(checkLabsPage);
 
 export const settingsFeature = {
   id: "settings",
-  title: "T3 Code Extras switches in Settings > Labs",
-  findTarget: (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk),
+  title: "T3 Code Extras settings (Settings > T3 Code Extras, or Settings > Labs)",
+  findTarget: findLabsChunk,
   build: (source, { built, archive, relPath }) => buildSettingsPatch(source, { built, archive, relPath }),
 };

@@ -10,7 +10,7 @@ you click.
 
 ## Where to turn it on or off
 
-- Settings → Labs → T3 Code Extras → Updates tab → **Update notice**. It is on by default. While it is off, no update check is
+- Settings → T3 Code Extras → Updates tab → **Update notice**. It is on by default. While it is off, no update check is
   made at all.
 - **Restart T3 Code automatically**, in the same section, is off by default. See
   [Automatic restart](#automatic-restart).
@@ -40,10 +40,13 @@ Running the [install command](../../README.md#install) again also updates.
 T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch agent)
 re-applies the extras and shows a notification: restart T3 Code to load them.
 
-**Restart T3 Code automatically** (Settings → Labs → T3 Code Extras → Updates tab) does that restart for you, after a
+**Restart T3 Code automatically** (Settings → T3 Code Extras → Updates tab) does that restart for you, after a
 re-apply and after an update from the sidebar.
 
-<img src="../images/extras-settings-restart.png" width="600" alt="T3 Code Extras section in Labs with the Restart T3 Code automatically switch">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dark.png">
+  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab of the T3 Code Extras settings, with the Restart T3 Code automatically switch">
+</picture>
 
 How it behaves:
 

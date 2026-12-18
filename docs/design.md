@@ -117,7 +117,7 @@ Colour is never the only signal: pair it with text (a time, "overdue", a count) 
 ## Settings
 
 Every setting of the extras is in the T3 Code Extras page of T3's Settings (see
-[Labs settings](features/labs-settings.md)), in a tab per feature, built from T3's `Section`, `Row` and `Switch`:
+[Extras settings](features/labs-settings.md)), in a tab per feature, built from T3's `Section`, `Row` and `Switch`:
 
 - A new feature gets a switch on the Overview tab and on its own tab (the same setting), plus its options on its
   tab. A change applies right away, without a restart.
