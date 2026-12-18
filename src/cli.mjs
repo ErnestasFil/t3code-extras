@@ -86,6 +86,25 @@ async function forEachApp(apps, work, log) {
   return failed ? 1 : 0;
 }
 
+// The notification after the launch agent applied the extras (status "applied"), or null.
+// `restart` is what afterApply did; a restart or a give-up has notified already.
+//
+// T3 Code still running when the patch lands (`running`: it was found after the new archive was in
+// place) runs the old, unpatched code: also when it was (re)opened while the patch was being
+// written, e.g. right after T3 updated itself. That always gets a clear "restart" notification,
+// since nothing else tells the user (the running app has no extras to show it). Otherwise only an
+// update or a skipped feature is worth telling.
+export function appliedNotice({ running, updated, skipped = [], version }, restart) {
+  if (restart === "restart" || restart === "give-up") return null;
+  if (running)
+    return `T3 Code Extras is ready: restart T3 Code to load it.${
+      restart === "wait" ? " It restarts by itself once you are idle." : ""
+    }`;
+  if (updated || skipped.length)
+    return `Re-applied to T3 Code ${version}.${skipped.length ? " Some features were skipped (see apply.log)." : ""}`;
+  return null;
+}
+
 function applyAll(apps, { auto }) {
   // The launch agent logs to a file: lines get a time, and it stays quiet when nothing changed.
   const log = (line) => console.log(auto ? `[${timestamp()}] ${line}` : line);
@@ -104,14 +123,8 @@ function applyAll(apps, { auto }) {
       if (result.status === "applied") {
         log(`${app.name} ${result.version}: applied ${result.built.map((b) => b.feature.id).join(", ")}`);
         if (result.running && restart !== "restart") log(`${app.name} is running: restart it to load the changes.`);
-        // A restart or a give-up has notified already.
-        if (auto && (result.updated || result.skipped.length) && (restart === "none" || restart === "wait"))
-          macos.notify(
-            "T3 Code Extras",
-            `${app.name} ${result.version}: re-applied. ${
-              restart === "wait" ? "T3 Code restarts by itself once it is idle." : "Restart T3 Code to load it."
-            }`,
-          );
+        const notice = auto ? appliedNotice(result, restart) : null;
+        if (notice) macos.notify("T3 Code Extras", notice);
       } else if (!auto) log(`${app.name}${result.version ? ` ${result.version}` : ""}: already up to date.`);
       return true;
     },

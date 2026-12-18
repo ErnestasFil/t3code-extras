@@ -2,6 +2,12 @@
 // app.asar, which drops the patches; launchd starts `t3code-extras apply --auto` when the archive
 // changes (WatchPaths), at login (RunAtLoad), and every two minutes as a safety net, because
 // WatchPaths can miss a bundle that is swapped while the Mac is asleep or before login.
+//
+// It runs at normal priority (ProcessType Standard, no LowPriorityIO). As a Background job macOS
+// keeps it on the efficiency cores with throttled disk access, and the re-apply after an update took
+// minutes instead of seconds: long enough for the user to reopen T3 Code before the patch landed,
+// and get the unpatched app. The regular two-minute check stays cheap at any priority: it compares
+// the bundle with the last apply and exits without reading the archive (see apply in patcher.mjs).
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "./fs.mjs";
 import os from "node:os";
@@ -45,8 +51,7 @@ export function plistXml({ runtime, runAsNode, script, watchPaths, logFile }) {
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>120</integer>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>ProcessType</key>${string("Background")}
-  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key>${string("Standard")}
   <key>StandardOutPath</key>${string(logFile)}
   <key>StandardErrorPath</key>${string(logFile)}
 </dict>

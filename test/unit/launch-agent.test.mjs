@@ -24,6 +24,9 @@ test("the launch agent runs apply --auto on archive changes, at login and every 
   assert.equal(plist.EnvironmentVariables.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(plist.RunAtLoad, true);
   assert.equal(plist.StartInterval, 120);
+  // Background would confine a re-apply to the efficiency cores and throttled disk access (minutes).
+  assert.equal(plist.ProcessType, "Standard");
+  assert.equal(plist.LowPriorityIO, undefined);
 });
 
 test("isLoaded tells loaded, not loaded and unknown apart", () => {

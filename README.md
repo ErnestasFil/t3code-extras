@@ -127,8 +127,13 @@ logged in `~/.t3code-extras/apply.log`.
 <details>
 <summary><b>T3 Code updated and the extras are gone</b></summary>
 
-They are re-applied automatically within a couple of minutes, and you get a notification. Restart T3 Code, or turn
-on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras → Updates to have it done for you.
+They are re-applied automatically, usually within half a minute of the update. If T3 Code is open (also when you
+reopened it while they were being re-applied), you get the notification "T3 Code Extras is ready: restart T3 Code
+to load it". Restart T3 Code, or turn on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras →
+Updates to have it done for you. `status` says `running old code: restart it` until you do.
+
+If re-applying takes minutes (see the times in `~/.t3code-extras/apply.log`), the background job may still have
+an older low-priority setting: run the install command again, which rewrites and reloads it.
 
 </details>
 

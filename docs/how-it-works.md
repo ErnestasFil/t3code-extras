@@ -12,6 +12,11 @@
 - T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch
   agent) re-applies the extras and shows a notification: restart T3 Code to load them. **Restart T3 Code
   automatically** can do that restart for you; see [Automatic restart](features/update-notice.md#automatic-restart).
+- The job starts as soon as the app's files change and runs at normal priority, so the extras are back within
+  about half a minute of an update. If T3 Code was open, or you reopened it while the extras were being
+  re-applied, it still runs the code without them: the notification "T3 Code Extras is ready: restart T3 Code to
+  load it" says so. Between updates the job only checks every two minutes whether the app changed; that check
+  doesn't read the app's files and finishes at once.
 
 ## Safety
 
