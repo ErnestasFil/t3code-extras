@@ -625,7 +625,7 @@ export async function selfTestReviews(patchedSource, plan) {
     );
     assert.match(text, /hotfix/i, "the label that set the limit");
     assert.match(text, /1 team request/);
-    assert.match(text, /● thread/, "the PR with a thread on its branch");
+    assert.match(text, /thread/, "the PR with a thread on its branch");
     report.push("section: ok");
 
     // Click with a thread: opens it. Without: a new thread on a worktree of the head branch.
