@@ -1,0 +1,49 @@
+name: PR rules
+
+# Checks every pull request against the rules in CONTRIBUTING.md (scripts/pr-rules.mjs): title,
+# description, screenshots, docs with code, no AI attribution. Runs again when the title, the
+# description or the labels change.
+#
+# Safe for pull requests from forks: `pull_request` (never `pull_request_target` or
+# `workflow_run`), so a fork's run waits for the maintainer's approval like every other workflow,
+# and the token can only read. The check itself is the base branch's copy of the script, so a pull
+# request can't change the rules it is checked against.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    name: PR rules
+    runs-on: ubuntu-latest
+    steps:
+      # The merge commit and its parents: HEAD^1 is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Use the base branch's rules
+        run: |
+          if git cat-file -e HEAD^1:scripts/pr-rules.mjs 2>/dev/null; then
+            git checkout HEAD^1 -- scripts/pr-rules.mjs
+          else
+            echo "::notice::The base branch has no scripts/pr-rules.mjs yet: using this pull request's copy."
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # No `npm ci`: the script has no dependencies. Title, description, labels, files and commits
+      # come from the GitHub API, so a re-run sees the current ones.
+      - name: Check the pull request
+        run: node scripts/pr-rules.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

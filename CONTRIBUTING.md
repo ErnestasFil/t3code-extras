@@ -7,8 +7,8 @@ problems: see [SECURITY.md](SECURITY.md). Pull requests are welcome too; this pa
 
 1. Fork the repository and create a branch from `main`.
 2. Open a pull request against `main`. Fill in the template.
-3. CI (lint and unit tests on Node 22 and 24) runs on a pull request from a fork only after the maintainer approves
-   the run.
+3. CI checks it: lint and unit tests on Node 22 and 24, and the [pull request rules](#pull-request-rules). CI,
+   including the PR rules check, runs on a fork PR only after the maintainer approves it.
 4. Only the maintainer merges, always as a squash merge. Releases are made by the maintainer from `main`; don't
    change the version in `package.json`.
 
@@ -22,12 +22,14 @@ Needs Node.js 22 or newer (`engines` in `package.json`; CI tests 22 and 24) and 
 
 ```sh
 npm ci
-npm run lint      # Prettier, also for Markdown and YAML
+npm run lint      # Prettier (also Markdown and YAML) and the design lint
 npm test          # unit tests, no T3 Code needed (this is what CI runs, with lint)
 npm run test:app  # every feature against a real, unpatched T3 Code archive (read only)
 ```
 
-`npm run lint` must pass: fix it with `npx prettier --write .`.
+`npm run lint` must pass: fix formatting with `npx prettier --write .`. The design lint
+(`scripts/design-lint.mjs`) fails on Unicode glyphs used as icons in `src/features` (see
+[Icons](docs/design.md#icons)).
 
 **App tests.** CI has no T3 Code, so run `npm run test:app` yourself for anything that touches a patch site or the
 code injected into T3 Code. It locates, builds and self-tests every feature against an original `app.asar` and
@@ -79,17 +81,40 @@ pattern of the existing features (`src/features/*/locate.mjs`, `selftest.mjs`, `
 
 UI changes follow the [design guidelines](docs/design.md).
 
-## Commits, titles and docs
+## Pull request rules
 
-- **Pull request title** = the line in the release notes (the squash commit's subject). Start with the area, then
-  say what changes for the user, in plain words, sentence case, no full stop:
-  - `Reviews: a clear chevron shows whether a section is open or collapsed`
-  - `Labs: tabs per feature; a new thread provider per repository`
-  - `Usage: work on T3 Code 0.1.11 to 0.1.17`
-  - `Docs: …`, `CI: …`
-- **Docs with the code.** A new or changed feature updates its page in `docs/features/<feature>.md` (and the
-  README's feature table or settings when they change). Privacy-relevant changes update
-  [How it works](docs/how-it-works.md).
-- **Screenshots** of every visible change, in both the light and the dark theme. Don't show private data
-  (account names, repositories, prompts, tokens).
+The "PR rules" check (`scripts/pr-rules.mjs`, run by `.github/workflows/pr-rules.yml`) checks every pull request
+against the rules marked **(checked)** and runs again when the title, the description or the labels change. It
+lists each failed rule and how to fix it in the job summary. Run it before opening a pull request:
+
+```sh
+node scripts/pr-rules.mjs --title "Reviews: …" --body-file description.md   # compares with origin/main
+```
+
+- **Title (checked)** = the line in the release notes (the squash commit's subject): `Area: what changes for the
+user`, in plain words.
+  - The area is one of `Reviews`, `Labs`, `Usage`, `Quick actions`, `Updates`, `Settings`, `Install`,
+    `Patcher`, `Docs`, `README`, `CI`, `Release`, `Security`. A new area goes in `AREAS` in
+    `scripts/pr-rules.mjs` and in this list.
+  - Sentence case after the colon (not Title Case; names and acronyms keep their capitals), no full stop at the
+    end, at most 90 characters.
+  - `Reviews: a clear chevron shows whether a section is open or collapsed`,
+    `Labs: tabs per feature; a new thread provider per repository`, `Usage: work on T3 Code 0.1.11 to 0.1.17`.
+- **Description (checked)**: the template's sections `## What and why`, `## How it was tested` and
+  `## Checklist` are there, and What and why says what changes and why. The template's comments may stay.
+- **Docs with the code (checked)**: a change under `src/features/<feature>/` also changes the feature's page in
+  `docs/features/` or the README (its feature table or settings). When nothing a user sees or reads changed, the
+  maintainer adds the `no-docs-needed` label (only the maintainer can set labels). Privacy-relevant changes
+  update [How it works](docs/how-it-works.md).
+- **Screenshots (checked)** of every visible change, in the light and the dark theme: when UI code changed
+  (`src/features/*/client.js`, `views.js` or `picker.js`), both columns of the Light | Dark table hold an image or
+  a link. "Not updated" doesn't count. An image in `docs/images/` that shows what changed is updated in the same
+  pull request (the check reminds you; it can't tell which image shows what).
+- **Fake data only** in screenshots: made-up repositories, pull requests, accounts, provider names and paths,
+  never real personal or work data. Use a throwaway T3 Code profile with demo projects, or edit the page's text
+  in the developer tools before taking the screenshot.
+- **No AI attribution (checked)**: no `Co-Authored-By:` trailer that names an AI tool (Claude, Codex, Copilot, …)
+  and no "Generated with …" line, in the description or in any commit of the pull request. Using such tools is
+  fine; the maintainer doesn't want these lines in this repository.
+- **UI code** follows the [design guidelines](docs/design.md); the design lint in `npm run lint` checks the icons.
 - **Comments** explain why, not what. No commented-out code, no debugging `console.log`.
