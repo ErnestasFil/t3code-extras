@@ -16,6 +16,7 @@ import {
   withStorage,
 } from "../../src/features/settings/selftest.mjs";
 import { elements } from "../../src/features/review-reminders/selftest.mjs";
+import { createPicker } from "../../src/features/settings/picker.js";
 
 // The feature switches on the Overview tab.
 const overviewRows = (client) =>
@@ -328,11 +329,11 @@ test("the restart row warns when it restarts but the background job that restart
   });
 });
 
-test("working hours editor: a time zone and a field per day, errors shown as typed, reset", async () => {
+test("working hours editor: a searchable time zone, a switch and time pickers per day, errors, reset", async () => {
   const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
   withStorage((storage) => {
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
-    const { HoursEditor, effectiveHours, editHours } = client.internals;
+    const { HoursEditor, effectiveHours, editHours, getDraft } = client.internals;
     const base = effectiveHours({ hours: null }, { hours: { found: false } });
     assert.equal(base.source, "default");
     assert.equal(base.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone, "the system's zone by default");
@@ -344,27 +345,103 @@ test("working hours editor: a time zone and a field per day, errors shown as typ
       }
       return out;
     };
-    let editor = all(HoursEditor({ base, vscodeFound: false }));
-    assert.equal(editor.filter((e) => e.type === "input").length, 7, "Mon–Sun");
-    const select = editor.find((e) => e.type === "select");
-    assert.ok(select.props.children.some((o) => o.props.value === "UTC"));
-    const reset = editor.find((e) => e.type === "button");
-    assert.equal(reset.props.children, "Reset to default");
-    assert.equal(reset.props.disabled, true, "nothing to reset");
-    editor
-      .find((e) => e.props["aria-label"] === "Saturday working hours")
-      .props.onChange({ target: { value: "10:00-" } });
-    editor = all(HoursEditor({ base, vscodeFound: true }));
-    assert.match(editor.find((e) => e.props.role === "alert").props.children, /Saturday: "10:00-" is not a time range/);
-    assert.equal(editor.find((e) => e.type === "button").props.children, "Reset to Worky's settings");
-    assert.equal(editor.find((e) => e.type === "button").props.disabled, false);
-    editHours(base, "saturday", "10:00-14:00");
-    const saved = JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
-    assert.equal(saved.workingHours.saturday, "10:00-14:00");
-    assert.equal(saved.workingHours.monday, "09:00-17:00");
+    const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+    const render = (vscodeFound = false) => all(HoursEditor({ base, vscodeFound }));
+    const time = (editor, key) => editor.find((e) => e.props["data-t3code-extras-hours-time"] === key);
+    const action = (editor, key) => editor.find((e) => e.props["data-t3code-extras-hours-action"] === key);
+    const daySwitch = (editor, name) => editor.find((e) => e.props["aria-label"] === `${name}: a working day`);
+
+    let editor = render();
+    assert.equal(editor.filter((e) => e.type === "select" || e.type === "input").length, 0, "no native fields");
+    assert.equal(editor.filter((e) => e.props["data-t3code-extras-hours-day"]).length, 7, "Mon–Sun");
+    assert.equal(daySwitch(editor, "Monday").props.checked, true);
+    assert.equal(daySwitch(editor, "Saturday").props.checked, false, "a day off is switched off");
+    assert.equal(time(editor, "monday:0:start").props.value, "09:00");
+    assert.equal(time(editor, "monday:0:end").props.value, "17:00");
+    assert.equal(time(editor, "saturday:0:start"), undefined, "no times on a day off");
+    assert.equal(action(editor, "reset").props.children, "Reset to default");
+    assert.equal(action(editor, "reset").props.disabled, true, "nothing to reset");
+    assert.equal(action(editor, "copy-monday").props.disabled, true, "Tue–Fri are already like Monday");
+
+    // The time zone: the searchable picker, this Mac's zone pinned first, offsets, spaces for "_".
+    const zone = editor.find((e) => e.props["data-t3code-extras-hours-time-zone"] !== undefined);
+    assert.equal(zone.props.value, base.timeZone);
+    const here = zone.props.options[0];
+    assert.equal(here.value, base.timeZone);
+    assert.equal(here.label, `${base.timeZone} (this Mac)`);
+    const { filterOptions, itemsOf } = createPicker();
+    const found = itemsOf(filterOptions(zone.props.options, "new york")).map((item) => item.value);
+    assert.ok(found.includes("America/New_York"), "found with a space for the underscore");
+    const tokyo = itemsOf(zone.props.options).find((item) => item.value === "Asia/Tokyo");
+    assert.equal(tokyo.hint, "UTC+9");
+    assert.equal(tokyo.groupOf.group, "Asia", "under its region");
+    assert.ok(itemsOf(filterOptions(zone.props.options, "utc+9")).some((item) => item.value === "Asia/Tokyo"));
+    zone.props.onChange("Asia/Tokyo");
+    assert.equal(saved().timeZone, "Asia/Tokyo");
+
+    // Times: 15-minute steps, the end with the range's length; an end before the start is an error.
+    const end = time(render(), "monday:0:end");
+    assert.equal(end.props.options.length, 96, "00:15 … 24:00");
+    assert.equal(end.props.options.find((o) => o.value === "17:30").hint, "8h 30m");
+    daySwitch(render(), "Saturday").props.onCheckedChange(true);
+    assert.equal(saved().workingHours.saturday, "09:00-17:00", "switched on: a working day");
+    time(render(), "saturday:0:end").props.onChange("13:00");
+    assert.equal(saved().workingHours.saturday, "09:00-13:00");
+    time(render(), "saturday:0:start").props.onChange("14:00");
+    editor = render(true);
+    assert.match(
+      editor.find((e) => e.props.role === "alert").props.children,
+      /Saturday ends at 13:00, which isn't after 14:00/,
+    );
+    assert.equal(time(editor, "saturday:0:end").props.invalid, true, "the end shows it");
+    assert.equal(saved().workingHours.saturday, "09:00-13:00", "not saved while invalid");
+    assert.equal(action(editor, "reset").props.children, "Reset to Worky's settings");
+    time(editor, "saturday:0:start").props.onChange("10:00");
+    assert.deepEqual(getDraft().errors, {});
+    daySwitch(render(), "Saturday").props.onCheckedChange(false);
+    assert.equal(saved().workingHours.saturday, "", "off: empty, as in Worky");
+    daySwitch(render(), "Saturday").props.onCheckedChange(true);
+    assert.equal(saved().workingHours.saturday, "10:00-13:00", "on again: the hours it had");
+
+    // More hours in a day, and removing them; Worky's text with two ranges.
+    action(
+      render()
+        .filter((e) => e.props["data-t3code-extras-hours-day"] === "monday")
+        .flatMap((e) => all(e)),
+      "add",
+    ).props.onClick();
+    assert.equal(saved().workingHours.monday, "09:00-17:00, 18:00-19:00");
+    editor = render();
+    assert.ok(time(editor, "monday:1:start"));
+    action(editor, "copy-monday").props.onClick();
+    assert.equal(saved().workingHours.friday, "09:00-17:00, 18:00-19:00", "Monday copied to Tue–Fri");
+    assert.equal(saved().workingHours.saturday, "10:00-13:00", "not to the weekend");
+    action(
+      render()
+        .filter((e) => e.props["data-t3code-extras-hours-day"] === "monday")
+        .flatMap((e) => all(e)),
+      "remove:1",
+    ).props.onClick();
+    assert.equal(saved().workingHours.monday, "09:00-17:00");
+
     for (const day of ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]) editHours(base, day, "");
-    assert.match(client.internals.getDraft().errors.all, /Every day is a day off/);
+    assert.match(getDraft().errors.all, /Every day is a day off/);
     editHours(base, "sunday", "08:00-24:00");
-    assert.deepEqual(client.internals.getDraft().errors, {});
+    assert.deepEqual(getDraft().errors, {});
   });
+});
+
+test("working hours choices: a saved time between the steps is kept, offsets read like UTC+5:30", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const { timeOptions, utcOffset, rangesOf } = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+  const starts = timeOptions("start", "08:50", "08:50").map((o) => o.value);
+  assert.equal(starts[0], "00:00");
+  assert.equal(starts.at(-1), "23:45");
+  assert.deepEqual(starts.slice(35, 37), ["08:45", "08:50"], "in its place");
+  assert.equal(utcOffset("Asia/Kolkata"), "UTC+5:30");
+  assert.equal(utcOffset("UTC"), "UTC");
+  assert.deepEqual(rangesOf("9:00-12:00, 13:00-17:00"), [
+    { start: "09:00", end: "12:00" },
+    { start: "13:00", end: "17:00" },
+  ]);
 });

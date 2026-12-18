@@ -32,12 +32,13 @@
 //
 // The Reviews options (config.reviews: { available, route }): `reviewSettings`
 // (review-reminders/settings-store.js) keeps them, `reviewViews` (views.js) draws the timer style
-// previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working hours typed in.
+// previews exactly as the sidebar does, `reviewRules` (rules.js) checks the working hours picked.
 // The projects found and where the working hours come from are asked from the review service in
 // T3's main process.
 //
-// `picker` (picker.js): the dropdown of the many-choice settings (New thread provider), which looks
-// like T3's own select and has a search field. Without it, those settings are native selects.
+// `picker` (picker.js): the dropdown of the many-choice settings (New thread provider, the working
+// hours' time zone and times), which looks like T3's own select and has a search field. Without
+// it, those settings are native selects.
 export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules, picker) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
@@ -477,10 +478,44 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     for (const listener of [...draftListeners]) listener();
   }
 
+  // ---- the editor's values: a day is Worky's text ("09:00-12:00, 13:00-17:00", empty: a day off),
+  // edited as ranges of two clock times each.
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const clockOf = (minutes) => `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
+  const minutesOf = (clock) => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(clock ?? "").trim());
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+  };
+  // "9:00" as "09:00"; anything else as it is.
+  const tidyClock = (clock) =>
+    Number.isNaN(minutesOf(clock)) ? String(clock ?? "").trim() : clockOf(minutesOf(clock));
+
+  // A day's text as its ranges [{ start, end }], as written: not checked (an end before its start
+  // stays, so the editor can show it).
+  function rangesOf(text) {
+    return String(text ?? "")
+      .split(",")
+      .map((part) => /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/.exec(part))
+      .filter(Boolean)
+      .map((match) => ({ start: tidyClock(match[1]), end: tidyClock(match[2]) }));
+  }
+  // What a working day shows: its ranges, or the default day's where none can be read.
+  const shownRanges = (text) => {
+    const ranges = rangesOf(text);
+    return ranges.length ? ranges : rangesOf(reviewRules.DEFAULT_HOURS.monday);
+  };
+  const textOfRanges = (ranges) => ranges.map((range) => `${range.start}-${range.end}`).join(", ");
+  const endsBeforeStart = (range) => !(minutesOf(range.end) > minutesOf(range.start));
+
   function validateHours({ timeZone, workingHours }) {
     const errors = {};
     if (!isTimeZone(timeZone)) errors.timeZone = `"${timeZone}" is not a time zone`;
     WEEKDAYS.forEach((day, i) => {
+      const backwards = rangesOf(workingHours[day]).find(endsBeforeStart);
+      if (backwards) {
+        errors[day] = `${DAY_NAMES[i]} ends at ${backwards.end}, which isn't after ${backwards.start}`;
+        return;
+      }
       try {
         reviewRules.parseRanges(workingHours[day]);
       } catch (error) {
@@ -492,12 +527,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     return errors;
   }
 
-  function editHours(base, field, value) {
+  // Changes some fields at once ({ timeZone?, [day]? }); saved when every field is valid.
+  function editHoursMany(base, changes) {
     const current = hoursDraft ?? { timeZone: base.timeZone, workingHours: { ...base.workingHours } };
-    const next =
-      field === "timeZone"
-        ? { ...current, timeZone: value }
-        : { ...current, workingHours: { ...current.workingHours, [field]: value } };
+    const { timeZone = current.timeZone, ...days } = changes;
+    const next = { timeZone, workingHours: { ...current.workingHours, ...days } };
     const errors = validateHours(next);
     setDraft({ ...next, errors });
     if (Object.keys(errors).length === 0) {
@@ -510,6 +544,44 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       syncRestartHours();
     }
   }
+  const editHours = (base, field, value) => editHoursMany(base, { [field]: value });
+  const hoursNow = (base) => (hoursDraft ?? base).workingHours;
+
+  // A day switched off keeps its hours here, so switching it on again brings them back.
+  const offHours = {};
+  function switchDay(base, day, on) {
+    const text = hoursNow(base)[day];
+    if (on) return editHours(base, day, offHours[day] || reviewRules.DEFAULT_HOURS.monday);
+    if (text.trim()) offHours[day] = text;
+    editHours(base, day, "");
+  }
+  function editRange(base, day, index, key, clock) {
+    const ranges = shownRanges(hoursNow(base)[day]);
+    if (!ranges[index]) return;
+    ranges[index] = { ...ranges[index], [key]: clock };
+    editHours(base, day, textOfRanges(ranges));
+  }
+  // More hours after the day's last range (a break of an hour, then an hour), if the day has room.
+  function nextRange(ranges) {
+    const last = minutesOf(ranges.at(-1)?.end);
+    if (Number.isNaN(last) || last + 75 > 24 * 60) return null;
+    const start = last + 60;
+    return { start: clockOf(start), end: clockOf(Math.min(start + 60, 24 * 60)) };
+  }
+  function addRange(base, day) {
+    const ranges = shownRanges(hoursNow(base)[day]);
+    const more = nextRange(ranges);
+    if (more) editHours(base, day, textOfRanges([...ranges, more]));
+  }
+  function removeRange(base, day, index) {
+    const ranges = shownRanges(hoursNow(base)[day]);
+    if (ranges.length > 1) editHours(base, day, textOfRanges(ranges.filter((_, i) => i !== index)));
+  }
+  const COPY_TO = ["tuesday", "wednesday", "thursday", "friday"];
+  function copyMonday(base) {
+    const monday = hoursNow(base).monday;
+    editHoursMany(base, Object.fromEntries(COPY_TO.map((day) => [day, monday])));
+  }
 
   function resetHours() {
     setDraft(null);
@@ -517,89 +589,293 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     syncRestartHours();
   }
 
-  function zoneChoices(current) {
+  // ---- the choices: time zones with their UTC offset now, clock times in 15-minute steps
+  // "UTC+2", "UTC-3:30", "UTC" (from Intl's "GMT+2"); "" where Intl can't say. Offsets change
+  // with daylight saving time, so they are worked out again every hour.
+  let offsets = { hour: -1, zones: new Map() };
+  function utcOffset(zone, now = Date.now()) {
+    const hour = Math.floor(now / 3600000);
+    if (offsets.hour !== hour) offsets = { hour, zones: new Map() };
+    if (!offsets.zones.has(zone)) {
+      let text = "";
+      try {
+        const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "shortOffset" })
+          .formatToParts(new Date(now))
+          .find((part) => part.type === "timeZoneName")?.value;
+        const match = /^(?:GMT|UTC)([+-]\d{1,2}(?::\d{2})?)?$/.exec(String(name ?? ""));
+        if (match) text = /^[+-]0?0?(?::00)?$/.test(match[1] ?? "") ? "UTC" : `UTC${match[1]}`;
+      } catch {
+        text = "";
+      }
+      offsets.zones.set(zone, text);
+    }
+    return offsets.zones.get(zone);
+  }
+
+  // The picker's options: this Mac's zone first, UTC, a saved zone Intl doesn't list, then every
+  // zone under its region ("Europe", "America", …). A zone is found by its name with spaces for
+  // the underscores ("new york"), its region, or its offset ("utc+2").
+  let zoneCache = { key: null, options: [] };
+  function zoneOptions(current) {
+    const here = systemZone();
+    const key = `${here}\0${current}\0${Math.floor(Date.now() / 3600000)}`;
+    if (zoneCache.key === key) return zoneCache.options;
     let zones = [];
     try {
       zones = Intl.supportedValuesOf?.("timeZone") ?? [];
     } catch {
       zones = [];
     }
-    return [...new Set([systemZone(), "UTC", current, ...zones].filter(Boolean))].sort((a, b) =>
-      a === systemZone() ? -1 : b === systemZone() ? 1 : a.localeCompare(b),
+    const spaced = (zone) => zone.replaceAll("_", " ");
+    const item = (zone, label) => {
+      const offset = utcOffset(zone);
+      const name = zone === here ? `${zone} (this Mac)` : zone;
+      return {
+        value: zone,
+        label,
+        display: offset ? `${name} · ${offset}` : name,
+        hint: offset || undefined,
+        keywords: [zone, spaced(zone), offset].filter(Boolean),
+      };
+    };
+    const top = [...new Set([here, "UTC", current].filter((zone) => isTimeZone(zone)))].filter(
+      (zone) => zone === here || zone === "UTC" || !zones.includes(zone),
     );
+    const regions = new Map();
+    for (const zone of [...zones].sort((a, b) => a.localeCompare(b))) {
+      const at = zone.indexOf("/");
+      if (at < 0) {
+        if (!top.includes(zone)) top.push(zone);
+        continue;
+      }
+      const region = zone.slice(0, at);
+      if (!regions.has(region)) regions.set(region, []);
+      regions.get(region).push(item(zone, spaced(zone.slice(at + 1)).replaceAll("/", " / ")));
+    }
+    const options = [
+      ...top.map((zone) => item(zone, zone === here ? `${zone} (this Mac)` : zone)),
+      ...[...regions].map(([region, items]) => ({ group: region, items })),
+    ];
+    zoneCache = { key, options };
+    return options;
   }
 
+  const TIME_STEP = 15;
+  const lengthText = (minutes) =>
+    minutes < 60 ? `${minutes}m` : minutes % 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${minutes / 60}h`;
+  // Start times 00:00–23:45, end times 00:15–24:00, each with how long the range would be; a saved
+  // time between the steps (08:50) is kept in its place.
+  function timeOptions(kind, value, start) {
+    const from = kind === "start" ? 0 : TIME_STEP;
+    const to = kind === "start" ? 24 * 60 - TIME_STEP : 24 * 60;
+    const minutes = [];
+    for (let m = from; m <= to; m += TIME_STEP) minutes.push(m);
+    const own = minutesOf(value);
+    if (!Number.isNaN(own) && own >= 0 && own <= 24 * 60 && !minutes.includes(own)) {
+      minutes.push(own);
+      minutes.sort((a, b) => a - b);
+    }
+    const startMinutes = minutesOf(start);
+    return minutes.map((m) => {
+      const clock = clockOf(m);
+      const length = kind === "end" && m > startMinutes ? lengthText(m - startMinutes) : null;
+      return { value: clock, label: clock, hint: length ?? undefined, keywords: [clock.replace(":", "")] };
+    });
+  }
+
+  function lineIcon(jsx, paths) {
+    return jsx("svg", {
+      viewBox: "0 0 24 24",
+      width: 14,
+      height: 14,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": true,
+      children: paths.map((d) => jsx("path", { d }, d)),
+    });
+  }
+  const PLUS = ["M12 5v14", "M5 12h14"];
+  const CROSS = ["M18 6 6 18", "M6 6l12 12"];
+
   function HoursEditor({ base, vscodeFound }) {
-    const { React, jsx, jsxs } = bindings();
+    const { React, jsx, jsxs, Switch, scopedSwitch } = bindings();
     const draft = React.useSyncExternalStore(subscribeDraft, getDraft, getDraft);
     const values = draft ?? { timeZone: base.timeZone, workingHours: base.workingHours, errors: {} };
     const errors = values.errors ?? {};
     const messages = [errors.timeZone, ...WEEKDAYS.map((day) => errors[day]), errors.all].filter(Boolean);
-    const field = (key, label, input) =>
-      jsxs(
-        "label",
+    const iconButton = (key, label, paths, onClick, disabled = false) =>
+      jsx(
+        "button",
         {
-          className: `t3x-rr-hours-field${errors[key] ? " t3x-rr-hours-bad" : ""}`,
-          children: [jsx("span", { children: label }), input],
+          type: "button",
+          className: "t3x-rr-ibtn",
+          title: label,
+          "aria-label": label,
+          disabled,
+          onClick,
+          "data-t3code-extras-hours-action": key,
+          children: lineIcon(jsx, paths),
         },
         key,
       );
+    const clock = (day, name, index, kind, range, invalid) =>
+      dropdown({
+        value: range[kind],
+        options: timeOptions(kind, range[kind], range.start),
+        onChange: (picked) => editRange(base, day, index, kind, picked),
+        label: `${name}: ${kind === "start" ? "from" : "to"}`,
+        title: `${name}: ${kind === "start" ? "from" : "to"}`,
+        placeholder: "Type a time…",
+        empty: "No such time",
+        invalid,
+        minWidth: kind === "end" ? 150 : 120,
+        className: "t3x-rr-clock",
+        "data-t3code-extras-hours-time": `${day}:${index}:${kind}`,
+      });
+
+    function dayRow(day, i) {
+      const name = DAY_NAMES[i];
+      const text = values.workingHours[day];
+      const on = text.trim() !== "";
+      const ranges = shownRanges(text);
+      const more = nextRange(ranges);
+      const hours = on
+        ? jsx("div", {
+            className: "t3x-rr-ranges",
+            children: ranges.map((range, index) =>
+              jsxs(
+                "div",
+                {
+                  className: "t3x-rr-range",
+                  children: [
+                    jsxs(
+                      "span",
+                      {
+                        className: "t3x-rr-span",
+                        children: [
+                          clock(day, name, index, "start", range, false),
+                          jsx("span", { className: "t3x-rr-to", children: "to" }),
+                          clock(day, name, index, "end", range, endsBeforeStart(range)),
+                        ],
+                      },
+                      "span",
+                    ),
+                    ranges.length > 1
+                      ? iconButton(`remove:${index}`, `${name}: remove ${range.start}–${range.end}`, CROSS, () =>
+                          removeRange(base, day, index),
+                        )
+                      : null,
+                    index === ranges.length - 1
+                      ? iconButton(
+                          "add",
+                          more ? `${name}: add more hours` : `${name}: no room for more hours`,
+                          PLUS,
+                          () => addRange(base, day),
+                          !more,
+                        )
+                      : null,
+                  ],
+                },
+                `range:${index}`,
+              ),
+            ),
+          })
+        : jsx("span", { className: "t3x-rr-dayoff", children: "Day off" });
+      return jsxs(
+        "div",
+        {
+          className: `t3x-rr-day${on ? "" : " t3x-rr-day-off"}${errors[day] ? " t3x-rr-day-bad" : ""}`,
+          role: "group",
+          "aria-label": name,
+          "data-t3code-extras-hours-day": day,
+          children: [
+            jsx("span", {
+              className: "t3x-rr-day-sw",
+              children: jsx(Switch, {
+                ...(scopedSwitch ? { settingKeys: [] } : {}),
+                checked: on,
+                onCheckedChange: (checked) => switchDay(base, day, checked),
+                "aria-label": `${name}: a working day`,
+              }),
+            }),
+            jsx("span", { className: "t3x-rr-day-name", children: name }),
+            hours,
+          ],
+        },
+        day,
+      );
+    }
+
+    const monday = values.workingHours.monday;
+    const canCopy =
+      !errors.monday && monday.trim() !== "" && COPY_TO.some((day) => values.workingHours[day] !== monday);
     return jsxs("div", {
       className: "t3x-rr t3x-rr-hours",
       "data-t3code-extras-hours-editor": "",
       children: [
-        field(
-          "timeZone",
-          "Time zone",
-          jsx("select", {
-            className: "t3x-rr-sel",
-            value: values.timeZone,
-            "aria-invalid": Boolean(errors.timeZone),
-            onChange: (e) => editHours(base, "timeZone", e.target.value),
-            children: zoneChoices(values.timeZone).map((zone) =>
-              jsx("option", { value: zone, children: zone === systemZone() ? `${zone} (this Mac)` : zone }, zone),
-            ),
-          }),
+        jsxs(
+          "div",
+          {
+            className: `t3x-rr-zone${errors.timeZone ? " t3x-rr-day-bad" : ""}`,
+            children: [
+              jsx("span", { className: "t3x-rr-zone-label", children: "Time zone" }),
+              dropdown({
+                value: values.timeZone,
+                options: zoneOptions(values.timeZone),
+                onChange: (zone) => editHours(base, "timeZone", zone),
+                label: "Time zone",
+                title: "Time zone",
+                placeholder: "Search a city, region or UTC+2…",
+                empty: "No time zone found",
+                invalid: Boolean(errors.timeZone),
+                minWidth: 320,
+                className: "t3x-rr-zone-pick",
+                "data-t3code-extras-hours-time-zone": "",
+              }),
+            ],
+          },
+          "zone",
         ),
-        ...WEEKDAYS.map((day, i) =>
-          field(
-            day,
-            DAY_NAMES[i],
-            jsx("input", {
-              className: "t3x-rr-sel",
-              type: "text",
-              spellCheck: false,
-              placeholder: "day off",
-              value: values.workingHours[day],
-              "aria-invalid": Boolean(errors[day]),
-              "aria-label": `${DAY_NAMES[i]} working hours`,
-              onChange: (e) => editHours(base, day, e.target.value),
-            }),
-          ),
+        jsx("div", { className: "t3x-rr-days", children: WEEKDAYS.map(dayRow) }, "days"),
+        jsxs(
+          "div",
+          {
+            className: "t3x-rr-hours-foot",
+            children: [
+              messages.length
+                ? jsx("div", {
+                    className: "t3x-rr-err",
+                    role: "alert",
+                    children: `${messages.join(" · ")}. Not saved yet.`,
+                  })
+                : jsx("div", {
+                    className: "t3x-rr-sub",
+                    children: "+ adds more hours later in the day, e.g. after a lunch break.",
+                  }),
+              jsx("span", { className: "t3x-rr-sp" }),
+              jsx("button", {
+                type: "button",
+                className: "t3x-rr-btn",
+                disabled: !canCopy,
+                onClick: () => copyMonday(base),
+                "data-t3code-extras-hours-action": "copy-monday",
+                children: "Copy Monday to Tue–Fri",
+              }),
+              jsx("button", {
+                type: "button",
+                className: "t3x-rr-btn",
+                disabled: base.source !== "labs" && !draft,
+                onClick: resetHours,
+                "data-t3code-extras-hours-action": "reset",
+                children: vscodeFound ? "Reset to Worky's settings" : "Reset to default",
+              }),
+            ],
+          },
+          "foot",
         ),
-        jsxs("div", {
-          className: "t3x-rr-hours-foot",
-          children: [
-            messages.length
-              ? jsx("div", {
-                  className: "t3x-rr-err",
-                  role: "alert",
-                  children: `${messages.join(" · ")}. Not saved yet.`,
-                })
-              : jsx("div", {
-                  className: "t3x-rr-sub",
-                  children: 'Like Worky: "09:00-12:00, 13:00-17:00"; empty is a day off.',
-                }),
-            jsx("span", { className: "t3x-rr-sp" }),
-            jsx("button", {
-              type: "button",
-              className: "t3x-rr-btn",
-              disabled: base.source !== "labs" && !draft,
-              onClick: resetHours,
-              children: vscodeFound ? "Reset to Worky's settings" : "Reset to default",
-            }),
-          ],
-        }),
       ],
     });
   }
@@ -1738,6 +2014,16 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       loadReviewStatus,
       effectiveHours,
       editHours,
+      editHoursMany,
+      switchDay,
+      editRange,
+      addRange,
+      removeRange,
+      copyMonday,
+      rangesOf,
+      zoneOptions,
+      timeOptions,
+      utcOffset,
       resetHours,
       getDraft,
     },
