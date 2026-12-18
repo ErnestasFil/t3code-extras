@@ -111,8 +111,10 @@ user`, in plain words.
   a link. "Not updated" doesn't count. An image in `docs/images/` that shows what changed is updated in the same
   pull request (the check reminds you; it can't tell which image shows what).
 - **Fake data only** in screenshots: made-up repositories, pull requests, accounts, provider names and paths,
-  never real personal or work data. Use a throwaway T3 Code profile with demo projects, or edit the page's text
-  in the developer tools before taking the screenshot.
+  never real personal or work data. Take them in your own T3 Code with the extras applied and fake demo data
+  (demo projects and repositories), or render the real component markup headless with T3's stylesheet. Don't
+  launch a patched copy of the app with a separate home or user-data folder for screenshots: on macOS that brings
+  up "Keychain Not Found" and "app is damaged" dialogs.
 - **No AI attribution (checked)**: no `Co-Authored-By:` trailer that names an AI tool (Claude, Codex, Copilot, …)
   and no "Generated with …" line, in the description or in any commit of the pull request. Using such tools is
   fine; the maintainer doesn't want these lines in this repository.
