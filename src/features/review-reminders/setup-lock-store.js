@@ -5,8 +5,9 @@
 //
 // Injected with Function.prototype.toString, so it must stay self-contained.
 //
-// A lock: { threadId, draftId, environmentId, text, onRelease }. `release` is the "Use now"
-// button: it unlocks and tells the sidebar (onRelease), which stops waiting.
+// A lock: { threadId, draftId, environmentId, text, onRelease, owner }. `release` is the "Use now"
+// button: it unlocks and tells the sidebar (onRelease), which stops waiting. `delete` with an
+// owner removes the lock only if that owner still holds it, so one click never ends another's.
 export function createSetupLockStore() {
   const locks = new Map(); // threadId -> lock
   const listeners = new Set();
@@ -34,8 +35,11 @@ export function createSetupLockStore() {
       locks.set(threadId, { ...lock, ...changes });
       emit();
     },
-    delete(threadId) {
-      if (locks.delete(threadId)) emit();
+    delete(threadId, owner) {
+      const lock = locks.get(threadId);
+      if (!lock || (owner !== undefined && lock.owner !== owner)) return;
+      locks.delete(threadId);
+      emit();
     },
     release(threadId) {
       const lock = locks.get(threadId);

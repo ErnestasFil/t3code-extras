@@ -1174,7 +1174,8 @@ test("client: one checkout at a time per folder", () =>
     let active = 0;
     let most = 0;
     const order = [];
-    client.internals.actions.handleNewThread = async () => ({ draftId: "d", threadId: "t" });
+    let made = 0;
+    client.internals.actions.handleNewThread = async () => (made++, { draftId: `d${made}`, threadId: `t${made}` });
     client.internals.actions.prepare = async ({ input }) => {
       active++;
       most = Math.max(most, active);
@@ -1637,6 +1638,63 @@ test("client: a new thread opens at once, locked until its checkout and setup sc
     await failing;
     assert.equal(locked(), null, "the error can be acted on in the thread");
     assert.ok(t3.toasts.some((t) => /Could not check out #7/.test(t.title ?? "")));
+    assert.equal(locks.size(), 0);
+    delete globalThis.__t3xSetupLockStore;
+  }));
+
+test("client: a second PR in the same project's new-thread draft waits its turn; the limit covers the checkout", () =>
+  withPage(async () => {
+    delete globalThis.__t3xSetupLockStore;
+    const t3 = newT3();
+    const client = makeClient(t3);
+    const { actions, timing } = client.internals;
+    // T3 reuses the project's draft: both clicks get the same thread.
+    actions.handleNewThread = async () => ({ draftId: "d1", threadId: "t1" });
+    let finishCheckout;
+    let checkouts = 0;
+    actions.prepare = () =>
+      new Promise((resolve) => {
+        checkouts++;
+        finishCheckout = () => resolve({ _tag: "Success", value: { branch: "b", worktreePath: "/w" } });
+      });
+    const project = { id: "p1", environmentId: "local", title: "storefront", workspaceRoot: "/work/storefront" };
+    const group = { repo: REPO, t3: project, roots: ["/work/storefront"] };
+    const pr = (n) => ({ number: n, title: "x", url: `https://github.com/${REPO}/pull/${n}`, headRefName: `b${n}` });
+    const locks = client.internals.lockStore();
+
+    const first = client.internals.newThread(group, pr(1));
+    await sleep(0);
+    const lock = locks.get("t1");
+    assert.ok(lock);
+    await client.internals.newThread(group, pr(2));
+    assert.equal(checkouts, 1, "no second checkout into the same draft");
+    assert.equal(locks.get("t1"), lock, "the first PR's lock is kept");
+    assert.ok(!client.internals.isPending(pr(2)));
+    assert.ok(
+      t3.toasts.some((t) => /#2 not checked out yet/.test(t.title ?? "")),
+      JSON.stringify(t3.toasts),
+    );
+    // Another click's token can't end it; only its own can.
+    locks.delete("t1", {});
+    assert.equal(locks.get("t1"), lock);
+    finishCheckout();
+    await first;
+    assert.equal(locks.get("t1"), null);
+
+    // A checkout slower than the limit: unlocked at the limit, though the checkout goes on.
+    timing.setupMs = 40;
+    t3.toasts.length = 0;
+    const slow = client.internals.newThread(group, pr(3));
+    await sleep(0);
+    assert.ok(locks.get("t1"), "locked while checking out");
+    await sleep(80);
+    assert.equal(locks.get("t1"), null, "unlocked at the limit, mid-checkout");
+    finishCheckout();
+    await slow;
+    assert.ok(
+      t3.toasts.some((t) => /after 3 minutes/.test(t.description ?? "")),
+      JSON.stringify(t3.toasts),
+    );
     assert.equal(locks.size(), 0);
     delete globalThis.__t3xSetupLockStore;
   }));

@@ -648,6 +648,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   //   - "Use now" pressed (limits.abort settles): "used".
   // Without T3's terminal metadata (another build), done right away.
   const SETUP_MS = 3 * MINUTE;
+  // The lock's limit counts from the moment the thread is locked, so a slow checkout (or one
+  // queued behind another in the same folder) is within it too. Changeable for the tests.
+  const timing = { setupMs: SETUP_MS };
   const APPEAR_MS = 1500;
   const SETTLE_MS = 1500;
   const QUIET_MS = 10 * 1000;
@@ -696,13 +699,14 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       settleMs = SETTLE_MS,
       quietMs = QUIET_MS,
       limitMs = SETUP_MS,
+      startedAt,
       onRunning,
       abort,
     } = limits;
     if (!watch) return Promise.resolve("none");
     return new Promise((resolve) => {
       let finished = false;
-      const started = Date.now();
+      const started = startedAt ?? Date.now();
       let seen = null; // when the setup terminal was first seen
       let ran = false;
       let idleSince = null;
@@ -777,10 +781,15 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const locks = lockStore();
     let locked = false;
     let usedEarly = false;
+    let timedOut = false;
+    let lockedAt = null;
+    let capTimer = null;
     let markUsed = () => {};
     const used = new Promise((resolve) => (markUsed = resolve));
+    const owner = {}; // this click's own token: it ends only its own lock
     const unlock = () => {
-      if (locked && draft?.threadId) locks?.delete(draft.threadId);
+      globalThis.clearTimeout(capTimer);
+      if (locked && draft?.threadId) locks?.delete(draft.threadId, owner);
       locked = false;
     };
     // Watched from before the checkout, so the setup terminal T3 opens during it is seen at once.
@@ -789,6 +798,17 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       // T3's own "new thread": the draft opens right away.
       draft = await actions.handleNewThread(ref);
       if (!draft?.threadId) throw new Error("T3 Code did not open a thread");
+      // T3 reuses the project's new-thread draft. If another pull request is still being set up
+      // in it, this one waits its turn instead of sharing (and unlocking) that draft.
+      if (locks?.get(draft.threadId)) {
+        updateToast(id, {
+          type: "error",
+          title: `#${pr.number} not checked out yet`,
+          description:
+            "Another pull request is still being set up in this project's new thread. Try again once it's done.",
+        });
+        return;
+      }
       setPending(pr.url, "Preparing…", draft.draftId);
       wantTitle(project.environmentId, draft.threadId, pr);
       if (locks)
@@ -798,6 +818,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             draftId: draft.draftId ?? null,
             environmentId: project.environmentId,
             text: LOCK_TEXT,
+            owner,
             onRelease: () => {
               locked = false;
               usedEarly = true;
@@ -805,6 +826,13 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             },
           });
           locked = true;
+          lockedAt = Date.now();
+          capTimer = globalThis.setTimeout(() => {
+            if (!locked) return;
+            timedOut = true;
+            unlock();
+            markUsed();
+          }, timing.setupMs);
         } catch (error) {
           console.warn("[t3code-extras reviews] could not lock the new thread", error);
         }
@@ -825,9 +853,11 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         workspaceExplicit: true,
         checkoutPullRequest: { url: pr.url, branch },
       });
-      const setup = locked
+      const waited = locked
         ? await waitForSetup(watch, draft.threadId, {
             abort: used,
+            startedAt: lockedAt ?? undefined,
+            limitMs: timing.setupMs,
             onRunning: () => {
               setPending(pr.url, "Running setup…");
               updateToast(id, {
@@ -837,9 +867,13 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
               });
             },
           })
-        : usedEarly
-          ? "used"
-          : "none";
+        : timedOut
+          ? "timeout"
+          : usedEarly
+            ? "used"
+            : "none";
+      // The limit's own timer and the wait's can both fire at the 3-minute mark: it's a timeout.
+      const setup = timedOut ? "timeout" : waited;
       unlock();
       updateToast(id, {
         type: "success",
@@ -1865,6 +1899,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       waitForSetup,
       isPending,
       lockStore,
+      timing,
       applyTitles,
       threadTitleOf,
       refresh,
