@@ -81,6 +81,12 @@ test("screenshots: images or links in both columns pass, one column or none fail
   assert.ok(checkScreenshots(html, ui).ok);
   const links = withShots(filled, "https://github.com/user-attachments/a", "https://github.com/user-attachments/b");
   assert.ok(checkScreenshots(links, ui).ok);
+  const uploaded = withShots(
+    filled,
+    "![Light, open](https://github.com/user-attachments/assets/1b2c3d4e-0000-4000-8000-000000000001)",
+    '<img alt="Dark, open" src="https://github.com/user-attachments/assets/1b2c3d4e-0000-4000-8000-000000000002" />',
+  );
+  assert.ok(checkScreenshots(uploaded, ui).ok, "images uploaded by gh --attach or drag and drop");
   assert.equal(checkScreenshots(withShots(filled, "![light](l.png)", "not updated"), ui).ok, false);
   assert.equal(checkScreenshots(withShots(filled, "<!-- ![a](b) -->", "<!-- ![a](b) -->"), ui).ok, false);
   assert.match(checkScreenshots(filled.replace("## Screenshots", "## Pictures"), ui).problems[0], /missing/);

@@ -112,8 +112,20 @@ user`, in plain words.
   in the light and the dark theme, the more the better: one row of the Light | Dark table per state. They help
   for work without UI too: a CI job summary, a command's output. When UI code changed
   (`src/features/*/client.js`, `views.js` or `picker.js`), the check needs at least one row with an image or a
-  link in both columns. "Not updated" doesn't count. An image in `docs/images/` that shows what changed is updated in the same
-  pull request (the check reminds you; it can't tell which image shows what).
+  link in both columns (an uploaded `github.com/user-attachments/…` image counts). "Not updated" doesn't count.
+- **Attach screenshots to the pull request**, don't commit them: drag them into the description on github.com, or
+  reference the files in the description as `![Light, the open section](./open-light.png)` and upload them with
+  `gh pr create --attach` or `gh pr edit --attach` (gh 2.103 or newer), which rewrites the references:
+
+  ```sh
+  gh pr edit 123 --body-file description.md \
+    --attach './open-light.png#Light, the open section' --attach './open-dark.png#Dark, the open section'
+  ```
+
+  Never commit screenshots that only the pull request needs, and never create a branch to host images. Only
+  images the docs show go in `docs/images/`; one that shows what changed is updated in the same pull request
+  (the check reminds you; it can't tell which image shows what).
+
 - **Fake data only** in screenshots: made-up repositories, pull requests, accounts, provider names and paths,
   never real personal or work data. Take them in your own T3 Code with the extras applied and fake demo data
   (demo projects and repositories), or render the real component markup headless with T3's stylesheet. Don't

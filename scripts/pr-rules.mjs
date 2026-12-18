@@ -203,7 +203,7 @@ export function checkScreenshots(body, files) {
   return result(
     "Screenshots",
     problems,
-    "Add screenshots of every visible state, one row each with the light and the dark theme (an image or a link in each column), with fake data only. The more the better.",
+    "Add screenshots of every visible state, one row each with the light and the dark theme (an image or a link in each column), with fake data only. The more the better. Attach them (drag and drop, or gh pr edit --attach); don't commit them.",
     notes,
   );
 }

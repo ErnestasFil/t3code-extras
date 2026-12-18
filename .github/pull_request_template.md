@@ -15,7 +15,7 @@
 
 ## Screenshots
 
-<!-- Every visible state of the change (closed, open, empty, loading, error, …), one row each, light and dark theme: the more the better. Required for a visible change, welcome for anything else (a CI job summary, a command's output). "Not updated" doesn't count. Fake data only: made-up repositories, PRs, accounts, provider names and paths. -->
+<!-- Every visible state of the change (closed, open, empty, loading, error, …), one row each, light and dark theme: the more the better. Required for a visible change, welcome for anything else (a CI job summary, a command's output). "Not updated" doesn't count. Attach them, don't commit them: drag them in here, or write ![Light, the open section](./open-light.png) and run gh pr edit <number> --body-file <file> --attach './open-light.png#Light, the open section'. Fake data only: made-up repositories, PRs, accounts, provider names and paths. -->
 
 | Light | Dark |
 | ----- | ---- |
