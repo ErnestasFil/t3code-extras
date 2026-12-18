@@ -2,11 +2,13 @@
 import { quickActionsFeature, quickActionsSectionFeature } from "./quick-actions/index.mjs";
 import { updateNoticeFeature, updateServiceFeature } from "./update-notice/index.mjs";
 import { reviewRemindersFeature, reviewServiceFeature } from "./review-reminders/index.mjs";
+import { reviewSetupLockFeature } from "./review-reminders/setup-lock.mjs";
 import { settingsFeature } from "./settings/index.mjs";
 import { usageFeature } from "./usage/index.mjs";
 
 // Settings comes last: its switches show which of the others were applied. The Quick actions
-// section comes before Quick actions, which gives the block that section when it was applied.
+// section comes before Quick actions, which gives the block that section when it was applied. The
+// setup lock patches the chat chunk after Quick actions.
 export const features = [
   usageFeature,
   quickActionsSectionFeature,
@@ -15,5 +17,6 @@ export const features = [
   updateNoticeFeature,
   reviewServiceFeature,
   reviewRemindersFeature,
+  reviewSetupLockFeature,
   settingsFeature,
 ];

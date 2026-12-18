@@ -445,7 +445,10 @@ export async function withPage(fn) {
   const saved = {
     fetch: globalThis.fetch,
     localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+    lockStore: Object.getOwnPropertyDescriptor(globalThis, "__t3xSetupLockStore"),
   };
+  // The setup lock store lives on globalThis: one of its own here, gone afterwards.
+  delete globalThis.__t3xSetupLockStore;
   const data = new Map();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -461,6 +464,8 @@ export async function withPage(fn) {
     globalThis.fetch = saved.fetch;
     if (saved.localStorage) Object.defineProperty(globalThis, "localStorage", saved.localStorage);
     else delete globalThis.localStorage;
+    if (saved.lockStore) Object.defineProperty(globalThis, "__t3xSetupLockStore", saved.lockStore);
+    else delete globalThis.__t3xSetupLockStore;
   }
 }
 
@@ -613,30 +618,33 @@ export async function selfTestReviews(patchedSource, plan) {
         threadId: "thread-new",
       });
       assert.equal(t3.contexts[0]?.context.worktreePath, "/work/storefront-412");
+      // The new thread opens at once.
+      assert.ok(draftOpened(t3), "opened at once");
       if (plan.bindings.setupWatch) {
-        // The setup script runs in the thread's terminal: the thread opens only when it's done.
+        // The setup script runs in the thread's terminal: the thread is locked until it's done.
+        const locks = client.internals.lockStore();
+        assert.ok(locks, "the lock store");
         assert.deepEqual(t3.watched?.[0], { metadataOf: { environmentId: "local", input: null } });
         t3.emitTerminals([
           { threadId: "thread-new", terminalId: "setup-install", status: "running", hasRunningSubprocess: true },
         ]);
         await tick();
-        assert.ok(!draftOpened(t3), "not opened while the setup script runs");
+        assert.ok(locks.get("thread-new"), "locked while the setup script runs");
         assert.match(textOf(Reviews(sidebar)), /Running setup…/, "the row says so");
+        const opened = t3.navigations.length;
         rows[1].props.onClick({});
         await tick();
         assert.equal(t3.newThreads.length, 1, "a second click meanwhile makes no second thread");
         assert.equal(t3.prepared.length, 1);
+        assert.deepEqual(t3.navigations.slice(opened), [{ to: "/draft/$draftId", params: { draftId: "draft-1" } }]);
         t3.emitTerminals([
           { threadId: "thread-new", terminalId: "setup-install", status: "exited", hasRunningSubprocess: false },
         ]);
         await tick();
-        assert.ok(draftOpened(t3), "opened once the setup script is done");
+        assert.equal(locks.get("thread-new"), null, "unlocked once the setup script is done");
         assert.doesNotMatch(textOf(Reviews(sidebar)), /Running setup…/);
-        report.push("setup: the thread opens when its setup script is done");
-      } else {
-        await tick();
-        assert.ok(draftOpened(t3), "opened after the checkout");
-      }
+        report.push("setup: the new thread is locked until its setup script is done");
+      } else await tick();
       if (plan.bindings.checkout) {
         // T3's own options: serialised per folder, the branch state refreshed when it's done.
         const made = t3.prepared[0].mutation;

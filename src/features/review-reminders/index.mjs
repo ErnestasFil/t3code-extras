@@ -20,6 +20,7 @@ import {
   servicePrelude,
 } from "./locate.mjs";
 import { createReviewRules } from "./rules.js";
+import { createSetupLockStore } from "./setup-lock-store.js";
 import { selfTestReviewService, selfTestReviews } from "./selftest.mjs";
 import { createReviewService } from "./service.js";
 import { createReviewSettings } from "./settings-store.js";
@@ -40,7 +41,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     } catch (error) {
       checkoutNote = `checkout: serialised here (${error.message})`;
     }
-  // T3's terminal metadata, to open a new thread once its setup script is done.
+  // T3's terminal metadata, to unlock a new thread once its setup script is done.
   let setupNote = null;
   if (plan.bindings.mutation && context.archive)
     try {
@@ -48,7 +49,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
       plan.edits.push(...watch.edits);
       plan.bindings.setupWatch = watch.setupWatch;
     } catch (error) {
-      setupNote = `setup: opens right after the checkout (${error.message})`;
+      setupNote = `setup: unlocked right after the checkout (${error.message})`;
     }
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createReviewRemindersClient.toString(),
@@ -56,6 +57,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     settingsSource: createReviewSettings.toString(),
     rulesSource: createReviewRules.toString(),
     viewsSource: createReviewViews.toString(),
+    lockStoreSource: createSetupLockStore.toString(),
     config: { route: ROUTE },
   });
   const at = afterImports(parseModule(source));

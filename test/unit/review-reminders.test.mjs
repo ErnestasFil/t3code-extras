@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { createFeatureFlags } from "../../src/client/feature-flags.js";
 import { createReviewRemindersClient } from "../../src/features/review-reminders/client.js";
+import { createSetupLockStore } from "../../src/features/review-reminders/setup-lock-store.js";
 import { buildReviewRemindersPatch, buildReviewServicePatch } from "../../src/features/review-reminders/index.mjs";
 import { planReviewReminders, planReviewService } from "../../src/features/review-reminders/locate.mjs";
 import { createReviewRules } from "../../src/features/review-reminders/rules.js";
@@ -331,6 +332,7 @@ function makeClient(t3, extra = {}) {
     createReviewRules(),
     createReviewViews(),
     { route: "/__t3code-extras/reviews/" },
+    createSetupLockStore,
   );
 }
 const newT3 = () => ({ newThreads: [], navigations: [], prompts: [], contexts: [], toasts: [], prepared: [] });
@@ -1450,9 +1452,12 @@ test("locate: T3's terminal metadata is imported for the setup script's end", as
     built.code,
     /get atomRegistry\(\)\{return __t3xRrRegistry\},get terminals\(\)\{return __t3xRrTerminals\}/,
   );
-  assert.ok(built.report.includes("setup: the thread opens when its setup script is done"), built.report.join("\n"));
+  assert.ok(
+    built.report.includes("setup: the new thread is locked until its setup script is done"),
+    built.report.join("\n"),
+  );
   assert.ok(built.report.includes("title: a new thread is named after the pull request"), built.report.join("\n"));
-  // Not found, or found twice with other names: the thread opens right after the checkout.
+  // Not found, or found twice with other names: the thread is unlocked right after the checkout.
   const twice = DRAWER_CHUNK.replace(
     "export{Ln}",
     "function Lm(D){return me.get(Ot.metadata({environmentId:D,input:null}))}export{Ln}",
@@ -1462,7 +1467,7 @@ test("locate: T3's terminal metadata is imported for the setup script's end", as
     if (drawer) files["apps/server/dist/client/assets/ThreadTerminalDrawer.js"] = drawer;
     const without = await buildReviewRemindersPatch(CHUNK, { archive: fakeArchive(files) });
     assert.ok(
-      without.report.some((line) => /^setup: opens right after the checkout \(locate: /.test(line)),
+      without.report.some((line) => /^setup: unlocked right after the checkout \(locate: /.test(line)),
       without.report.join("\n"),
     );
     assert.doesNotMatch(without.code, /__t3xRrRegistry/);
@@ -1539,19 +1544,25 @@ test("client: when a setup script counts as done", () =>
     const started = Date.now();
     assert.equal(await waitForSetup(watchOf(w), "t", fast), "done");
     assert.ok(Date.now() - started >= 60);
-    // Still running at the limit: opened anyway.
+    // Still running at the limit: unlocked anyway.
     w = { list: [setupTerminal({ hasRunningSubprocess: true })] };
     assert.equal(await waitForSetup(watchOf(w), "t", { ...fast, limitMs: 50 }), "timeout");
+    // "Use now": at once.
+    w = { list: [setupTerminal({ hasRunningSubprocess: true })] };
+    let use;
+    done = waitForSetup(watchOf(w), "t", { ...fast, abort: new Promise((resolve) => (use = resolve)) });
+    use();
+    assert.equal(await done, "used");
   }));
 
-test("client: a new thread opens after the checkout and its setup script, not before", () =>
+test("client: a new thread opens at once, locked until its checkout and setup script are done", () =>
   withPage(async () => {
+    delete globalThis.__t3xSetupLockStore;
     const t3 = newT3();
     const terminals = fakeTerminals();
     const router = { navigate: (to) => (t3.navigations.push(to), Promise.resolve()) };
     const client = makeClient(t3, { ...terminals.page, useRouter: () => router });
     const { actions } = client.internals;
-    actions.router = router;
     actions.navigate = router.navigate.bind(router);
     actions.handleNewThread = async () => {
       await router.navigate({ to: "/draft/$draftId", params: { draftId: "d1" } });
@@ -1566,36 +1577,68 @@ test("client: a new thread opens after the checkout and its setup script, not be
     const group = { repo: REPO, t3: project, roots: ["/work/storefront"] };
     const pr = { number: 7, title: "x", url: `https://github.com/${REPO}/pull/7`, headRefName: "b" };
     const opened = () => t3.navigations.filter((n) => n.to === "/draft/$draftId");
+    const locks = client.internals.lockStore();
+    assert.equal(globalThis.__t3xSetupLockStore, locks, "shared with the chat chunk, on globalThis");
+    const locked = () => locks.get("t1");
 
-    const original = router.navigate;
     const done = client.internals.newThread(group, pr);
     await sleep(0);
-    assert.equal(opened().length, 0, "not while checking out");
+    assert.equal(opened().length, 1, "opened at once");
+    assert.ok(locked(), "locked while checking out");
+    assert.equal(locks.get(null, "d1"), locked(), "found by its draft too");
+    assert.equal(locked().environmentId, "local");
+    assert.match(locked().text, /Running setup… You can type once it's done\./);
     assert.ok(client.internals.isPending(pr));
-    assert.equal(router.navigate, original, "T3's router is given back its own navigate");
-    // A second click meanwhile: nothing.
+    // A second click meanwhile: the same thread, no other.
     await client.internals.newThread(group, pr);
+    assert.equal(opened().length, 2);
+    assert.deepEqual(opened()[1], { to: "/draft/$draftId", params: { draftId: "d1" } });
     terminals.emit([{ threadId: "t1", terminalId: "setup-install", status: "running", hasRunningSubprocess: true }]);
     finishCheckout();
     await sleep(20);
-    assert.equal(opened().length, 0, "not while the setup script runs");
+    assert.ok(locked(), "locked while the setup script runs");
     terminals.emit([{ threadId: "t1", terminalId: "setup-install", status: "exited", hasRunningSubprocess: false }]);
     await done;
-    assert.deepEqual(opened(), [{ to: "/draft/$draftId", params: { draftId: "d1" } }], "opened once, then");
+    assert.equal(locked(), null, "unlocked once it's done");
+    assert.equal(opened().length, 2, "not opened again");
     assert.ok(!client.internals.isPending(pr));
     assert.equal(terminals.subscribed, 0, "stops watching");
     assert.ok(t3.toasts.some((t) => /Running the setup script for #7/.test(t.title ?? "")));
 
-    // No setup script: opened right after the checkout. A failed checkout: opened too.
-    t3.navigations.length = 0;
+    // "Use now" in the thread: unlocked at once, and the wait stops.
+    t3.toasts.length = 0;
     actions.prepare = async () => ({ _tag: "Success", value: { branch: "b", worktreePath: "/w" } });
+    terminals.emit([{ threadId: "t1", terminalId: "setup-dev", status: "running", hasRunningSubprocess: true }]);
+    const using = client.internals.newThread(group, pr);
+    await sleep(20);
+    assert.ok(locked());
+    locks.release("t1");
+    assert.equal(locked(), null);
+    await using;
+    assert.ok(!client.internals.isPending(pr));
+    assert.ok(
+      t3.toasts.some((t) => /may still be running/.test(t.description ?? "")),
+      JSON.stringify(t3.toasts),
+    );
+    terminals.emit([]);
+
+    // No setup script: unlocked right after the checkout. A failed checkout: unlocked at once.
     await client.internals.newThread(group, pr);
-    assert.equal(opened().length, 1);
-    t3.navigations.length = 0;
-    actions.prepare = async () => ({ _tag: "Failure", failure: { message: "no such branch" } });
-    await client.internals.newThread(group, pr);
-    assert.equal(opened().length, 1, "the error shows in the thread");
+    assert.equal(locked(), null);
+    let failCheckout;
+    actions.prepare = () =>
+      new Promise(
+        (resolve) => (failCheckout = () => resolve({ _tag: "Failure", failure: { message: "no such branch" } })),
+      );
+    const failing = client.internals.newThread(group, pr);
+    await sleep(0);
+    assert.ok(locked());
+    failCheckout();
+    await failing;
+    assert.equal(locked(), null, "the error can be acted on in the thread");
     assert.ok(t3.toasts.some((t) => /Could not check out #7/.test(t.title ?? "")));
+    assert.equal(locks.size(), 0);
+    delete globalThis.__t3xSetupLockStore;
   }));
 
 // ---- a thread made from a row is named after the pull request

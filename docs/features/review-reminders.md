@@ -129,14 +129,23 @@ _Design mockup of the four timer styles, with made-up data._
   new, empty thread on it. This is the same as T3 Code's own pull request checkout, one checkout at a time per
   folder. If the checkout fails, you get a new worktree draft on the head branch and a message that says so. For
   a fork, the message only explains.
-- The new thread opens when it's ready: after the checkout and, if the project has a setup script, after that
-  script has finished. Meanwhile the row shows a spinner with **Preparing…**, then **Running setup…**, and a
-  pop-up says the same. Clicking the row again meanwhile does nothing.
-  - The script runs in the thread's setup terminal. It counts as finished when that terminal has had no command
-    running for a moment, or has exited. A script that fails still opens the thread, so you can see the error in
-    its terminal.
-  - After 3 minutes the thread opens anyway, and the pop-up says the script is still running.
-  - Without a setup script, the thread opens right after the checkout (within about a second and a half).
+- The new thread opens right away, locked until it's ready: until the checkout is done and, if the project has a
+  setup script, until that script has finished.
+  - While it's locked, the composer shows **Running setup… You can type once it's done.** Typing and sending are
+    off, and so are the **Quick actions** buttons. The setup terminal shows the script's output as usual.
+  - **Use now** in that banner unlocks the thread at once. Use it for a setup script that leaves a server or a
+    watcher running.
+  - The row shows a spinner with **Preparing…**, then **Running setup…**, and a pop-up says the same. Clicking
+    the row again meanwhile opens the same thread. It never makes a second one.
+  - The script counts as finished when its terminal has had no command running for a moment and a half, or has
+    exited or closed. If no command shows up within 10 seconds (a script quicker than T3 Code's check), the thread
+    unlocks then.
+  - If the checkout fails, the thread unlocks at once, and a pop-up says what went wrong. A failing setup script
+    ends its terminal, so the thread unlocks and the error is in that terminal.
+  - After 3 minutes the thread unlocks anyway, and the pop-up says the script is still running.
+  - Without a setup script, the thread unlocks right after the checkout (within about a second and a half).
+  - Only threads made by a click here are locked. The lock is kept in memory, so reloading T3 Code unlocks
+    them.
 - The new thread is named after the pull request, as its row shows it: "#123 Fix the login redirect", cut at 100
   characters. It works the same from Reviews and My PRs.
   - T3 Code names a new thread itself when its first message is sent: from the message, or from a terminal it
@@ -292,9 +301,12 @@ These show as a note in the section. The rest of the section keeps working.
   you get a worktree draft instead.
 - Naming the new thread relies on T3 Code's **Rename thread**. If a T3 Code build changes it, T3 Code names the
   thread itself.
-- Waiting for the setup script relies on T3 Code's terminal status. If a T3 Code build changes it, the thread opens
-  right after the checkout. A setup script that leaves a command running (a watcher or a server) opens the thread
-  after 3 minutes.
+- Waiting for the setup script relies on T3 Code's terminal status. If a T3 Code build changes it, the thread
+  unlocks right after the checkout. A setup script that leaves a command running (a watcher or a server) keeps
+  the thread locked for 3 minutes, unless you press **Use now**.
+- Locking the composer relies on T3 Code's worktree-setup state and its composer banners. If a T3 Code build
+  changes them, the thread opens unlocked, and only the row and the pop-up say the setup runs. If only the
+  composer's voice-input state changed, the banner shows and sending is off, but typing is not.
 - A T3 Code pop-up has at most two buttons. **Open on GitHub** is always in the row menu.
 
 [Back to README](../../README.md)

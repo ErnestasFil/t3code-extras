@@ -230,3 +230,42 @@ test("a composer that mounts while waiting (e.g. a draft thread's) is still foun
   assert.deepEqual(result, { sent: true });
   assert.deepEqual(late.submitted, ["Implement it"]);
 });
+
+test("in a thread Review reminders locked while its setup script runs, the actions are off", async () => {
+  const { createSetupLockStore } = await import("../../src/features/review-reminders/setup-lock-store.js");
+  const store = fakeDraftStore();
+  const c = client({ store });
+  const buttons = (props) =>
+    c.internals
+      .QuickActions(props)
+      .props.children.props.children.filter((r) => r?.props?.["data-t3code-extras-action"])
+      .map((r) => r.props.children[0].props);
+  assert.ok(
+    buttons({ environmentId: "e", threadId: "t" }).every((b) => !b.disabled),
+    "no store: nothing locked",
+  );
+  globalThis.__t3xSetupLockStore = createSetupLockStore();
+  try {
+    globalThis.__t3xSetupLockStore.set({ threadId: "t", draftId: "d1", environmentId: "e" });
+    for (const props of [{ environmentId: "e", threadId: "t" }, { draftId: "d1" }]) {
+      const locked = buttons(props);
+      assert.ok(
+        locked.every((b) => b.disabled && /Running setup/.test(b.title)),
+        JSON.stringify(props),
+      );
+      await locked[0].onClick();
+      assert.deepEqual(c.internals.getState().status, {}, "a click sends nothing");
+    }
+    assert.ok(
+      buttons({ environmentId: "e", threadId: "other" }).every((b) => !b.disabled),
+      "other threads aren't",
+    );
+    globalThis.__t3xSetupLockStore.release("t");
+    assert.ok(
+      buttons({ environmentId: "e", threadId: "t" }).every((b) => !b.disabled),
+      "unlocked",
+    );
+  } finally {
+    delete globalThis.__t3xSetupLockStore;
+  }
+});

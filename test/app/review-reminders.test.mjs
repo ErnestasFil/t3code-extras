@@ -12,6 +12,8 @@ import { buildUpdateNoticePatch, buildUpdateServicePatch } from "../../src/featu
 import { planReviewReminders } from "../../src/features/review-reminders/locate.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
+import { buildSetupLockPatch, reviewSetupLockFeature } from "../../src/features/review-reminders/setup-lock.mjs";
+import { buildQuickActionsPatch, quickActionsFeature } from "../../src/features/quick-actions/index.mjs";
 
 const sidebar = archive ? archive.readText(reviewRemindersFeature.findTarget(archive)) : "";
 const mainProcess = archive ? archive.readText(reviewServiceFeature.findTarget(archive)) : "";
@@ -61,7 +63,7 @@ test("a future build with every identifier renamed is still patched", skipWithou
 });
 
 test(
-  "T3's checkout options, terminal metadata and rename are found; the thread waits for setup",
+  "T3's checkout options, terminal metadata and rename are found; the thread is locked during setup",
   skipWithoutApp,
   async () => {
     const { plan, report, code } = await buildReviewRemindersPatch(sidebar, { archive });
@@ -70,11 +72,27 @@ test(
     assert.ok(plan.bindings.threadCommands, "T3's Rename thread (X.updateMetadata) found");
     for (const line of [
       "checkout: T3's scheduler, concurrency and onSettled",
-      "setup: the thread opens when its setup script is done",
+      "setup: the new thread is locked until its setup script is done",
       "title: a new thread is named after the pull request",
     ])
       assert.ok(report.includes(line), report.join("\n"));
     assert.match(code, /[\w$]+ as __t3xRrRegistry[,}]/);
     assert.match(code, /[\w$]+ as __t3xRrTerminals[,}]/);
+  },
+);
+
+test(
+  "the composer's setup lock: T3's worktree-setup hook, the banners and the voice state, also after Quick actions",
+  skipWithoutApp,
+  async () => {
+    const target = reviewSetupLockFeature.findTarget(archive);
+    assert.equal(target, quickActionsFeature.findTarget(archive), "the chat chunk, which Quick actions patches too");
+    const chat = archive.readText(target);
+    for (const source of [chat, (await buildQuickActionsPatch(chat)).code, renameAll(chat)]) {
+      const { plan, report, code } = await buildSetupLockPatch(source);
+      assert.ok(plan.voice, report.join("\n"));
+      assert.deepEqual(report, ["emitted code: 3 call sites wrapped", "lock: ok"]);
+      assert.match(code, /bannerItems:__t3xSetupLock\.banners\(/);
+    }
   },
 );

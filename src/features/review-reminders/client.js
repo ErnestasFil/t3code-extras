@@ -2,7 +2,8 @@
 // Function.prototype.toString, so it must stay self-contained: T3's bindings come in through
 // `getPage()` (found by locate.mjs), the on/off switch through `flags`, the user's choices through
 // `settings` (settings-store.js), the review-time rules through `rules` (rules.js), the row looks
-// through `views` (views.js) and the app-protocol route through `config` ({ route }).
+// through `views` (views.js), the app-protocol route through `config` ({ route }) and the setup lock
+// store's factory through `makeLockStore` (setup-lock-store.js).
 //
 // What it shows comes from T3's main process (service.js): the page sends T3's project roots and
 // the threads' worktree folders, the main process reads worky.json, the branches and Worky's working
@@ -10,12 +11,13 @@
 //
 // Clicking a row opens the PR's thread; without one it opens a new, empty thread on a worktree of
 // the PR's head branch, the way T3's own "check out pull request" does (T3's server makes the
-// worktree and runs the project's setup script for the thread). The thread opens once that script is
-// done (T3's terminal metadata says when). Nothing is sent to an agent.
+// worktree and runs the project's setup script for the thread). The thread opens at once, locked
+// until that script is done (T3's terminal metadata says when; "Use now" unlocks it early). Nothing
+// is sent to an agent.
 //
 // Local state (localStorage, shared by the windows): which PRs were seen, opened, hidden or
 // snoozed, which pop-ups fired, and which lists are collapsed.
-export function createReviewRemindersClient(getPage, flags, settings, rules, views, config) {
+export function createReviewRemindersClient(getPage, flags, settings, rules, views, config, makeLockStore) {
   const FEATURE = "review-reminders";
   const STATE_KEY = "t3code-extras:reviews:state:v1";
   const MINUTE = 60 * 1000;
@@ -509,7 +511,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   // ---------------------------------------------------------------- actions
   // Set on every render of the section: T3's hooks only work inside React.
-  const actions = { handleNewThread: null, navigate: null, prepare: null, router: null, rename: null };
+  const actions = { handleNewThread: null, navigate: null, prepare: null, rename: null };
 
   function openExternal(url) {
     if (typeof url !== "string" || !/^https:\/\/github\.com\//.test(url)) return;
@@ -554,13 +556,14 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   // checks the branch out into a worktree and starts the project's setup script in the thread's
   // terminal; the draft thread is then pointed at it. Without it, the draft asks for a worktree of
   // that branch, which T3 creates (and sets up) when the first message is sent.
-  // The thread opens once the checkout is done and, when the project has a setup script, once that
-  // has finished (see waitForSetup); meanwhile the row says so. One checkout per pull request at a
-  // time: a second click while it runs does nothing.
-  const checkingOut = new Map(); // pr.url -> what the row shows meanwhile
+  // The thread opens at once, locked (see the lock store below) until the checkout is done and,
+  // when the project has a setup script, until that has finished (see waitForSetup); meanwhile the
+  // row says so. One checkout per pull request at a time: a second click while it runs opens the
+  // thread it is making.
+  const checkingOut = new Map(); // pr.url -> { text: what the row shows, draftId }
   const pendingListeners = new Set();
-  const setPending = (url, text) => {
-    if (text) checkingOut.set(url, text);
+  const setPending = (url, text, draftId) => {
+    if (text) checkingOut.set(url, { text, draftId: draftId ?? checkingOut.get(url)?.draftId ?? null });
     else checkingOut.delete(url);
     for (const listener of [...pendingListeners]) listener();
   };
@@ -572,9 +575,38 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   };
   const getPendingVersion = () => pendingVersion;
   const isPending = (pr) => checkingOut.has(pr?.url);
+  const pendingText = (pr) => checkingOut.get(pr?.url)?.text ?? null;
+  // A second click while the checkout runs: the thread being made, without making another.
+  function openPending(pr) {
+    const draftId = checkingOut.get(pr?.url)?.draftId;
+    if (!draftId) return;
+    try {
+      void Promise.resolve(actions.navigate?.({ to: "/draft/$draftId", params: { draftId } })).catch(() => {});
+    } catch (error) {
+      console.warn("[t3code-extras reviews] could not open the thread", error);
+    }
+  }
+
+  // The threads locked while their setup runs (setup-lock-store.js), shared with the chat chunk,
+  // where the composer and Quick actions read it (setup-lock.js). In memory only: a reload of T3
+  // Code unlocks everything. Without the chat chunk's patch nothing reads it, and the thread is
+  // simply open, with the row and the toast saying the setup runs.
+  const LOCK_TEXT = "Running setup… You can type once it's done.";
+  let lockStoreValue;
+  function lockStore() {
+    if (lockStoreValue === undefined)
+      try {
+        lockStoreValue =
+          globalThis.__t3xSetupLockStore ??
+          (typeof makeLockStore === "function" ? (globalThis.__t3xSetupLockStore = makeLockStore()) : null);
+      } catch {
+        lockStoreValue = null;
+      }
+    return lockStoreValue;
+  }
 
   async function newThread(group, pr) {
-    if (checkingOut.has(pr.url)) return;
+    if (checkingOut.has(pr.url)) return openPending(pr);
     setPending(pr.url, "Preparing…");
     try {
       await newThreadNow(group, pr);
@@ -604,64 +636,6 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     return next;
   }
 
-  // T3's "new thread" makes the draft and opens it at once. Here the draft is made the same way,
-  // but its opening (the router's navigation to /draft/$draftId) is held back and returned, to be
-  // made when the checkout is ready. Any other navigation meanwhile goes through as usual.
-  // Returns { draft, open }: open() opens the draft (T3's own navigation when it was held).
-  async function draftWithoutOpening(ref) {
-    const router = actions.router;
-    const original = router?.navigate;
-    let held = null;
-    let wrapper = null;
-    let own = false;
-    if (typeof original === "function")
-      try {
-        own = Object.prototype.hasOwnProperty.call(router, "navigate");
-        wrapper = function (options, ...rest) {
-          if (held === null && options?.to === "/draft/$draftId" && options.params?.draftId) {
-            held = { options, rest };
-            return Promise.resolve();
-          }
-          return original.call(this, options, ...rest);
-        };
-        router.navigate = wrapper;
-        if (router.navigate !== wrapper) wrapper = null;
-      } catch {
-        wrapper = null;
-      }
-    let draft;
-    try {
-      draft = await actions.handleNewThread(ref);
-    } finally {
-      if (wrapper && router.navigate === wrapper)
-        try {
-          if (own) router.navigate = original;
-          else delete router.navigate;
-        } catch {
-          // left as it is: the wrapper passes everything else through
-        }
-    }
-    const replay = (h) => {
-      try {
-        return void Promise.resolve(original.call(router, h.options, ...h.rest)).catch(() => {});
-      } catch (error) {
-        console.warn("[t3code-extras reviews] could not open the new thread", error);
-      }
-    };
-    // Held, but not this draft's: that navigation was someone else's, made now.
-    if (held && held.options.params.draftId !== draft?.draftId) {
-      replay(held);
-      held = null;
-    }
-    let opened = false;
-    const open = () => {
-      if (opened || !held) return;
-      opened = true;
-      replay(held);
-    };
-    return { draft, open, held: Boolean(held) };
-  }
-
   // Whether the new thread's setup script is done, from T3's terminal metadata: T3 runs it in the
   // thread's terminal "setup-<script id>", and its metadata says whether that terminal runs a command
   // (hasRunningSubprocess, from the process tree). T3's pull request checkout starts the script and
@@ -671,6 +645,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   //   - the terminal exited or is gone: done (a failure shows in the thread's terminal);
   //   - nothing ran within QUIET_MS (a script quicker than T3's check): done;
   //   - SETUP_MS at most in all.
+  //   - "Use now" pressed (limits.abort settles): "used".
   // Without T3's terminal metadata (another build), done right away.
   const SETUP_MS = 3 * MINUTE;
   const APPEAR_MS = 1500;
@@ -714,11 +689,19 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       },
     };
   }
-  // Resolves "none" (no setup script), "done", "exited" or "timeout".
+  // Resolves "none" (no setup script), "done", "exited", "timeout" or "used".
   function waitForSetup(watch, threadId, limits = {}) {
-    const { appearMs = APPEAR_MS, settleMs = SETTLE_MS, quietMs = QUIET_MS, limitMs = SETUP_MS, onRunning } = limits;
+    const {
+      appearMs = APPEAR_MS,
+      settleMs = SETTLE_MS,
+      quietMs = QUIET_MS,
+      limitMs = SETUP_MS,
+      onRunning,
+      abort,
+    } = limits;
     if (!watch) return Promise.resolve("none");
     return new Promise((resolve) => {
+      let finished = false;
       const started = Date.now();
       let seen = null; // when the setup terminal was first seen
       let ran = false;
@@ -726,15 +709,19 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       let timer = null;
       let stop = null;
       const finish = (how) => {
+        if (finished) return;
+        finished = true;
         globalThis.clearTimeout(timer);
         stop?.();
         resolve(how);
       };
+      void abort?.then(() => finish("used"));
       const terminal = () =>
         watch
           .list()
           .find((t) => t?.threadId === threadId && typeof t.terminalId === "string" && /^setup-/.test(t.terminalId));
       const check = () => {
+        if (finished) return;
         const now = Date.now();
         if (now - started >= limitMs) return finish("timeout");
         const t = terminal();
@@ -785,15 +772,42 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
     const id = toast({ type: "loading", title: `Checking out #${pr.number} in a worktree…`, description: pr.title });
     let draft = null;
-    let open = () => {};
+    // The lock, from the moment the thread opens until its setup is done. "Use now" in the thread
+    // (the store's release) ends it early: `used` settles, and the wait below stops.
+    const locks = lockStore();
+    let locked = false;
+    let usedEarly = false;
+    let markUsed = () => {};
+    const used = new Promise((resolve) => (markUsed = resolve));
+    const unlock = () => {
+      if (locked && draft?.threadId) locks?.delete(draft.threadId);
+      locked = false;
+    };
     // Watched from before the checkout, so the setup terminal T3 opens during it is seen at once.
     const watch = watchTerminals(project.environmentId);
     try {
-      const made = await draftWithoutOpening(ref);
-      draft = made.draft;
-      open = made.open;
+      // T3's own "new thread": the draft opens right away.
+      draft = await actions.handleNewThread(ref);
       if (!draft?.threadId) throw new Error("T3 Code did not open a thread");
+      setPending(pr.url, "Preparing…", draft.draftId);
       wantTitle(project.environmentId, draft.threadId, pr);
+      if (locks)
+        try {
+          locks.set({
+            threadId: draft.threadId,
+            draftId: draft.draftId ?? null,
+            environmentId: project.environmentId,
+            text: LOCK_TEXT,
+            onRelease: () => {
+              locked = false;
+              usedEarly = true;
+              markUsed();
+            },
+          });
+          locked = true;
+        } catch (error) {
+          console.warn("[t3code-extras reviews] could not lock the new thread", error);
+        }
       const prepare = actions.prepare;
       const result = await serially(`${project.environmentId}|${rootOf(project)}`, () =>
         prepare({
@@ -811,30 +825,37 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         workspaceExplicit: true,
         checkoutPullRequest: { url: pr.url, branch },
       });
-      const setup = made.held
+      const setup = locked
         ? await waitForSetup(watch, draft.threadId, {
+            abort: used,
             onRunning: () => {
               setPending(pr.url, "Running setup…");
               updateToast(id, {
                 type: "loading",
                 title: `Running the setup script for #${pr.number}…`,
-                description: "The new thread opens when it's done.",
+                description: "The new thread is locked until it's done.",
               });
             },
           })
-        : "none";
-      open();
+        : usedEarly
+          ? "used"
+          : "none";
+      unlock();
       updateToast(id, {
         type: "success",
         title: `Checked out #${pr.number}`,
         description:
           setup === "timeout"
-            ? "The setup script is still running (see the thread's terminal). The new thread is open."
-            : setup === "none"
-              ? "It is in its own worktree, with a new thread open on it."
-              : "It is in its own worktree, set up, with a new thread open on it.",
+            ? "The setup script is still running after 3 minutes (see the thread's terminal). The thread is unlocked."
+            : setup === "used"
+              ? "The thread is unlocked; its setup script may still be running (see the thread's terminal)."
+              : setup === "none"
+                ? "It is in its own worktree, with a new thread open on it."
+                : "It is in its own worktree, set up, with a new thread open on it.",
       });
     } catch (error) {
+      // Unlocked at once, so the error can be read and acted on in the thread.
+      unlock();
       // The draft is not left on the project folder: it asks T3 for a worktree of the branch, made
       // when the first message is sent (a fork's branch isn't in this repository, so not for those).
       let fallback = false;
@@ -856,7 +877,6 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         } catch {
           fallback = false;
         }
-      open();
       updateToast(id, {
         type: "error",
         title: `Could not check out #${pr.number}`,
@@ -867,6 +887,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         }`,
       });
     } finally {
+      unlock();
       watch?.close();
     }
   }
@@ -960,7 +981,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   }
 
   function openOrCreate(entry) {
-    if (isPending(entry.pr)) return;
+    if (isPending(entry.pr)) return openPending(entry.pr);
     if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
   }
 
@@ -1308,7 +1329,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       due: c?.due ? rules.dueText(c.due, now, s.timeZone) : "",
       dueSub: !c?.due ? "" : c.overdueMinutes > 0 ? `${timer.short.slice(1)} ago` : `in ${timer.short}`,
       limitText: item.limit ? `${rules.hoursText(item.limit.hours)} limit` : "no review time",
-      pending: checkingOut.get(pr.url) ?? null,
+      pending: pendingText(pr),
     };
   }
 
@@ -1527,7 +1548,6 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const rename = renameCommand ? useMutation(renameCommand, { reportFailure: false }) : null;
     actions.handleNewThread = typeof newThreadApi?.handleNewThread === "function" ? newThreadApi.handleNewThread : null;
     actions.navigate = typeof router?.navigate === "function" ? router.navigate.bind(router) : null;
-    actions.router = typeof router?.navigate === "function" ? router : null;
     actions.prepare = typeof prepare === "function" ? prepare : null;
     actions.rename = typeof rename === "function" ? rename : null;
     latest.projects = Array.isArray(props.projects) ? props.projects : [];
@@ -1804,7 +1824,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
               badge: st.badge,
               detail: st.detail,
               thread: Boolean(entry.thread),
-              pending: checkingOut.get(entry.pr.url) ?? null,
+              pending: pendingText(entry.pr),
             };
             children.push(
               jsx(
@@ -1813,7 +1833,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                   children: views.row(h, rowModel, "stripe", {
                     onClick: () => {
                       markSeen(entry.pr);
-                      if (isPending(entry.pr)) return;
+                      if (isPending(entry.pr)) return openPending(entry.pr);
                       if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
                     },
                     onContextMenu: (e) => mineMenu(e, entry, model.viewer),
@@ -1844,6 +1864,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       openThread,
       waitForSetup,
       isPending,
+      lockStore,
       applyTitles,
       threadTitleOf,
       refresh,

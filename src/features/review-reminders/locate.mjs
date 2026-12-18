@@ -280,7 +280,7 @@ export function planReviewReminders(source) {
 // The client object, created right after the imports; page bindings are read lazily (getters).
 export function clientPrelude(
   bindings,
-  { clientSource, featureFlagsSource, settingsSource, rulesSource, viewsSource, config },
+  { clientSource, featureFlagsSource, settingsSource, rulesSource, viewsSource, lockStoreSource, config },
 ) {
   const getter = (key, expression) => `get ${key}(){return ${expression ?? "null"}}`;
   const m = bindings.mutation;
@@ -315,7 +315,7 @@ export function clientPrelude(
   ].join(",");
   return (
     `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),(${settingsSource})(),` +
-    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)});\n`
+    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)}${lockStoreSource ? `,(${lockStoreSource})` : ""});\n`
   );
 }
 
