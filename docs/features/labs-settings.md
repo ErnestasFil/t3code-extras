@@ -41,14 +41,14 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 
 ## The switches
 
-| Switch                        | Default | Tab                     | Details                                                 |
-| ----------------------------- | ------- | ----------------------- | ------------------------------------------------------- |
-| Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)               |
-| Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)             |
-| Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                       |
-| Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)           |
+| Switch                        | Default | Tab                     | Details                                                     |
+| ----------------------------- | ------- | ----------------------- | ----------------------------------------------------------- |
+| Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)                   |
+| Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)                 |
+| Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                           |
+| Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)               |
 | Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings) |
-| Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart) |
+| Restart T3 Code automatically | Off     | Updates                 | [Automatic restart](update-notice.md#automatic-restart)     |
 
 ## How it behaves
 
