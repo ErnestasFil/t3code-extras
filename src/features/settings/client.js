@@ -2,7 +2,11 @@
 // Function.prototype.toString, so it must stay self-contained: T3's section, row and switch come in
 // through `getPage()` (found by locate.mjs), the switches through `flags` and the list of features
 // through `config` ({ switches: [{ id, title, description, available }], restart: { route,
-// available } }).
+// available }, reviews, about, update, header }).
+//
+// The section's header names the t3code-extras build that patched T3 Code ("v0.4.0", or "dev build
+// <hash>" from a checkout), links to GitHub and that release's notes, and says when a newer release
+// is out; clicking that opens the sidebar's update dialog.
 //
 // One row per feature, in T3's own settings style. Every feature listens to its switch (the flags
 // announce a change to every patched chunk and to other windows), so a change applies right away;
@@ -22,6 +26,7 @@
 // hours come from are asked from the review service in T3's main process.
 export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules) {
   const SECTION_ID = "t3code-extras";
+  const TITLE = "T3 Code Extras";
 
   let page = null;
   const bindings = () => (page ??= getPage());
@@ -88,6 +93,163 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     } catch (error) {
       setTool({ ...before, error: `Could not save: ${error?.message ?? error}` });
     }
+  }
+
+  // ---------------------------------------------------------------- the header: version and links
+  // config.about (about.mjs, baked in when the patch was made): which t3code-extras build patched
+  // this T3 Code, and its GitHub pages. config.update ({ available, openEvent }): whether the update
+  // notice was patched in; the newer release it knows of comes from the update service (`route`).
+  //
+  // Links open in the system browser: T3's main window sends a target=_blank link to the system
+  // browser rather than opening it in the app. Only this repository's pages are linked.
+  function allowedLink(url) {
+    const repository = config.about?.repository;
+    if (typeof url !== "string" || typeof repository !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repository))
+      return null;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    const home = `/${repository}`;
+    const inRepository = parsed.pathname === home || parsed.pathname.startsWith(`${home}/`);
+    return parsed.protocol === "https:" &&
+      parsed.host === "github.com" &&
+      !parsed.username &&
+      !parsed.password &&
+      inRepository
+      ? parsed.href
+      : null;
+  }
+
+  const releaseNotesOf = (version) =>
+    typeof version === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)
+      ? allowedLink(`https://github.com/${config.about?.repository}/releases/tag/v${version}`)
+      : null;
+
+  // { status, latest } from the update service, or null. Asked once per visit of the page, only
+  // while the update notice is on (while it's off, no update check is made).
+  let update = null;
+  const updateListeners = new Set();
+  const subscribeUpdate = (listener) => {
+    updateListeners.add(listener);
+    return () => updateListeners.delete(listener);
+  };
+  const getUpdate = () => update;
+  const setUpdate = (next) => {
+    update = next;
+    for (const listener of [...updateListeners]) listener();
+  };
+  const updateUsable = () => config.update?.available === true && flags.isEnabled("update-notice");
+  async function loadUpdate() {
+    if (!updateUsable()) return;
+    try {
+      const response = await globalThis.fetch(`${config.restart.route}status`, {
+        cache: "no-store",
+        headers: { "x-t3code-extras": "1" },
+      });
+      if (!response.ok || !(response.headers.get("content-type") ?? "").includes("application/json")) return;
+      const answer = await response.json();
+      if (answer?.t3codeExtrasUpdate === 1) setUpdate({ status: answer.status, latest: answer.latest });
+    } catch {
+      // offline, or not the desktop app: no update shown
+    }
+  }
+
+  // "v0.4.1 available" (or "installed", waiting for a restart), or null.
+  function updateText(u) {
+    if (!u || typeof u.latest !== "string" || !releaseNotesOf(u.latest)) return null;
+    if (["available", "installing", "failed"].includes(u.status)) return `v${u.latest} available`;
+    if (["restart", "restarting"].includes(u.status)) return `v${u.latest} installed`;
+    return null;
+  }
+
+  // Asks the sidebar's update notice to open its dialog. True when it did; false when nothing is
+  // there to answer (the sidebar isn't shown), and the link opens the release page instead.
+  function openUpdateDialog() {
+    const { openEvent } = config.update ?? {};
+    if (!openEvent || typeof globalThis.dispatchEvent !== "function" || typeof globalThis.Event !== "function")
+      return false;
+    return !globalThis.dispatchEvent(new globalThis.Event(openEvent, { cancelable: true }));
+  }
+
+  const LINK = "text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline";
+  const link = (jsx, href, children, attribute) =>
+    href
+      ? jsx(
+          "a",
+          {
+            href,
+            target: "_blank",
+            rel: "noreferrer",
+            className: LINK,
+            "data-t3code-extras-link": attribute,
+            children,
+          },
+          attribute,
+        )
+      : null;
+
+  function About() {
+    const { React, jsx, jsxs } = bindings();
+    const on = React.useSyncExternalStore(flags.subscribe, updateUsable, updateUsable);
+    const u = React.useSyncExternalStore(subscribeUpdate, getUpdate, getUpdate);
+    React.useEffect(() => {
+      if (on) loadUpdate();
+    }, [on]);
+    const about = config.about;
+    if (!about) return null;
+    const newer = on ? updateText(u) : null;
+    return jsxs("span", {
+      className: "ms-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-normal",
+      "data-t3code-extras-about": about.release ? "release" : "dev",
+      children: [
+        jsx(
+          "span",
+          {
+            title: about.tooltip,
+            className:
+              "rounded-sm border border-border px-1.5 py-px font-mono text-[11px] leading-4 text-muted-foreground",
+            "data-t3code-extras-version": about.release ? about.version : about.codeHash,
+            children: about.label,
+          },
+          "version",
+        ),
+        newer
+          ? jsx(
+              "a",
+              {
+                href: releaseNotesOf(u.latest),
+                target: "_blank",
+                rel: "noreferrer",
+                title: "Open the update dialog",
+                className:
+                  "rounded-full bg-primary/10 px-1.5 py-px text-[11px] leading-4 font-medium text-primary underline-offset-2 hover:underline",
+                "data-t3code-extras-link": "update",
+                onClick: (event) => {
+                  if (openUpdateDialog()) event.preventDefault();
+                },
+                children: newer,
+              },
+              "update",
+            )
+          : null,
+        link(jsx, allowedLink(about.github), "GitHub", "github"),
+        about.release ? link(jsx, releaseNotesOf(about.version), "Release notes", "release-notes") : null,
+      ],
+    });
+  }
+
+  // T3's section shows `titleAction` right after its title (config.header: "titleAction"). Where
+  // that couldn't be confirmed when the patch was made, the version goes into the title itself.
+  function header() {
+    const { jsxs } = bindings();
+    const about = safely(About, {}, "about");
+    if (config.header === "titleAction") return { title: TITLE, titleAction: about };
+    return {
+      title: jsxs("span", { className: "inline-flex flex-wrap items-center gap-x-1", children: [TITLE, about] }),
+    };
   }
 
   // ---------------------------------------------------------------- error boundary
@@ -817,7 +979,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     rows.push(jsx(RestartRow, {}, "auto-restart"));
     return jsx(Section, {
       id: SECTION_ID,
-      title: "T3 Code Extras",
+      ...header(),
       description: "Added by t3code-extras. Changes apply right away, in every window, and are saved on this device.",
       children: rows,
     });
@@ -827,6 +989,12 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     Section: (props) => safely(Extras, props),
     internals: {
       Extras,
+      About,
+      allowedLink,
+      updateText,
+      loadUpdate,
+      getUpdate,
+      openUpdateDialog,
       RestartRow,
       ReviewOptions,
       HoursEditor,

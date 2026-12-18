@@ -38,6 +38,9 @@ import {
 export const CLIENT = "__t3xUpdateNotice";
 export const SERVICE = "__t3xUpdateService";
 export const ROUTE = "/__t3code-extras/update/";
+// The window event that asks the sidebar's update notice to open its dialog (sent by the header of
+// the "T3 Code Extras" section in Settings > Labs, another chunk).
+export const OPEN_EVENT = "t3code-extras:open-update";
 
 const DIALOG_SLOTS = {
   Popup: "alert-dialog-popup",

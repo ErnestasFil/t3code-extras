@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { REPOSITORY } from "../../repository.mjs";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
-import { CLIENT, ROUTE, SERVICE } from "./locate.mjs";
+import { CLIENT, OPEN_EVENT, ROUTE, SERVICE } from "./locate.mjs";
 
 const ORIGIN = "t3code://app";
 
@@ -295,6 +295,24 @@ export async function selfTestNotice(patchedSource, plan) {
     assert.deepEqual(sent, [{ url: `${ROUTE}restart`, method: "POST", header: "1" }]);
     assert.equal(client.internals.getState().status, "restarting");
     report.push("indicator and dialog: ok");
+
+    // The Labs page's "v… available" asks for the dialog with a cancelable window event.
+    setState(available);
+    const ask = new Event(OPEN_EVENT, { cancelable: true });
+    let opened = false;
+    assert.equal(
+      client.internals.answerOpen(ask, () => (opened = true)),
+      true,
+      "the dialog opens for the event",
+    );
+    assert.ok(opened && ask.defaultPrevented, "and the sender learns it was handled");
+    assert.equal(
+      client.internals.answerOpen(ask, () => {}),
+      false,
+      "only one notice answers",
+    );
+    assert.match(patchedSource, new RegExp(`"openEvent":"${OPEN_EVENT}"`), "the event name is baked in");
+    report.push("opened from the Labs page: ok");
 
     // A failed install is shown, and can be tried again.
     globalThis.fetch = async () => {

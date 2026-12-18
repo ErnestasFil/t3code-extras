@@ -95,7 +95,7 @@ export async function selfTest(
   patchedSource,
   plan,
   switches,
-  { restartAvailable = true, reviewsAvailable = false } = {},
+  { restartAvailable = true, reviewsAvailable = false, about = null, updateAvailable = false } = {},
 ) {
   const report = [];
   const inserted = checkInsertedProps(patchedSource, CLIENT);
@@ -106,7 +106,9 @@ export async function selfTest(
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
     const section = client.internals.Extras();
     assert.equal(section.type.name, "Section", "T3's settings section");
-    assert.equal(section.props.title, "T3 Code Extras");
+    const titleText =
+      typeof section.props.title === "string" ? section.props.title : section.props.title.props.children[0];
+    assert.equal(titleText, "T3 Code Extras");
     const switchRows = (children) => children.slice(0, -1).filter((row) => row.key !== "review-options");
     const rows = switchRows(section.props.children);
     assert.deepEqual(
@@ -143,6 +145,7 @@ export async function selfTest(
     }
   });
 
+  if (about) report.push(...(await selfTestHeader(patchedSource, plan, about, { updateAvailable })));
   if (reviewsAvailable) report.push(...(await selfTestReviewOptions(patchedSource, plan)));
 
   // The restart row: read from and saved by the main process (when its service was patched in).
@@ -160,6 +163,62 @@ export async function selfTest(
     assert.ok(service.requests.every((r) => r.url.endsWith("/settings") && r.header === "1"));
   });
   report.push("restart setting: ok");
+  return report;
+}
+
+// The header's version and links, and what follows from it once the update service names a newer
+// release. Renders About (the header's part next to the title) from the section, wherever it was put.
+export function aboutOf(section) {
+  const holder = section.props.titleAction ?? section.props.title?.props?.children?.[1];
+  assert.ok(holder?.props?.component, "the header's version part, in its own error boundary");
+  return holder.props.component(holder.props.props);
+}
+
+const linksOf = (about) => elements(about).filter((e) => e.type === "a");
+
+export async function selfTestHeader(patchedSource, plan, about, { updateAvailable }) {
+  const report = [];
+  await withStorageAsync(async () => {
+    const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
+    const { allowedLink, loadUpdate, Extras } = client.internals;
+    const header = aboutOf(Extras());
+    const version = elements(header).find((e) => e.props["data-t3code-extras-version"]);
+    assert.equal(version?.props.children, about.label, "the version that made the patch");
+    const links = Object.fromEntries(linksOf(header).map((a) => [a.props["data-t3code-extras-link"], a]));
+    assert.equal(links.github?.props.href, about.github, "a GitHub link");
+    assert.equal(links["release-notes"]?.props.href ?? null, about.releaseNotes, "release notes only for a release");
+    for (const a of Object.values(links)) {
+      assert.equal(a.props.target, "_blank", "opened outside the app window");
+      assert.equal(allowedLink(a.props.href), a.props.href, "only this repository's pages");
+    }
+    for (const url of [`https://github.com/${about.repository}-fake`, "https://example.com/", "javascript:alert(1)"])
+      assert.equal(allowedLink(url), null, `${url} refused`);
+
+    if (!updateAvailable) return;
+    const fetch = async (url) => {
+      assert.match(String(url), /\/status$/);
+      return new Response(JSON.stringify({ t3codeExtrasUpdate: 1, status: "available", latest: "99.0.0" }), {
+        headers: { "content-type": "application/json" },
+      });
+    };
+    await withFetch(fetch, loadUpdate);
+    const update = linksOf(aboutOf(Extras())).find((a) => a.props["data-t3code-extras-link"] === "update");
+    assert.equal(update?.props.children, "v99.0.0 available", "a newer release is named");
+    assert.equal(allowedLink(update.props.href), update.props.href);
+    // The sidebar's notice answers: the dialog opens and the link isn't followed.
+    const saved = { dispatchEvent: globalThis.dispatchEvent };
+    let followed = true;
+    globalThis.dispatchEvent = (event) => (event.preventDefault(), false);
+    try {
+      update.props.onClick({ preventDefault: () => (followed = false) });
+    } finally {
+      if (saved.dispatchEvent) globalThis.dispatchEvent = saved.dispatchEvent;
+      else delete globalThis.dispatchEvent;
+    }
+    assert.equal(followed, false, "the update dialog opens instead of the page");
+  });
+  report.push(`header: ${about.label}, ${about.releaseNotes ? "GitHub and release notes" : "GitHub"}: ok`);
+  if (updateAvailable) report.push("header: a newer release opens the update dialog: ok");
   return report;
 }
 
