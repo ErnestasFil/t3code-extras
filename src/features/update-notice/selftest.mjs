@@ -23,6 +23,8 @@ export function fakeRelease(version, { repository = REPOSITORY } = {}) {
     html_url: `https://github.com/${repository}/releases/tag/v${version}`,
     draft: false,
     prerelease: false,
+    published_at: "2026-01-02T03:04:05Z",
+    body: `## What's new\n\n- Docs: made-up change for ${version} (#1)`,
     assets: ["t3code-extras.mjs", "t3code-extras.mjs.sha256", "install.sh"].map((name) => ({
       name,
       browser_download_url: download(name),
@@ -73,7 +75,7 @@ export function fakeMainProcess({ routes = {}, home, run = () => ({ error: new E
   return { host, require, calls };
 }
 
-export const apiUrl = (repository = REPOSITORY) => `https://api.github.com/repos/${repository}/releases/latest`;
+export const apiUrl = (repository = REPOSITORY) => `https://api.github.com/repos/${repository}/releases?per_page=20`;
 
 export const appRequest = (action, { method = "GET", headers = { "x-t3code-extras": "1" } } = {}) =>
   new Request(`${ORIGIN}${ROUTE}${action}`, { method, headers });
@@ -102,7 +104,7 @@ export async function selfTestService(patchedSource, { version }) {
     };
 
     // T3 Code's own requests are untouched.
-    let fake = fakeMainProcess({ home, routes: { [apiUrl()]: jsonResponse(fakeRelease(newer)) } });
+    let fake = fakeMainProcess({ home, routes: { [apiUrl()]: jsonResponse([fakeRelease(newer)]) } });
     let handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
     assert.equal(await (await handler(new Request(`${ORIGIN}/assets/main.js`))).text(), "index");
     assert.deepEqual(original, [`${ORIGIN}/assets/main.js`]);
@@ -123,7 +125,16 @@ export async function selfTestService(patchedSource, { version }) {
     assert.equal(status.current, version);
     await handler(appRequest("status"));
     assert.deepEqual(fake.calls.fetch, [apiUrl()], "checked once, then cached");
+    assert.equal(status.notes?.[0]?.version, newer, "with the release's notes");
     report.push("update check: ok");
+
+    // Check now: past the cache, then not again within 30 seconds.
+    const checkNow = async () => (await handler(appRequest("check", { method: "POST" }))).json();
+    assert.equal((await checkNow()).checkNow, "checked");
+    assert.equal(fake.calls.fetch.length, 2, "asked GitHub again");
+    assert.equal((await checkNow()).checkNow, "too-soon");
+    assert.equal(fake.calls.fetch.length, 2);
+    report.push("check now: ok");
 
     // Offline (a fresh cache): nothing to show, no error.
     fs.rmSync(path.join(home, "update-check.json"), { force: true });
@@ -274,6 +285,25 @@ export async function selfTestNotice(patchedSource, plan) {
     update.props.onClick();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(sent, [{ url: `${ROUTE}install`, method: "POST", header: "1" }]);
+
+    // What's new: the notes of the releases it brings, as text, links only to this repository.
+    const notes = [
+      {
+        version: "1.1.0",
+        url: `https://github.com/${REPOSITORY}/releases/tag/v1.1.0`,
+        publishedAt: null,
+        body: "## What's new\n\n- Docs: a made-up change (#9) <b>x</b> [elsewhere](https://example.com)",
+      },
+    ];
+    const whatsNew = client.internals.WhatsNew({ s: { ...available, notes } });
+    assert.match(textOf(whatsNew), /What's new in v1\.1\.0/);
+    assert.deepEqual(
+      elements(whatsNew)
+        .filter((e) => e.type === "a")
+        .map((e) => e.props.href),
+      [`https://github.com/${REPOSITORY}/pull/9`],
+    );
+    assert.doesNotMatch(textOf(whatsNew), /<b>|example\.com/);
     const restart = Notice({});
     assert.equal(elements(restart).find((e) => typeName(e) === "Icon")?.props.status, "downloaded");
     const restartDialog = Dialog({ open: true, onOpenChange: () => {}, s: client.internals.getState() });

@@ -3,36 +3,55 @@
 [Back to README](../../README.md)
 
 When a new T3 Code Extras release is out, an update button appears at the bottom of the sidebar, next to T3 Code's
-own. One click installs it, and a second one restarts T3 Code to load it. Nothing is installed or restarted until
-you click.
+own. Its dialog shows what's new, one click installs the release, and a second one restarts T3 Code to load it.
+Nothing is installed or restarted until you click.
 
-<img src="../images/update-notice-sidebar.png" width="300" alt="Update button at the bottom of the sidebar, with the tooltip t3code-extras v0.2.0 available">
+<img src="../images/update-notice-sidebar.png" width="300" alt="Update button at the bottom of the sidebar, with the tooltip t3code-extras v2.4.0 available and the first three changes of that made-up release">
 
 ## Where to turn it on or off
 
 - Settings → T3 Code Extras → Updates tab → **Update notice**. It is on by default. While it is off, no update check is
   made at all.
+- **Update check**, in the same section, says when GitHub was last asked and what it found. **Check now** asks
+  again right away. See [The update check](#the-update-check).
 - **Restart T3 Code**, in the same section, is **Never** by default. See [Automatic restart](#automatic-restart).
 
 ## Updating from the sidebar
 
-1. Click the update button.
-2. Click **Update**. The release is downloaded, its checksum is checked and it is installed.
+1. Click the update button. Hovering it shows the first changes of the new release.
+2. Read [what's new](#whats-new) and click **Update**. The release is downloaded, its checksum is checked and
+   it is installed.
 3. Click **Restart T3 Code** in the same dialog. T3 Code quits as usual (running agents and terminal commands
    stop) and opens again with the new release.
 
-<img src="../images/update-notice-dialog.png" width="400" alt="Update t3code-extras dialog with Cancel and Update">
+<img src="../images/update-notice-dialog.png" width="480" alt="Update t3code-extras dialog: What's new in v2.4.0, v2.3.1 and v2.3.0 with made-up notes, Full release notes, Cancel and Update">
 
 Running the [install command](../../README.md#install) again also updates.
+
+## What's new
+
+The dialog lists the release notes of every release after the one you run, newest first, so skipping a few
+releases doesn't hide anything. Each release has its own **What's new in v…** part with how long ago it came out.
+Long notes scroll; **Full release notes** below them opens the releases page on GitHub.
+
+- The notes are drawn like T3 Code's own release notes: headings, bullet points, **bold**, `code` and links. Nothing
+  in them is run or shown as HTML.
+- Links open in your browser, and only links to the T3 Code Extras repository on GitHub are links at all. A pull
+  request number such as #23 links to that pull request.
+- After **Update**, while T3 Code waits for its restart, the dialog shows the same notes.
 
 ## The update check
 
 - It runs only while T3 Code is open, about every ten minutes.
+- One request asks for the 20 most recent releases: the newest one is the update, and their notes are what the
+  dialog shows. They are kept with the check in `~/.t3code-extras/update-check.json`.
 - After a failure it waits half an hour, so a GitHub rate limit can reset.
+- **Check now** (Settings → T3 Code Extras → Updates) skips the ten minutes, at most once every 30 seconds for all
+  windows together. While GitHub's rate limit is used up it still waits, and says until when.
 - It stays quiet when GitHub can't be reached.
 - If GitHub's public API doesn't answer with a release (rate limited, or no release it can see), it may ask the
   [GitHub CLI](https://cli.github.com), if installed, and then also download the update with it.
-- It only asks GitHub for the latest release. Nothing about you is sent.
+- It only asks GitHub for the list of recent releases. Nothing about you is sent.
 
 ## Automatic restart
 

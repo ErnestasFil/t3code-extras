@@ -31,7 +31,7 @@ the update dialog). The tab you last opened is shown again next time.
 | Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).   |
 | Quick actions | The Quick actions switch, and where the actions are edited.                                           |
 | Usage         | Usage per account and Custom time ranges.                                                             |
-| Updates       | The installed version and its links, the Update notice switch and **Restart T3 Code** (how and when). |
+| Updates       | The installed version and links, Update notice and **Check now**, **Restart T3 Code** (how and when). |
 
 ### Where the page is
 

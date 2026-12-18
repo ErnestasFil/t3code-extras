@@ -8,7 +8,11 @@ import {
   updateNoticeFeature,
   updateServiceFeature,
 } from "../../src/features/update-notice/index.mjs";
-import { planUpdateNotice } from "../../src/features/update-notice/locate.mjs";
+import { CLIENT, planUpdateNotice } from "../../src/features/update-notice/locate.mjs";
+import { elements, pageStubs } from "../../src/features/update-notice/selftest.mjs";
+import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
+import { CLIENT_ASSETS } from "../../src/features/assets.mjs";
+import { REPOSITORY } from "../../src/repository.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
@@ -45,4 +49,41 @@ test("a future build with every identifier renamed is still patched", skipWithou
   const renamed = renameAll(sidebar);
   const { plan } = await buildUpdateNoticePatch(renamed);
   assert.notEqual(plan.bindings.Icon, planUpdateNotice(sidebar).bindings.Icon);
+});
+
+test("every class of What's new and the tooltip's peek is in T3's stylesheet", skipWithoutApp, async () => {
+  const css = archive
+    .list(CLIENT_ASSETS)
+    .filter((name) => name.endsWith(".css"))
+    .map((name) => archive.readText(`${CLIENT_ASSETS}/${name}`))
+    .join("\n");
+  const { code, plan } = await buildUpdateNoticePatch(sidebar);
+  const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+  const notes = [
+    {
+      version: "9.1.0",
+      url: `https://github.com/${REPOSITORY}/releases/tag/v9.1.0`,
+      publishedAt: "2026-01-02T03:04:05Z",
+      body: "## What's new\n\n- Demo: a made-up change with `code` and **bold** (#1)\n\n### Fixes\n\n- Demo fix\n\nA paragraph.",
+    },
+    { version: "9.0.1", url: `https://github.com/${REPOSITORY}/releases/tag/v9.0.1`, publishedAt: null, body: "" },
+  ];
+  const s = {
+    status: "available",
+    current: "9.0.0",
+    latest: "9.1.0",
+    machine: "Demo Mac",
+    url: notes[0].url,
+    releases: `https://github.com/${REPOSITORY}/releases/`,
+    notes,
+  };
+  const { WhatsNew, Peek } = client.internals;
+  const classes = new Set(
+    elements([WhatsNew({ s }), Peek({ s, tooltip: "x" })]).flatMap((e) => String(e.props.className ?? "").split(/\s+/)),
+  );
+  classes.delete("");
+  assert.ok(classes.has("list-disc") && classes.has("overflow-y-auto"), "the notes are rendered");
+  const escape = (name) => name.replace(/[[\]/.:%()#,]/g, (c) => `\\${c}`);
+  const missing = [...classes].filter((name) => !css.includes(`.${escape(name)}`));
+  assert.deepEqual(missing, []);
 });
