@@ -14,14 +14,17 @@
 import {
   Tally,
   getProperty,
+  isFunction,
   isIdentifier,
   isModuleBinding,
   jsxCall,
   jsxValues,
   moduleBindings,
   parseModule,
+  propertyKey,
   walk,
 } from "../../ast.mjs";
+import path from "node:path";
 
 export const CLIENT = "__t3xSettings";
 
@@ -101,6 +104,54 @@ export function planSettings(source) {
     { start: children.end, end: children.end, text: `,(0,${ns}.jsx)(${CLIENT}.Section,{})]})` },
   ];
   return { edits, bindings, page: text(sites[0].call.arguments[0]) };
+}
+
+// Where the header's version and links go: "titleAction" when T3's settings section takes that prop
+// (it shows it right after the title), otherwise "title" (they go into the title itself). The
+// section usually comes from another chunk: it is followed through the import to its declaration,
+// whose props must name titleAction. Without the archive, or when that can't be confirmed, "title".
+// Returns { slot, reason }.
+export function planHeader(source, section, { archive, relPath } = {}) {
+  const title = (reason) => ({ slot: "title", reason });
+  if (!archive || !relPath) return title("the section's chunk wasn't looked at");
+  try {
+    let declaring = { source, ast: parseModule(source), name: section };
+    const specifier = declaring.ast.body
+      .filter((node) => node.type === "ImportDeclaration")
+      .flatMap((node) => node.specifiers.map((spec) => ({ spec, from: node.source.value })))
+      .find(({ spec }) => spec.local.name === section);
+    if (specifier) {
+      const { spec, from } = specifier;
+      if (spec.type !== "ImportSpecifier" || !/^\.\.?\//.test(from)) return title(`the section is imported oddly`);
+      const file = path.posix.normalize(path.posix.join(path.posix.dirname(relPath), from));
+      const imported = spec.imported.name ?? spec.imported.value;
+      const otherSource = archive.readText(file);
+      const otherAst = parseModule(otherSource);
+      const exported = otherAst.body
+        .filter((node) => node.type === "ExportNamedDeclaration" && !node.source)
+        .flatMap((node) => node.specifiers)
+        .find((s) => (s.exported.name ?? s.exported.value) === imported);
+      if (!exported) return title(`the section's export not found in ${file}`);
+      declaring = { source: otherSource, ast: otherAst, name: exported.local.name };
+    }
+    const declaration = declaring.ast.body
+      .flatMap((node) =>
+        node.type === "FunctionDeclaration"
+          ? [{ id: node.id, fn: node }]
+          : node.type === "VariableDeclaration"
+            ? node.declarations.map((d) => ({ id: d.id, fn: d.init }))
+            : [],
+      )
+      .find(({ id, fn }) => isIdentifier(id, declaring.name) && isFunction(fn));
+    if (!declaration) return title("the section's declaration not found");
+    let takes = false;
+    walk.full(declaration.fn, (node) => {
+      if (node.type === "ObjectPattern" && node.properties.some((p) => propertyKey(p) === "titleAction")) takes = true;
+    });
+    return takes ? { slot: "titleAction", reason: null } : title("the section takes no titleAction");
+  } catch (error) {
+    return title(`the section's chunk could not be read: ${error.message}`);
+  }
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).

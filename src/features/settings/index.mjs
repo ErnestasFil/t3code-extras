@@ -4,9 +4,11 @@ import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { createSettingsClient } from "./client.js";
-import { clientPrelude, planSettings } from "./locate.mjs";
+import { aboutInfo } from "./about.mjs";
+import { clientPrelude, planHeader, planSettings } from "./locate.mjs";
 import { selfTest } from "./selftest.mjs";
-import { ROUTE } from "../update-notice/locate.mjs";
+import { OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
+import { build } from "../../build-info.mjs";
 import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
 import { createReviewSettings } from "../review-reminders/settings-store.js";
 import { createReviewViews } from "../review-reminders/views.js";
@@ -52,14 +54,19 @@ export const SWITCHES = [
 const isLabsChunk = (source) => source.includes("labs-warning-title");
 
 // `built`: ids of the features already built for this archive (this one is built last).
-export async function buildSettingsPatch(source, { built = [] } = {}) {
+// `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and
+// `relPath`: where the chunk comes from, to check T3's section takes a titleAction (see planHeader).
+export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath } = {}) {
   const plan = planSettings(source);
+  const header = planHeader(source, plan.bindings.Section, { archive, relPath });
+  const about = aboutInfo(buildInfo);
   const switches = SWITCHES.map(({ needs, ...item }) => ({
     ...item,
     available: needs.every((id) => built.includes(id)),
   }));
   const restartAvailable = built.includes("update-service");
   const reviewsAvailable = switches.some((item) => item.id === "review-reminders" && item.available);
+  const updateAvailable = switches.some((item) => item.id === "update-notice" && item.available);
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createSettingsClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -68,19 +75,27 @@ export async function buildSettingsPatch(source, { built = [] } = {}) {
       switches,
       restart: { route: ROUTE, available: restartAvailable },
       reviews: { route: REVIEWS_ROUTE, available: reviewsAvailable },
+      about,
+      update: { available: updateAvailable, openEvent: OPEN_EVENT },
+      header: header.slot,
     },
     extraSources: [createReviewSettings.toString(), createReviewViews.toString(), createReviewRules.toString()],
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
   parseModule(code); // throws on a syntax error
-  const report = await selfTest(code, plan, switches, { restartAvailable, reviewsAvailable });
-  return { code, plan, report };
+  const report = await selfTest(code, plan, switches, { restartAvailable, reviewsAvailable, about, updateAvailable });
+  report.push(
+    header.slot === "titleAction"
+      ? `header: ${about.label} after the title (T3's titleAction)`
+      : `header: ${about.label} in the title (${header.reason})`,
+  );
+  return { code, plan: { ...plan, header }, report };
 }
 
 export const settingsFeature = {
   id: "settings",
   title: "T3 Code Extras switches in Settings > Labs",
   findTarget: (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk),
-  build: (source, { built }) => buildSettingsPatch(source, { built }),
+  build: (source, { built, archive, relPath }) => buildSettingsPatch(source, { built, archive, relPath }),
 };

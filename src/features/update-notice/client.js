@@ -1,7 +1,7 @@
 // The update notice in T3 Code's sidebar, running inside T3 Code. Injected with
 // Function.prototype.toString, so it must stay self-contained: page bindings come in through
 // `getPage()` (found by locate.mjs), the on/off switch through `flags` and the repository through
-// `config` ({ repository }).
+// `config` ({ repository, openEvent }).
 //
 // When a newer t3code-extras release exists, an update button like T3 Code's own sits next to it at
 // the bottom of the sidebar. Clicking it opens a dialog in the style of T3's "Update N machines?";
@@ -11,6 +11,10 @@
 // process talk through T3's app protocol (`ROUTE`);
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
 // fail and nothing is shown.
+//
+// Other chunks can open the dialog: the Labs page's "v0.4.1 available" sends `config.openEvent` on
+// the window, cancelable. A mounted notice with something to show answers by opening its dialog
+// and cancelling the event, so the sender knows it was handled (and only one notice answers).
 export function createUpdateNoticeClient(getPage, flags, config) {
   const FEATURE = "update-notice";
   const ROUTE = "/__t3code-extras/update/";
@@ -257,6 +261,16 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     });
   }
 
+  // Answers an "open the update dialog" event: true when `open` was called.
+  function answerOpen(event, open) {
+    const s = getState();
+    if (event.defaultPrevented || !flags.isEnabled(FEATURE) || !s || !SHOWN.includes(s.status) || !s.latest)
+      return false;
+    event.preventDefault();
+    open();
+    return true;
+  }
+
   function Notice() {
     const { React, jsx, jsxs, Item, Icon, Tooltip } = bindings();
     const on = React.useSyncExternalStore(
@@ -270,6 +284,12 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       if (!on) return undefined;
       start();
       return stop;
+    }, [on]);
+    React.useEffect(() => {
+      if (!on || !config.openEvent || typeof globalThis.addEventListener !== "function") return undefined;
+      const listener = (event) => answerOpen(event, () => setOpen(true));
+      globalThis.addEventListener(config.openEvent, listener);
+      return () => globalThis.removeEventListener(config.openEvent, listener);
     }, [on]);
     if (!on || !s || !SHOWN.includes(s.status) || !s.latest) return null;
 
@@ -312,6 +332,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     internals: {
       Notice,
       Dialog,
+      answerOpen,
       texts,
       refresh,
       install,
