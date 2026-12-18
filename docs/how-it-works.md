@@ -36,9 +36,9 @@ Nothing about you leaves your Mac. No telemetry, no accounts. The only network r
 
 - **Releases from GitHub**: the install and uninstall scripts, the update check and the download when you click
   Update. See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
-  off in Settings → Labs → T3 Code Extras and no check is made at all.
+  off in Settings → T3 Code Extras and no check is made at all.
 - **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
-  projects that are switched on in Labs. With none, or with the feature off, `gh` is never run. See
+  projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See
   [How often GitHub is asked](features/review-reminders.md#how-often-github-is-asked).
 
 [Back to README](../README.md)

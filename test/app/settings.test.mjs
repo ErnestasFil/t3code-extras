@@ -1,7 +1,14 @@
-// The "T3 Code Extras" section against the real T3 Code Nightly Labs chunk (skipped without the app).
+// The "T3 Code Extras" settings against the real T3 Code Nightly chunks (skipped without the app).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSettingsPatch, settingsFeature } from "../../src/features/settings/index.mjs";
+import {
+  buildSettingsPatch,
+  settingsFeature,
+  settingsNavigationFeature,
+  settingsRouteFeature,
+} from "../../src/features/settings/index.mjs";
+import { buildFeatures } from "../../src/patcher.mjs";
+import { features } from "../../src/features/index.mjs";
 import { CLIENT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
 import { aboutOf, pageStubs, withFetch, withStorageAsync } from "../../src/features/settings/selftest.mjs";
 import { elements } from "../../src/features/update-notice/selftest.mjs";
@@ -86,5 +93,64 @@ test("every class the header uses is in T3's stylesheet", skipWithoutApp, async 
     const escape = (name) => name.replace(/[[\]/.:%()#,]/g, (c) => `\\${c}`);
     const missing = [...classes].filter((name) => !css.includes(`.${escape(name)}`));
     assert.deepEqual(missing, []);
+  });
+});
+
+// ---- a page of their own: Settings > T3 Code Extras, right under Labs
+test("the extras get a Settings sidebar entry under Labs and a page of their own", skipWithoutApp, async () => {
+  const { built, skipped } = await buildFeatures(archive.path, features);
+  const ids = built.map((b) => b.feature.id);
+  assert.deepEqual(
+    skipped.filter((s) => s.feature.id.startsWith("settings")),
+    [],
+    "nothing of the settings skipped",
+  );
+  for (const id of ["settings-route", "settings-nav", "settings"]) assert.ok(ids.includes(id), id);
+  const report = built.flatMap((b) => (b.feature.id.startsWith("settings") ? b.report : []));
+  for (const line of [
+    "route: /settings/t3code-extras, rendered by the Labs route's component",
+    "nav: a puzzle icon made with T3's lucide factory",
+    'nav: "T3 Code Extras" after Labs, without an environment picker',
+    "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
+    "page: a row on the Labs page leads there",
+  ])
+    assert.ok(report.includes(line), `${line}\n${report.join("\n")}`);
+});
+
+test("the entry goes right after Labs in T3's last sidebar group", skipWithoutApp, async () => {
+  const relPath = settingsNavigationFeature.findTarget(archive);
+  const { code } = await settingsNavigationFeature.build(archive.readText(relPath), {
+    built: [...ALL, "settings-route"],
+    archive,
+    relPath,
+  });
+  assert.match(code, /"\/settings\/labs":[\w$]+,"\/settings\/t3code-extras":__t3xSettingsNav\.Icon/);
+  assert.match(code, /__t3xSettingsNav\.paths\([\w$]+\.paths\)\.map\(/);
+  const main = archive.readText(settingsRouteFeature.findTarget(archive));
+  assert.match(
+    main,
+    /paths:\[`\/settings\/maintenance`,`\/settings\/labs`,`\/settings\/about`,`\/settings\/archived`\]/,
+  );
+});
+
+test("the Labs page row's classes are in T3's stylesheet", skipWithoutApp, async () => {
+  const css = archive
+    .list(CLIENT_ASSETS)
+    .filter((name) => name.endsWith(".css"))
+    .map((name) => archive.readText(`${CLIENT_ASSETS}/${name}`))
+    .join("\n");
+  const { code, plan } = await buildSettingsPatch(labs, { built: [...ALL, "settings-route", "settings-nav"] });
+  await withStorageAsync(async () => {
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const row = client.internals.LabsLink();
+    const classes = elements(row)
+      .flatMap((e) => String(e.props?.className ?? "").split(/\s+/))
+      .filter(Boolean);
+    assert.ok(classes.length > 0);
+    const escape = (name) => name.replace(/[[\]/.:%()#,]/g, (c) => `\\${c}`);
+    assert.deepEqual(
+      classes.filter((name) => !css.includes(`.${escape(name)}`)),
+      [],
+    );
   });
 });

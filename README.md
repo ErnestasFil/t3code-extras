@@ -36,7 +36,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 | Quick actions             | Saved prompts in the thread panel, sent with one click. A movable section of its own.      | [Details](docs/features/quick-actions.md)      |
 | Update notice and restart | A sidebar button installs a new release, then restarts T3 Code to load it.                 | [Details](docs/features/update-notice.md)      |
 | Review reminders          | Pull requests waiting for your review, with Worky review times, and My PRs in the sidebar. | [Details](docs/features/review-reminders.md)   |
-| Labs settings             | Every setting in Settings → Labs → T3 Code Extras, in tabs per feature.                    | [Details](docs/features/labs-settings.md)      |
+| Extras settings           | Every setting in Settings → T3 Code Extras, right under Labs, in tabs per feature.         | [Details](docs/features/labs-settings.md)      |
 
 How the patching works, and what it does and doesn't touch: [How it works, safety and privacy](docs/how-it-works.md).
 
@@ -67,15 +67,15 @@ extras applied after T3 Code updates itself.
 
 ## Settings
 
-Everything is in **Settings → Labs → T3 Code Extras** (Labs asks you to confirm once before it opens), in tabs:
+Everything is in **Settings → T3 Code Extras**, the entry right under Labs in the Settings sidebar, in tabs:
 **Overview** (a switch for each feature), **Reviews**, **Quick actions**, **Usage** and **Updates**. A change
 applies right away, in every window.
 
-| Setting                       | Default | More                                                                  |
-| ----------------------------- | ------- | --------------------------------------------------------------------- |
-| One switch per feature        | On      | [Labs settings](docs/features/labs-settings.md)                       |
-| Review reminders options      |         | [Options in Labs](docs/features/review-reminders.md#options-in-labs)  |
-| Restart T3 Code automatically | Off     | [Automatic restart](docs/features/update-notice.md#automatic-restart) |
+| Setting                       | Default | More                                                                         |
+| ----------------------------- | ------- | ---------------------------------------------------------------------------- |
+| One switch per feature        | On      | [Extras settings](docs/features/labs-settings.md)                            |
+| Review reminders options      |         | [Options in Settings](docs/features/review-reminders.md#options-in-settings) |
+| Restart T3 Code automatically | Off     | [Automatic restart](docs/features/update-notice.md#automatic-restart)        |
 
 ## Updating
 
@@ -129,7 +129,7 @@ logged in `~/.t3code-extras/apply.log`.
 
 They are re-applied automatically, usually within half a minute of the update. If T3 Code is open (also when you
 reopened it while they were being re-applied), you get the notification "T3 Code Extras is ready: restart T3 Code
-to load it". Restart T3 Code, or turn on **Restart T3 Code automatically** in Settings → Labs → T3 Code Extras →
+to load it". Restart T3 Code, or turn on **Restart T3 Code automatically** in Settings → T3 Code Extras →
 Updates to have it done for you. `status` says `running old code: restart it` until you do.
 
 If re-applying takes minutes (see the times in `~/.t3code-extras/apply.log`), the background job may still have
@@ -140,7 +140,7 @@ an older low-priority setting: run the install command again, which rewrites and
 <details>
 <summary><b>A feature is missing</b></summary>
 
-First look in Settings → Labs → T3 Code Extras: its switch may be off. If it says it was not added to this T3 Code
+First look in Settings → T3 Code Extras: its switch may be off. If it says it was not added to this T3 Code
 version, or the section isn't there at all, check `status`. If the feature isn't listed under `features`, run
 `plan`: a feature marked `skipped` means that T3 Code build changed something it relies on, and a new T3 Code
 Extras release is needed. T3 Code itself is unaffected.

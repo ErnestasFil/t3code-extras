@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
 import { elements, textOf } from "../review-reminders/selftest.mjs";
-import { CLIENT } from "./locate.mjs";
+import { CLIENT, LABS_ROUTE } from "./locate.mjs";
+import { parseModule } from "../../ast.mjs";
 
 const STORAGE_KEY = "t3code-extras:features:v1";
 
@@ -34,6 +35,8 @@ export function pageStubs(bindings) {
     [bindings.Section, component("Section")],
     [bindings.Row, component("Row")],
     [bindings.Switch, component("Switch")],
+    [bindings.PageWrapper, component("PageWrapper")],
+    [bindings.useNavigate, () => () => {}],
   ]);
 }
 
@@ -97,8 +100,9 @@ export async function withFetch(fetch, fn) {
 
 // Renders a stand-in tree: calls our function components (and the error boundary) until only T3's
 // section, row and switch stand-ins and plain elements are left, every prop included.
-// The dropdown (picker.js) is left as it is: its props are what the settings give it.
-const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker"]);
+// The dropdown (picker.js) is left as it is: its props are what the settings give it. T3's page
+// container holds the extras on their own page.
+const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker", "PageWrapper"]);
 export function render(node) {
   if (Array.isArray(node)) return node.map(render);
   if (!node || typeof node !== "object" || !("type" in node) || !("props" in node)) return node;
@@ -130,9 +134,10 @@ export async function selfTest(
   patchedSource,
   plan,
   switches,
-  { restartAvailable = true, reviewsAvailable = false, about = null, updateAvailable = false } = {},
+  { restartAvailable = true, reviewsAvailable = false, about = null, updateAvailable = false, route = null } = {},
 ) {
   const report = [];
+  if (route) report.push(...selfTestOwnPage(patchedSource, plan, route));
   const inserted = checkInsertedProps(patchedSource, CLIENT);
   assert.equal(inserted, 1, "one section on the Labs page");
   report.push(`emitted code: ${inserted} inserted section wired correctly`);
@@ -571,4 +576,85 @@ export async function selfTestReviewOptions(patchedSource, plan) {
   );
   report.push("reviews tab: ok");
   return report;
+}
+
+// A page of its own: the Labs route's component draws the extras, in T3's page container, on their
+// route and T3's Labs page everywhere else; the Labs page has a row leading to them.
+export function selfTestOwnPage(patchedSource, plan, route) {
+  const ast = parseModule(patchedSource);
+  const exported = ast.body
+    .filter((node) => node.type === "ExportNamedDeclaration" && !node.source)
+    .flatMap((node) => node.specifiers)
+    .find((s) => (s.exported.name ?? s.exported.value) === "component");
+  assert.equal(exported?.local.name, LABS_ROUTE, "the Labs route's component is wrapped");
+  const wrapper = ast.body.find((node) => node.type === "FunctionDeclaration" && node.id?.name === LABS_ROUTE);
+  assert.ok(wrapper, "the wrapper is declared");
+  assert.ok(plan.bindings.PageWrapper, "T3's page container");
+  assert.ok(
+    ast.body.some(
+      (node) =>
+        (node.type === "FunctionDeclaration" && node.id?.name === route.component) ||
+        (node.type === "VariableDeclaration" && node.declarations.some((d) => d.id.name === route.component)),
+    ),
+    "T3's Labs component is still there",
+  );
+  const navigations = [];
+  const stubs = pageStubs(plan.bindings);
+  if (plan.bindings.useNavigate) stubs.set(plan.bindings.useNavigate, () => (to) => navigations.push(to));
+  const savedLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const at = (hash, pathname = "/") =>
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { hash, pathname } });
+  withStorage(() => {
+    try {
+      const client = evaluatePrelude(patchedSource, CLIENT, stubs);
+      const Labs = component("Labs");
+      const wrapped = new Function(
+        CLIENT,
+        route.component,
+        `${patchedSource.slice(wrapper.start, wrapper.end)}; return ${LABS_ROUTE};`,
+      )(client, Labs);
+      for (const [hash, pathname, ours] of [
+        ["#/settings/t3code-extras", "/index.html", true],
+        ["#/settings/t3code-extras?machine=a", "/index.html", true],
+        ["#/settings/labs", "/index.html", false],
+        ["", "/settings/t3code-extras", true],
+        ["", "/settings/labs", false],
+        ["#/settings/t3code-extras-other", "/", false],
+      ]) {
+        at(hash, pathname);
+        const drawn = wrapped({});
+        if (!ours) {
+          assert.equal(drawn.type, Labs, `${hash || pathname}: T3's Labs page`);
+          continue;
+        }
+        assert.equal(drawn.type.name, "PageWrapper", `${hash || pathname}: in T3's page container`);
+        const page = render(drawn);
+        const sections = elements(page).filter((e) => e.type?.name === "Section");
+        assert.equal(sections[0]?.props.id, "t3code-extras", "the header first");
+      }
+      // The Labs page: one row leading to the extras' page, none of the extras themselves.
+      at("#/settings/labs", "/index.html");
+      const onLabs = render(client.Section({}));
+      const sections = elements(onLabs).filter((e) => e.type?.name === "Section");
+      if (plan.bindings.useNavigate) {
+        assert.deepEqual(
+          sections.map((e) => e.props.id),
+          ["t3code-extras-link"],
+          "only a link on the Labs page",
+        );
+        const button = elements(onLabs).find((e) => e.type === "button");
+        button.props.onClick({ preventDefault() {} });
+        assert.deepEqual(navigations, [{ to: "/settings/t3code-extras" }], "the row opens the extras' page");
+      } else assert.deepEqual(sections, [], "nothing on the Labs page without T3's navigate hook");
+    } finally {
+      if (savedLocation) Object.defineProperty(globalThis, "location", savedLocation);
+      else delete globalThis.location;
+    }
+  });
+  return [
+    "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
+    plan.bindings.useNavigate
+      ? "page: a row on the Labs page leads there"
+      : "page: no link row (navigate hook not found)",
+  ];
 }

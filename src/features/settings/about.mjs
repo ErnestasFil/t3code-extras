@@ -1,4 +1,4 @@
-// What the "T3 Code Extras" header in Settings > Labs says about the build that patched T3 Code.
+// What the "T3 Code Extras" settings header says about the build that patched T3 Code.
 // Worked out when the patch is made (from src/build-info.mjs) and baked into the patched chunk, so
 // the page shows the version that actually patched T3, not whatever is installed now.
 //

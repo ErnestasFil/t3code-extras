@@ -23,7 +23,7 @@ test(
     assert.ok(plan.bindings.Tooltip, "T3's tooltip is reused");
     assert.equal(Object.keys(plan.bindings.Dialog).length, 7);
     assert.ok(report.includes("indicator and dialog: ok"), report.join("\n"));
-    assert.ok(report.includes("opened from the Labs page: ok"), report.join("\n"));
+    assert.ok(report.includes("opened from the extras settings: ok"), report.join("\n"));
   },
 );
 

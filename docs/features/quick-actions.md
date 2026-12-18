@@ -9,7 +9,7 @@ the panel, with its own drag grip, so you can move it like T3 Code's own section
 
 ## Where to turn it on or off
 
-Settings → Labs → T3 Code Extras → Quick actions tab → **Quick actions**. It is on by default. See [Labs settings](labs-settings.md).
+Settings → T3 Code Extras → Quick actions tab → **Quick actions**. It is on by default. See [Extras settings](labs-settings.md).
 
 ## The default actions
 
