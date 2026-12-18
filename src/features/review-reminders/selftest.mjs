@@ -375,8 +375,31 @@ export function pageStubs(bindings, t3) {
         getComposerDraft: () => ({ prompt: "" }),
         setPrompt: (target, text) => t3.prompts.push({ target, text }),
         setDraftThreadContext: (draftId, context) => t3.contexts.push({ draftId, context }),
+        setModelSelection: (draftId, selection, options) => (t3.models ??= []).push({ draftId, selection, options }),
+        getDraftSession: (draftId) =>
+          draftId === "draft-1" ? { environmentId: "local", threadId: "thread-new", promotedTo: null } : null,
       }),
     });
+  // T3's provider instances of an environment: t3.providers.
+  if (bindings.providers) {
+    t3.providers = [
+      {
+        instanceId: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        models: [{ slug: "gpt-5", name: "GPT-5" }],
+      },
+      {
+        instanceId: "claude-work",
+        displayName: "Claude Work",
+        enabled: true,
+        installed: true,
+        models: [{ slug: "opus", name: "Opus" }],
+      },
+    ];
+    stubs.set(bindings.providers, (environmentId) => (environmentId === "local" ? t3.providers : undefined));
+  }
   if (bindings.toasts)
     stubs.set(bindings.toasts, {
       add: (options) => (t3.toasts.push(options), `toast-${t3.toasts.length}`),
@@ -577,6 +600,11 @@ export async function selfTestReviews(patchedSource, plan) {
   report.push(`emitted code: ${inserted} inserted section wired correctly`);
   await withPage(async (storage) => {
     const t3 = newT3();
+    // Labs' "New thread provider": one of T3's provider instances.
+    storage.set(
+      "t3code-extras:reviews:settings:v1",
+      JSON.stringify({ newThreadModel: { instanceId: "claude-work", model: "opus" } }),
+    );
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, t3));
     const { Reviews, setState } = client.internals;
     const sidebar = fakeSidebar();
@@ -656,6 +684,41 @@ export async function selfTestReviews(patchedSource, plan) {
       }
     } else assert.deepEqual(t3.newThreads[0].options, { branch: "fix/checkout-rounding", envMode: "worktree" });
     report.push("open and new thread: ok");
+
+    // The new thread got the provider chosen in Labs, through T3's draft store; a choice that is
+    // gone (or T3's list without it) leaves T3's default.
+    if (plan.bindings.providers && plan.bindings.draftStore) {
+      assert.deepEqual(t3.models, [
+        { draftId: "draft-1", selection: { instanceId: "claude-work", model: "opus" }, options: { explicit: true } },
+      ]);
+      assert.deepEqual(
+        client.providerChoices().map((p) => [p.instanceId, p.name, p.available, p.models.map((m) => m.name)]),
+        [
+          ["codex", "Codex", true, ["GPT-5"]],
+          ["claude-work", "Claude Work", true, ["Opus"]],
+        ],
+      );
+      const saved = t3.providers;
+      t3.providers = saved.map((p) => (p.instanceId === "claude-work" ? { ...p, models: [{ slug: "sonnet" }] } : p));
+      assert.equal(client.internals.chosenModel("local"), null, "the model is gone");
+      t3.providers = saved.map((p) => (p.instanceId === "claude-work" ? { ...p, enabled: false } : p));
+      assert.equal(client.internals.applyModel("local", "draft-1"), false, "the instance is off");
+      t3.providers = [];
+      assert.equal(client.internals.applyModel("local", "draft-1"), false, "the instance is gone");
+      assert.equal(t3.models.length, 1, "T3's default stays");
+      t3.providers = saved;
+      report.push("provider: a new thread gets the one chosen in Labs");
+    }
+
+    // The draft shows the pull request's title at once, in T3's sidebar row (useDraftTitle) and
+    // its chat header (draftTitle); other drafts keep T3's label.
+    if (plan.draftRow && plan.bindings.draftStore) {
+      assert.equal(client.useDraftTitle("draft-1", "setup-setup"), "#412 Fix checkout rounding");
+      assert.equal(client.useDraftTitle("draft-2", "setup-setup"), "setup-setup", "another draft");
+      assert.equal(client.draftTitle("local", "thread-new"), "#412 Fix checkout rounding");
+      assert.equal(client.draftTitle("local", "t1"), null);
+      report.push("draft: shows the pull request's title");
+    }
 
     // Once T3 has made the thread (named "pnpm" from its setup terminal, say), it gets the pull
     // request's title, through T3's "Rename thread"; and it still matches the pull request.

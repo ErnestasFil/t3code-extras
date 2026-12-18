@@ -760,6 +760,62 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     });
   }
 
+  // ---------------------------------------------------------------- the new thread's provider
+  // Labs' "New thread provider" (settings.newThreadModel: { instanceId, model }, or null for T3's
+  // default): a draft made from a row gets it through T3's draft store, as T3's model picker sets
+  // it. Checked against T3's provider instances of the project's environment (providersOf): a
+  // choice whose instance or model is gone, or an instance that is off, leaves T3's default.
+  function providersOf(environmentId) {
+    let list = null;
+    try {
+      list = bindings().providersOf?.(environmentId) ?? null;
+    } catch {
+      list = null;
+    }
+    return Array.isArray(list) ? list : [];
+  }
+  const usable = (p) => p.enabled !== false && p.installed !== false && p.availability !== "unavailable";
+  // For Labs: T3's provider instances of the environments of T3's projects, first seen first.
+  // [{ instanceId, name, available, models: [{ slug, name }] }]
+  function providerChoices() {
+    const environments = [
+      ...new Set(latest.projects.map((p) => p?.environmentId).filter((e) => typeof e === "string")),
+    ];
+    const out = new Map();
+    for (const environmentId of environments)
+      for (const p of providersOf(environmentId)) {
+        if (typeof p?.instanceId !== "string" || out.has(p.instanceId)) continue;
+        const models = (Array.isArray(p.models) ? p.models : [])
+          .filter((m) => typeof m?.slug === "string")
+          .map((m) => ({ slug: m.slug, name: typeof m.name === "string" && m.name.trim() ? m.name : m.slug }));
+        const name = typeof p.displayName === "string" && p.displayName.trim() ? p.displayName : p.instanceId;
+        out.set(p.instanceId, { instanceId: p.instanceId, name, available: usable(p), models });
+      }
+    return [...out.values()];
+  }
+  function chosenModel(environmentId) {
+    const want = settings.get().newThreadModel;
+    if (!want) return null;
+    const p = providersOf(environmentId).find((x) => x?.instanceId === want.instanceId);
+    if (!p || !usable(p) || !(Array.isArray(p.models) && p.models.some((m) => m?.slug === want.model))) return null;
+    return { instanceId: want.instanceId, model: want.model };
+  }
+  // True when the draft got the chosen provider; false leaves T3's default.
+  function applyModel(environmentId, draftId) {
+    if (!draftId) return false;
+    const selection = chosenModel(environmentId);
+    if (!selection) return false;
+    try {
+      const state = bindings().draftStore?.getState?.();
+      if (typeof state?.setModelSelection !== "function") return false;
+      state.setModelSelection(draftId, selection, { explicit: true });
+      return true;
+    } catch (error) {
+      console.warn("[t3code-extras reviews] could not set the new thread's provider", error);
+      return false;
+    }
+  }
+
   async function newThreadNow(group, pr) {
     const project = group?.t3;
     setLocal((s) => void (s.opened[pr.url] = Date.now()));
@@ -771,6 +827,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const store = bindings().draftStore;
     if (!actions.prepare) {
       const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
+      applyModel(project.environmentId, made?.draftId);
       wantTitle(project.environmentId, made?.threadId, pr);
       return;
     }
@@ -810,6 +867,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         return;
       }
       setPending(pr.url, "Preparing…", draft.draftId);
+      applyModel(project.environmentId, draft.draftId);
       wantTitle(project.environmentId, draft.threadId, pr);
       if (locks)
         try {
@@ -905,6 +963,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             fallback = true;
           } else if (!draft) {
             const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
+            applyModel(project.environmentId, made?.draftId);
             wantTitle(project.environmentId, made?.threadId, pr);
             fallback = true;
           }
@@ -1004,6 +1063,40 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         renaming.delete(key);
       }
     }
+  }
+  // The draft shows that title at once, before T3 has the thread. T3's draft has no title of its
+  // own: its sidebar row shows the composer's first line, else the label of a terminal of the
+  // thread (the setup script's, "setup-<script id>"), and its chat header shows "New thread". Two
+  // small patches ask here (draft-title.mjs): the row through useDraftTitle (this chunk), the
+  // header through draftTitle (globalThis.__t3xReviewDraftTitle, from the chunk that makes a
+  // draft's thread). The title is the one waiting above, so it shows until applyTitles has set it
+  // on the thread.
+  function draftTitle(environmentId, threadId) {
+    if (typeof environmentId !== "string" || typeof threadId !== "string") return null;
+    const title = getLocal().titles[titleKey(environmentId, threadId)]?.title;
+    return typeof title === "string" && title.length > 0 ? title : null;
+  }
+  function draftTitleById(draftId) {
+    try {
+      const session = bindings().draftStore?.getState?.().getDraftSession?.(draftId) ?? null;
+      if (!session || session.promotedTo != null) return null;
+      return draftTitle(session.environmentId, session.threadId);
+    } catch {
+      return null;
+    }
+  }
+  // A hook, called on every render of T3's draft row: subscribed to the titles, so the row shows
+  // one as soon as a click sets it. T3's label when there is none.
+  function useDraftTitle(draftId, label) {
+    let React = null;
+    try {
+      React = bindings().React;
+    } catch {
+      React = null;
+    }
+    if (typeof React?.useSyncExternalStore === "function")
+      React.useSyncExternalStore(subscribeLocal, getLocal, getLocal);
+    return draftTitleById(draftId) ?? label;
   }
   let titlesTimer = null;
   function scheduleTitles() {
@@ -1886,7 +1979,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   return {
     Section: (props) => safely(Reviews, props),
+    useDraftTitle,
+    draftTitle,
+    providerChoices,
     internals: {
+      chosenModel,
+      applyModel,
       Reviews,
       build,
       events,
@@ -1902,6 +2000,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       timing,
       applyTitles,
       threadTitleOf,
+      wantTitle,
       refresh,
       checkBody,
       focusReason,

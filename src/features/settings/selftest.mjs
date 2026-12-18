@@ -327,6 +327,45 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.match(byKey.others.props.description, /The default for repositories without review time/);
       assert.equal(order.indexOf("mineWaiting"), order.indexOf("mine") + 1, "under Show my PRs");
       assert.equal(switchOf(byKey.mineWaiting).props.checked, false, "off by default");
+      // "New thread provider": T3 default, then T3's provider instances as the sidebar lists them; a
+      // saved choice that is gone shows as unavailable. Nothing is left on this globalThis.
+      assert.ok(byKey.newThreadModel, "a newThreadModel row");
+      const hadProviders = Object.hasOwn(globalThis, "__t3xReviewProviders");
+      const savedProviders = globalThis.__t3xReviewProviders;
+      try {
+        globalThis.__t3xReviewProviders = () => [
+          { instanceId: "codex", name: "Codex", available: true, models: [{ slug: "gpt-5", name: "GPT-5" }] },
+          { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
+        ];
+        const select = () => {
+          const control = ReviewOptions().props.children.find((c) => c?.key === "newThreadModel").props.control;
+          return control.type(control.props);
+        };
+        let picker = select();
+        assert.equal(picker.props.value, "", "T3 default");
+        assert.deepEqual(
+          picker.props.children.map((o) => o.props.label ?? o.props.children),
+          ["T3 default", "Codex", "Claude Work"],
+        );
+        assert.equal(picker.props.children[2].props.children[0].props.children, "Claude Work · Opus");
+        picker.props.onChange({ target: { value: picker.props.children[2].props.children[0].props.value } });
+        assert.deepEqual(prefsNow().newThreadModel, { instanceId: "claude-work", model: "opus" });
+        picker = select();
+        assert.equal(picker.props["data-t3code-extras-review-provider"], "chosen");
+        globalThis.__t3xReviewProviders = () => [];
+        picker = select();
+        assert.equal(picker.props["data-t3code-extras-review-provider"], "unavailable");
+        assert.match(picker.props.children[1].props.children, /claude-work · opus \(unavailable\)/);
+        assert.match(
+          ReviewOptions().props.children.find((c) => c?.key === "newThreadModel").props.description,
+          /gets T3's default/,
+        );
+        picker.props.onChange({ target: { value: "" } });
+        assert.equal(prefsNow().newThreadModel, null, "back to T3 default");
+      } finally {
+        if (hadProviders) globalThis.__t3xReviewProviders = savedProviders;
+        else delete globalThis.__t3xReviewProviders;
+      }
       // One row per GitHub repository (the worktree project joins its repository's row): titled
       // columns, timed first, its source, and its own switches.
       const list = ReviewOptions().props.children.find((c) => c?.key === "projects").props.children.props.children;

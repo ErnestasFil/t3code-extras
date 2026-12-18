@@ -688,6 +688,70 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
+  // ---- the provider of a new thread from a row
+  // T3's provider instances, as the sidebar's Reviews client reads them (globalThis.
+  // __t3xReviewProviders, review-reminders/client.js): [{ instanceId, name, available, models }].
+  // Empty without it (the sidebar's patch or T3's provider list not found).
+  function providerChoices() {
+    try {
+      const list = globalThis.__t3xReviewProviders?.();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+  const SEP = "\u0000";
+  // { value, providers, saved, missing }: the select's value and whether the saved choice is gone.
+  function providerState(prefs, providers = providerChoices()) {
+    const saved = prefs.newThreadModel ?? null;
+    if (!saved) return { value: "", providers, saved, missing: false };
+    const p = providers.find((x) => x.instanceId === saved.instanceId);
+    const missing = !p || !p.available || !p.models.some((m) => m.slug === saved.model);
+    return { value: `${saved.instanceId}${SEP}${saved.model}`, providers, saved, missing };
+  }
+  function ProviderSelect({ prefs }) {
+    const { jsx } = bindings();
+    const { value, providers, saved, missing } = providerState(prefs);
+    const label = "New thread provider";
+    const options = [jsx("option", { value: "", children: "T3 default" }, "default")];
+    if (saved && missing)
+      options.push(jsx("option", { value, children: `${saved.instanceId} · ${saved.model} (unavailable)` }, "missing"));
+    for (const p of providers)
+      options.push(
+        jsx(
+          "optgroup",
+          {
+            label: p.available ? p.name : `${p.name} (unavailable)`,
+            children: p.models.map((m) =>
+              jsx(
+                "option",
+                {
+                  value: `${p.instanceId}${SEP}${m.slug}`,
+                  disabled: !p.available,
+                  children: `${p.name} · ${m.name}`,
+                },
+                m.slug,
+              ),
+            ),
+          },
+          p.instanceId,
+        ),
+      );
+    return jsx("select", {
+      className: "t3x-rr-sel",
+      value,
+      "aria-label": label,
+      title: label,
+      "aria-invalid": missing,
+      "data-t3code-extras-review-provider": missing ? "unavailable" : value === "" ? "default" : "chosen",
+      onChange: (e) => {
+        const [instanceId, model] = String(e.target.value).split(SEP);
+        reviewSettings.set({ newThreadModel: instanceId && model ? { instanceId, model } : null });
+      },
+      children: options,
+    });
+  }
+
   function ReviewOptions() {
     const { React, jsx, jsxs, Row, Switch, scopedSwitch } = bindings();
     const on = React.useSyncExternalStore(
@@ -823,6 +887,18 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
             "data-t3code-extras-review-option": "projects",
           },
           "projects",
+        ),
+        jsx(
+          Row,
+          {
+            title: "New thread provider",
+            description: providerState(prefs).missing
+              ? "The provider or model chosen here is gone or off, so a new thread gets T3's default. Pick another one."
+              : "The provider and model of a thread made from a Reviews or My PRs row. T3 default: what T3 picks for any new thread.",
+            control: jsx(ProviderSelect, { prefs }),
+            "data-t3code-extras-review-option": "newThreadModel",
+          },
+          "newThreadModel",
         ),
         jsx(
           Row,

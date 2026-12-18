@@ -28,6 +28,10 @@
 //               (planSetupWatch), imported into the main chunk too. With them a new thread opens once
 //               the project's setup script has finished in the thread's setup-* terminal; without
 //               them, right after the checkout.
+//   providers   (optional) T3's provider instances of an environment, G of `a = G(t.environmentId) ?? []`
+//               in T3's function that gives a new draft its default model (the one calling
+//               X.getState().setModelSelection(e, c, { replaceOptions: true }) with `{ providers: a }`).
+//               With it a new thread from a row can get the provider chosen in Labs.
 //   ProjectIcon (optional) the component rendered with JSX props project + fallbackProjects
 //   ReactDOM    (optional) for the hover card's portal (createPortal)
 //
@@ -57,6 +61,8 @@ import {
 
 export const CLIENT = "__t3xReviews";
 export const SERVICE = "__t3xReviewService";
+export const DRAFT_TITLE = "__t3xReviewDraftTitle";
+export const PROVIDERS = "__t3xReviewProviders";
 export const ROUTE = "/__t3code-extras/reviews/";
 export const PREPARE_TAG = "gitPreparePullRequestThread";
 const CLIENT_ASSETS = "apps/server/dist/client/assets";
@@ -132,6 +138,7 @@ export function planReviewReminders(source) {
   const registries = new Tally();
   const hooks = new Tally();
   const threadCommands = new Tally();
+  const modelDefaults = [];
   const sites = [];
 
   walk.fullAncestor(ast, (node, _state, ancestors) => {
@@ -187,6 +194,15 @@ export function planReviewReminders(source) {
       let arg = node.arguments[0];
       if (arg?.type === "CallExpression") arg = arg.arguments[0];
       if (getProperty(arg, "title") && getProperty(arg, "type")) toastAdds.add(callee.object.name);
+    }
+    // T3's default model for a new draft: X.getState().setModelSelection(e, c, { replaceOptions: true })
+    if (
+      isMember(callee, "setModelSelection") &&
+      node.arguments.length === 3 &&
+      getProperty(node.arguments[2], "replaceOptions")
+    ) {
+      const fn = ancestors.findLast(isFunction);
+      if (fn) modelDefaults.push({ fn, ancestors: [...ancestors] });
     }
     // T3's "Rename thread": H(X.updateMetadata, options), X its thread commands.
     const first = node.arguments[0];
@@ -266,6 +282,7 @@ export function planReviewReminders(source) {
   const mutation = { factory: factories.top(), registry: registries.top(), tags: tags.top(), hook: hooks.top() };
   bindings.mutation = Object.values(mutation).every(Boolean) ? mutation : null;
   bindings.threadCommands = bindings.mutation ? threadCommands.top() : null;
+  bindings.providers = providersGetter(modelDefaults, moduleNames);
 
   const ns = bindings.jsx;
   const value = site.children.value;
@@ -275,6 +292,35 @@ export function planReviewReminders(source) {
     { start: value.end, end: value.end, text: `]})` },
   ];
   return { edits, bindings, props: { projects, threads }, component: component.id?.name ?? null };
+}
+
+// G of `a = G(t.environmentId) ?? []`, `a` passed as `{ providers: a }`, in T3's function giving a
+// new draft its default model; G a module-level name. Null unless exactly one is found.
+function providersGetter(modelDefaults, moduleNames) {
+  const found = new Set();
+  for (const { fn, ancestors } of modelDefaults) {
+    const passed = new Set();
+    const inits = new Map();
+    walk.simple(fn.body, {
+      ObjectExpression(node) {
+        const value = getProperty(node, "providers")?.value;
+        if (isIdentifier(value)) passed.add(value.name);
+      },
+      VariableDeclarator(node) {
+        if (isIdentifier(node.id)) inits.set(node.id.name, node.init);
+      },
+    });
+    for (const name of passed) {
+      const init = inits.get(name);
+      if (init?.type !== "LogicalExpression" || init.operator !== "??") continue;
+      const call = init.left;
+      if (call?.type !== "CallExpression" || !isIdentifier(call.callee) || call.arguments.length !== 1) continue;
+      if (!isMember(call.arguments[0], "environmentId") || !moduleNames.has(call.callee.name)) continue;
+      if (isShadowed(call.callee.name, [...ancestors.slice(0, ancestors.indexOf(fn) + 1), fn.body, call])) continue;
+      found.add(call.callee.name);
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
@@ -298,6 +344,8 @@ export function clientPrelude(
     getter("useMutation", m ? m.hook : null),
     // T3's thread commands: their updateMetadata is T3's "Rename thread".
     getter("threadCommands", bindings.threadCommands),
+    // T3's provider instances of an environment (with their models): Labs' "New thread provider".
+    getter("providersOf", bindings.providers),
     // T3's atom registry and terminal atoms: when a new thread's setup script is done.
     getter("atomRegistry", bindings.setupWatch?.registry),
     getter("terminals", bindings.setupWatch?.terminals),
@@ -315,7 +363,11 @@ export function clientPrelude(
   ].join(",");
   return (
     `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),(${settingsSource})(),` +
-    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)}${lockStoreSource ? `,(${lockStoreSource})` : ""});\n`
+    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)}${lockStoreSource ? `,(${lockStoreSource})` : ""});` +
+    // The draft's chat header asks for its title from another chunk (draft-title.mjs).
+    `globalThis.${DRAFT_TITLE}=${CLIENT}.draftTitle;` +
+    // Labs lists T3's provider instances for "New thread provider" (settings/client.js).
+    `globalThis.${PROVIDERS}=${CLIENT}.providerChoices;\n`
   );
 }
 

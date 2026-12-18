@@ -38,9 +38,12 @@ const service = (fake) =>
 // ---- a small chunk shaped like T3 Code's sidebar
 const CHUNK = `import{j as Q,R as Z}from"./vendor.js";
 import{T as ji,S as rd,H as Nt,M as Cd}from"./ownerWindow.js";
+import{rn as Gu}from"./providers.js";
 var Ji={updateMetadata:{}},td={getState(){return{}}},K={add(){},update(){},close(){}},M6={createPortal(){}};
 function eu(){}function r2(){}function uue(){}function qle(){}function im(){}function XS(){}function ZS(){}function nle(){}
 var hm=ji(Nt,{label:\`environment-data:git:status\`,tag:rd.gitStatus});
+function ZR(e,t){let n=td.getState();let a=Gu(t.environmentId)??[],s={providers:a};n.setModelSelection(e,s,{replaceOptions:!0})}
+var jue=function(e){let t=[],{draftId:n,onNavigate:o}=e,p=e.fallbackLabel??\`x\`;let m=p,h;h={title:m,statusLabel:{$_tree:\`Unsent draft\`}};return h};
 function hue(){let{projects:o}=uue(),ge=r2(),{handleNewThread:G}=ge,h=eu(),Re=Z.useState(null),Vt=[];
 qle({enabled:!0,threads:Vt,activeThreads:[]});let V;V={reportFailure:!1};let mm=Cd(hm.x,V);let rn=Cd(Ji.updateMetadata,V);
 const go=()=>h.navigate({to:\`/projects/$projectKey\`});const d=()=>td.getState().getComposerDraft(1);
@@ -59,6 +62,47 @@ test("locate: the sidebar's anchors in a made-up chunk", () => {
   assert.equal(plan.bindings.ProjectIcon, "im");
   assert.deepEqual(plan.bindings.mutation, { factory: "ji", registry: "Nt", tags: "rd", hook: "Cd" });
   assert.equal(plan.bindings.threadCommands, "Ji");
+  assert.equal(plan.bindings.providers, "Gu", "T3's provider instances, from its default model for a new draft");
+});
+
+test("a draft from a row: the PR's title in T3's draft row, the provider chosen in Labs", async () => {
+  const { plan, report, code } = await buildReviewRemindersPatch(CHUNK);
+  assert.equal(plan.draftRow, true);
+  assert.match(code, /let m=__t3xReviews\.useDraftTitle\(n,p\),h;/);
+  assert.match(code, /globalThis\.__t3xReviewProviders=__t3xReviews\.providerChoices;/);
+  for (const line of ["draft: shows the pull request's title", "provider: a new thread gets the one chosen in Labs"])
+    assert.ok(report.includes(line), report.join("\n"));
+  // Not found: T3's own label and default, the rest still builds.
+  const bare = CHUNK.replace("Unsent draft", "Draft").replace("Gu(t.environmentId)??[]", "[]");
+  const built = await buildReviewRemindersPatch(bare);
+  assert.equal(built.plan.bindings.providers, null);
+  assert.ok(
+    built.report.some((line) => /^draft row: T3's own label/.test(line)),
+    built.report.join("\n"),
+  );
+  assert.ok(built.report.includes("open and new thread: ok"));
+});
+
+test("settings: the new thread's provider is { instanceId, model } or T3's default", () => {
+  const data = new Map();
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)) },
+  });
+  try {
+    const settings = createReviewSettings();
+    assert.equal(settings.get().newThreadModel, null, "T3 default");
+    settings.set({ newThreadModel: { instanceId: "claude-work", model: "opus", extra: 1 } });
+    assert.deepEqual(settings.get().newThreadModel, { instanceId: "claude-work", model: "opus" });
+    for (const bad of [{ instanceId: "x" }, { instanceId: "", model: "m" }, "codex", 3]) {
+      settings.set({ newThreadModel: bad });
+      assert.equal(settings.get().newThreadModel, null, JSON.stringify(bad));
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else delete globalThis.localStorage;
+  }
 });
 
 test("locate: a missing anchor aborts cleanly", () => {

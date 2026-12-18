@@ -30,6 +30,9 @@ export function createReviewSettings() {
     // Working hours set in Labs: { timeZone, workingHours: { monday: "09:00-17:00", ... } } in
     // Worky's format, or null to use Worky's VS Code settings (or the default).
     hours: null,
+    // The provider of a thread made from a row: { instanceId, model } of one of T3's provider
+    // instances, or null for T3's default (the sidebar checks it still exists).
+    newThreadModel: null,
   };
   const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
   const cleanHours = (value) => {
@@ -43,6 +46,17 @@ export function createReviewSettings() {
     team: ["rows", "folded", "hide"],
     warnMinutes: [15, 30, 60, 120, 240],
   };
+  const cleanModel = (value) =>
+    value &&
+    typeof value === "object" &&
+    typeof value.instanceId === "string" &&
+    typeof value.model === "string" &&
+    value.instanceId.length > 0 &&
+    value.instanceId.length <= 200 &&
+    value.model.length > 0 &&
+    value.model.length <= 200
+      ? { instanceId: value.instanceId, model: value.model }
+      : null;
   const PROJECT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
   const isMinutes = (value) => Number.isInteger(value) && value >= 1 && value <= 120;
   // "" -> null (the default), "7" -> 7; anything else -> an error message. For the Labs fields.
@@ -84,6 +98,10 @@ export function createReviewSettings() {
       const value = saved[key];
       if (key === "hours") {
         out.hours = cleanHours(value);
+        continue;
+      }
+      if (key === "newThreadModel") {
+        out.newThreadModel = cleanModel(value);
         continue;
       }
       if (key === "projects") {
