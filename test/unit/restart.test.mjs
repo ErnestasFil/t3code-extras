@@ -18,8 +18,15 @@ import {
   NOT_REOPENED,
   restartApp,
   restartDecision,
+  restartOptions,
   threadActivity,
+  windowReason,
+  ASK_AGAIN_MS,
+  ASK_BUTTONS,
 } from "../../src/restart.mjs";
+import { createReviewRules } from "../../src/features/review-reminders/rules.js";
+
+const rulesDefaultHours = createReviewRules().DEFAULT_HOURS;
 import { appStore } from "../../src/state.mjs";
 import { isolate } from "../helpers/isolate.mjs";
 import { createToolConfig } from "../../src/tool-config.js";
@@ -33,32 +40,122 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 // ---- the setting
+const DEFAULT_CONFIG = {
+  autoRestart: false,
+  restartMode: "never",
+  restartIdleMinutes: 3,
+  restartWindow: "any",
+  restartWindowFrom: "18:00",
+  restartWindowTo: "08:00",
+  restartWorkingHours: null,
+  restartGiveUpHours: 1,
+};
+
 test("the setting is off by default; a damaged or edited file never turns it on", () => {
   const file = path.join(dir, "config.json");
   const config = createToolConfig(fs, file);
-  assert.deepEqual(config.read(), { autoRestart: false }, "no file");
-  for (const content of ["not json", "[true]", "null", '{"autoRestart":"yes"}', '{"autoRestart":1}']) {
+  assert.deepEqual(config.read(), DEFAULT_CONFIG, "no file");
+  for (const content of [
+    "not json",
+    "[true]",
+    "null",
+    '{"autoRestart":"yes"}',
+    '{"autoRestart":1}',
+    '{"restartMode":"always"}',
+    '{"restartMode":1}',
+  ]) {
     fs.writeFileSync(file, content);
-    assert.deepEqual(config.read(), { autoRestart: false }, content);
+    assert.deepEqual(config.read(), DEFAULT_CONFIG, content);
   }
-  fs.writeFileSync(file, '{"__proto__":{"autoRestart":true}}');
-  assert.deepEqual(config.read(), { autoRestart: false }, "not through the prototype");
-  fs.writeFileSync(file, '{"autoRestart":true,"unknown":1}');
-  assert.deepEqual(config.read(), { autoRestart: true }, "unknown keys are dropped");
+  fs.writeFileSync(file, '{"__proto__":{"autoRestart":true,"restartMode":"auto"}}');
+  assert.deepEqual(config.read(), DEFAULT_CONFIG, "not through the prototype");
+  fs.writeFileSync(file, '{"restartIdleMinutes":7,"restartWindowFrom":"25:00","restartGiveUpHours":"1"}');
+  assert.deepEqual(config.read(), DEFAULT_CONFIG, "only the offered choices");
 });
 
-test("writing keeps the other settings, refuses unknown keys and wrong types, and leaves no temp file", () => {
+test("an existing switch keeps its behaviour: on is Automatically with today's timing, off is Never", () => {
+  const file = path.join(dir, "config.json");
+  const config = createToolConfig(fs, file);
+  fs.writeFileSync(file, '{"autoRestart":true,"unknown":1}');
+  assert.deepEqual(config.read(), { ...DEFAULT_CONFIG, autoRestart: true, restartMode: "auto" });
+  fs.writeFileSync(file, '{"autoRestart":false}');
+  assert.deepEqual(config.read(), DEFAULT_CONFIG);
+  // A mode, once chosen, wins; the switch follows it for older versions.
+  fs.writeFileSync(file, '{"autoRestart":true,"restartMode":"ask"}');
+  assert.deepEqual(config.read(), { ...DEFAULT_CONFIG, restartMode: "ask" });
+  // An older Labs page sends only the switch.
+  assert.equal(config.write({ autoRestart: true }).restartMode, "auto");
+  assert.equal(config.write({ autoRestart: false }).restartMode, "never");
+});
+
+test("writing keeps the other settings, refuses unknown keys and invalid values, and leaves no temp file", () => {
   const file = path.join(dir, "sub", "config.json");
   const config = createToolConfig(fs, file);
-  assert.deepEqual(config.write({ autoRestart: true }), { autoRestart: true });
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { autoRestart: true });
-  assert.throws(() => config.write({ autoRestart: "true" }), /invalid setting/);
-  assert.throws(() => config.write({ somethingElse: true }), /invalid setting/);
+  const auto = { ...DEFAULT_CONFIG, autoRestart: true, restartMode: "auto" };
+  assert.deepEqual(config.write({ restartMode: "auto" }), auto);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), auto);
+  const hours = { timeZone: "Europe/Vilnius", workingHours: { ...rulesDefaultHours } };
+  assert.deepEqual(config.write({ restartWindow: "custom", restartWindowFrom: "22:30", restartGiveUpHours: 24 }), {
+    ...auto,
+    restartWindow: "custom",
+    restartWindowFrom: "22:30",
+    restartGiveUpHours: 24,
+  });
+  assert.deepEqual(config.write({ restartWorkingHours: hours }).restartWorkingHours, hours);
+  assert.equal(config.write({ restartWorkingHours: null }).restartWorkingHours, null);
+  for (const bad of [
+    { autoRestart: "true" },
+    { restartMode: "sometimes" },
+    { restartIdleMinutes: 4 },
+    { restartWindowTo: "8:00" },
+    { restartGiveUpHours: 2 },
+    { restartWorkingHours: { timeZone: "UTC" } },
+    { somethingElse: true },
+  ])
+    assert.throws(() => config.write(bad), /invalid setting/, JSON.stringify(bad));
   assert.throws(() => config.write(null), /must be an object/);
   assert.throws(() => config.write(JSON.parse('{"__proto__":true}')), /invalid setting: __proto__/);
   assert.throws(() => config.write({ toString: true }), /invalid setting: toString/);
-  assert.equal(config.read().autoRestart, true, "unchanged after a refused write");
+  assert.equal(config.read().restartMode, "auto", "unchanged after a refused write");
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ["config.json"]);
+});
+
+test("restart options from a config, also an older one with only the switch", () => {
+  assert.equal(restartOptions({ autoRestart: true }).mode, "auto");
+  assert.equal(restartOptions({}).mode, "never");
+  assert.deepEqual(restartOptions({ autoRestart: true }), {
+    mode: "auto",
+    idleMs: USER_IDLE_MS,
+    giveUpMs: WAIT_FOR_IDLE_MS,
+    window: "any",
+    from: "18:00",
+    to: "08:00",
+    workingHours: null,
+  });
+  const o = restartOptions({ restartMode: "auto", restartIdleMinutes: 10, restartGiveUpHours: 4 });
+  assert.equal(o.idleMs, 10 * 60_000);
+  assert.equal(o.giveUpMs, 4 * 3_600_000);
+});
+
+test("the time window: any time, a custom range (also across midnight), outside working hours", () => {
+  const at = (h, m = 0) => ({ localMinutes: () => h * 60 + m });
+  const custom = (from, to) => ({ window: "custom", from, to });
+  assert.equal(windowReason({ window: "any" }, 0), null);
+  assert.equal(windowReason(custom("18:00", "08:00"), 0, at(23)), null);
+  assert.equal(windowReason(custom("18:00", "08:00"), 0, at(7, 59)), null);
+  assert.equal(windowReason(custom("18:00", "08:00"), 0, at(8)), "it waits for 18:00–08:00");
+  assert.equal(windowReason(custom("12:00", "13:00"), 0, at(12, 30)), null);
+  assert.match(windowReason(custom("12:00", "13:00"), 0, at(13)), /12:00–13:00/);
+  assert.equal(windowReason(custom("09:00", "09:00"), 0, at(3)), null, "the same time: always");
+  const hours = {
+    timeZone: "UTC",
+    workingHours: { ...rulesDefaultHours },
+  };
+  const outside = { window: "outside-working-hours", workingHours: hours };
+  const wednesday = (h) => Date.UTC(2026, 11, 16, h);
+  assert.match(windowReason(outside, wednesday(10)), /working hours/);
+  assert.equal(windowReason(outside, wednesday(18)), null);
+  assert.equal(windowReason(outside, Date.UTC(2026, 11, 19, 10)), null, "a Saturday");
 });
 
 // ---- is anything running?
@@ -178,6 +275,22 @@ test("busy while the user is at T3 Code, a terminal runs a command or threads ru
   assert.equal(await at({ front: () => null }), "you are using T3 Code", "unknown counts as present");
   assert.equal(await at({ front: () => MAIN.pid, idleMs: () => USER_IDLE_MS }), null, "away for 3 minutes");
   assert.equal(await at({ front: () => MAIN.pid, idleMs: () => null }), "you are using T3 Code");
+  assert.equal(await at({ front: () => MAIN.pid, idleMs: () => USER_IDLE_MS }), null);
+  const awayFor = (ms, overrides) =>
+    busyReason(
+      MAIN,
+      TABLE,
+      { threads: async () => "idle", idleMs: () => ms, front: () => MAIN.pid, ...overrides },
+      {
+        awayMs: 10 * 60_000,
+      },
+    );
+  assert.equal(await awayFor(5 * 60_000), "you are using T3 Code", "the idle time chosen");
+  assert.equal(await awayFor(10 * 60_000), null);
+  const asking = (ms) =>
+    busyReason(MAIN, TABLE, { threads: async () => "idle", idleMs: () => ms, front: () => MAIN.pid }, { ask: true });
+  assert.equal(await asking(0), null, "asking: the user at T3 Code is fine");
+  assert.equal(await asking(USER_IDLE_MS), "you are away", "asking: only while the user is there");
   assert.equal(await at({ threads: async () => "busy" }), "threads are running");
   assert.equal(await at({ threads: async () => "unknown" }), "it can't tell whether threads are running");
   const shell = { pid: 20, ppid: SERVER.pid, pgid: 20, tpgid: 21, startedAt: OLD, command: "/bin/bash" };
@@ -195,7 +308,7 @@ test("busy while the user is at T3 Code, a terminal runs a command or threads ru
 // ---- the decision
 const decide = (overrides = {}) =>
   restartDecision({
-    enabled: true,
+    mode: "auto",
     applyStatus: "applied",
     paused: false,
     main: MAIN,
@@ -206,14 +319,15 @@ const decide = (overrides = {}) =>
   });
 
 test("restarts when on, applied, running the old code and idle", async () => {
-  assert.deepEqual(await decide(), { action: "restart", pendingSince: NOW, reason: null });
+  assert.deepEqual(await decide(), { action: "restart", pendingSince: NOW, windowSince: NOW, reason: null });
   assert.equal((await decide({ applyStatus: "current" })).action, "restart", "applied on an earlier run");
 });
 
 test("no restart when off, when the apply failed or was refused, or while auto-apply is paused", async () => {
   let asked = 0;
   const busy = async () => (asked++, null);
-  assert.equal((await decide({ enabled: false, busy })).action, "none");
+  assert.equal((await decide({ mode: "never", busy })).action, "none");
+  assert.equal((await decide({ mode: undefined, busy })).action, "none");
   for (const applyStatus of ["failed", "disabled", "skipped", undefined])
     assert.equal((await decide({ applyStatus, busy })).action, "none", String(applyStatus));
   assert.equal((await decide({ paused: true, busy })).action, "none");
@@ -229,16 +343,68 @@ test("no restart when T3 Code isn't running or already runs the new code", async
 
 test("busy: waits, then gives up after an hour; never asks twice for the same archive", async () => {
   const busy = async () => "threads are running";
-  assert.deepEqual(await decide({ busy }), { action: "wait", pendingSince: NOW, reason: "threads are running" });
-  assert.equal((await decide({ busy, now: NOW + WAIT_FOR_IDLE_MS - 1, pendingSince: NOW })).action, "wait");
-  assert.deepEqual(await decide({ busy, now: NOW + WAIT_FOR_IDLE_MS, pendingSince: NOW }), {
-    action: "give-up",
-    pendingSince: null,
+  assert.deepEqual(await decide({ busy }), {
+    action: "wait",
+    pendingSince: NOW,
+    windowSince: NOW,
     reason: "threads are running",
   });
+  const later = { pendingSince: NOW, windowSince: NOW };
+  assert.equal((await decide({ busy, now: NOW + WAIT_FOR_IDLE_MS - 1, ...later })).action, "wait");
+  assert.deepEqual(await decide({ busy, now: NOW + WAIT_FOR_IDLE_MS, ...later }), {
+    action: "give-up",
+    pendingSince: null,
+    windowSince: null,
+    reason: "threads are running",
+  });
+  assert.equal(
+    (await decide({ busy, now: NOW + WAIT_FOR_IDLE_MS, giveUpMs: 4 * WAIT_FOR_IDLE_MS, ...later })).action,
+    "wait",
+    "keeps trying as long as chosen",
+  );
   assert.equal((await decide({ gaveUpFor: CHANGED })).action, "none");
   assert.equal((await decide({ gaveUpFor: CHANGED - 1 })).action, "restart", "a newer archive is a new case");
   assert.equal((await decide({ now: NOW + 10 * 60_000, pendingSince: NOW })).action, "restart", "idle later");
+});
+
+test("outside its time window it waits without starting the give-up clock, and never checks", async () => {
+  let asked = 0;
+  const busy = async () => (asked++, "threads are running");
+  const outside = () => "it waits for 18:00–08:00";
+  assert.deepEqual(await decide({ busy, outside, pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS, windowSince: NOW - 1 }), {
+    action: "wait",
+    pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS,
+    windowSince: null,
+    reason: "it waits for 18:00–08:00",
+  });
+  assert.equal(asked, 0);
+  // Inside the window again: the hour starts now, however long it has been pending.
+  const inside = await decide({ busy, pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS });
+  assert.equal(inside.action, "wait");
+  assert.equal(inside.windowSince, NOW);
+});
+
+test("ask first: asks once idle of threads and commands, waits after Later, never gives up", async () => {
+  assert.deepEqual(await decide({ mode: "ask" }), {
+    action: "ask",
+    pendingSince: NOW,
+    windowSince: null,
+    reason: null,
+  });
+  assert.equal((await decide({ mode: "ask", busy: async () => "threads are running" })).action, "wait");
+  assert.equal(
+    (await decide({ mode: "ask", busy: async () => "x", pendingSince: NOW - 100 * WAIT_FOR_IDLE_MS })).action,
+    "wait",
+  );
+  const later = await decide({ mode: "ask", askAgainAt: NOW + 1 });
+  assert.deepEqual([later.action, later.reason], ["wait", "you chose Later"]);
+  assert.equal((await decide({ mode: "ask", askAgainAt: NOW })).action, "ask");
+  assert.equal(
+    (await decide({ mode: "ask", outside: () => "closed" })).action,
+    "ask",
+    "the window is for Automatically",
+  );
+  assert.equal((await decide({ mode: "ask", gaveUpFor: CHANGED })).action, "none", "Don't ask again");
 });
 
 // ---- the restart
@@ -378,7 +544,18 @@ test("the agent running this tool on T3's own binary (also under launchd) is nev
 });
 
 // ---- after apply --auto
-function run(result, { config = { autoRestart: true }, busy = null, problem = null, store, table = TABLE } = {}) {
+function run(
+  result,
+  {
+    config = { autoRestart: true },
+    busy = null,
+    problem = null,
+    store,
+    table = TABLE,
+    answer = null,
+    outside = null,
+  } = {},
+) {
   const events = [];
   const appStoreFor = store ?? appStore(path.join(dir, "T3 Code (Nightly).app"));
   return afterApply(app, result, {
@@ -386,7 +563,12 @@ function run(result, { config = { autoRestart: true }, busy = null, problem = nu
     store: appStoreFor,
     table: () => table,
     archiveChangedAt: () => CHANGED,
-    busy: async (main, processes) => (events.push(`busy? ${main.pid} ${processes.length}`), busy),
+    busy: async (main, processes, rules) => (
+      events.push(`busy? ${main.pid} ${processes.length}${rules?.ask ? " ask" : ""}`),
+      busy
+    ),
+    outside: () => outside,
+    ask: (text) => (events.push(`ask: ${text}`), answer),
     restart: async (main) => (events.push(`restart ${main.pid}`), { problem, leftovers: [], pid: problem ? null : 20 }),
     notify: (text) => events.push(`notify: ${text}`),
     log: (line) => events.push(`log: ${line}`),
@@ -453,7 +635,8 @@ test("after apply: busy waits across runs, then asks the user once", async () =>
   assert.equal(first.state.restartPendingSince, NOW, "remembered for the next run");
   assert.ok(!first.events.some((e) => e.startsWith("notify")));
 
-  store.save({ restartPendingSince: NOW - WAIT_FOR_IDLE_MS });
+  assert.equal(first.state.restartWaiting, "threads are running", "shown in Settings");
+  store.save({ restartPendingSince: NOW - WAIT_FOR_IDLE_MS, restartWindowSince: NOW - WAIT_FOR_IDLE_MS });
   const last = await run({ status: "current" }, { busy: "you are using T3 Code", store });
   assert.equal(last.action, "give-up");
   assert.match(last.events.at(-1), /not restarted: you are using T3 Code\. Restart T3 Code/);
@@ -465,4 +648,64 @@ test("after apply: a restart that fails is reported and not tried again for that
   const failed = await run({ status: "applied" }, { problem: "T3 Code did not quit in time", store });
   assert.match(failed.events.at(-1), /did not quit in time\. Restart T3 Code/);
   assert.equal((await run({ status: "current" }, { store })).action, "none");
+});
+
+test("after apply: Ask first asks outside the lock, checks again, then restarts on Restart now", async () => {
+  const store = appStore(path.join(dir, "ask.app"));
+  const done = await run({ status: "applied" }, { config: { restartMode: "ask" }, answer: ASK_BUTTONS.now, store });
+  assert.equal(done.action, "restart");
+  assert.deepEqual(
+    done.events.map((e) => e.replace(/^ask: .*/, "ask")),
+    [
+      "busy? 10 4 ask",
+      "log: T3 Code (Nightly): asking whether to restart it",
+      "ask",
+      "busy? 10 4 ask",
+      "log: T3 Code (Nightly): you chose Restart now; restarting it to load the extras",
+      "restart 10",
+      "log: T3 Code (Nightly): restarted (new pid 20)",
+      "notify: T3 Code (Nightly) was restarted to load T3 Code Extras.",
+    ],
+  );
+  assert.equal(done.state.restartPendingSince, null);
+});
+
+test("after apply: Ask first: Later asks again in an hour, Don't ask again stops for this update", async () => {
+  const store = appStore(path.join(dir, "later.app"));
+  const config = { restartMode: "ask" };
+  const later = await run({ status: "applied" }, { config, answer: ASK_BUTTONS.later, store });
+  assert.equal(later.action, "later");
+  assert.equal(later.state.restartAskAgainAt, NOW + ASK_AGAIN_MS);
+  assert.ok(!later.events.some((e) => e.startsWith("restart") || e.startsWith("notify")));
+  const waiting = await run({ status: "current" }, { config, answer: ASK_BUTTONS.now, store });
+  assert.equal(waiting.action, "wait", "not asked again before the hour is over");
+  assert.ok(!waiting.events.some((e) => e.startsWith("ask")));
+
+  const none = await run({ status: "applied" }, { config, answer: null, store: appStore(path.join(dir, "gone.app")) });
+  assert.equal(none.action, "later", "no answer counts as Later");
+
+  const stop = appStore(path.join(dir, "stop.app"));
+  assert.equal(
+    (await run({ status: "applied" }, { config, answer: ASK_BUTTONS.never, store: stop })).action,
+    "declined",
+  );
+  assert.equal(stop.load().restartGaveUpFor, CHANGED);
+  assert.equal((await run({ status: "current" }, { config, answer: ASK_BUTTONS.now, store: stop })).action, "none");
+});
+
+test("after apply: Ask first never asks while threads run, and not at all with Never", async () => {
+  const busy = await run({ status: "applied" }, { config: { restartMode: "ask" }, busy: "threads are running" });
+  assert.equal(busy.action, "wait");
+  assert.ok(!busy.events.some((e) => e.startsWith("ask")));
+  const never = await run({ status: "applied" }, { config: { restartMode: "never" }, answer: ASK_BUTTONS.now });
+  assert.deepEqual([never.action, never.events], ["none", []]);
+});
+
+test("after apply: outside the time window it waits and says why", async () => {
+  const store = appStore(path.join(dir, "window.app"));
+  const done = await run({ status: "applied" }, { outside: "it waits for 18:00–08:00", store });
+  assert.equal(done.action, "wait");
+  assert.deepEqual(done.events, ["log: T3 Code (Nightly): not restarted yet: it waits for 18:00–08:00"]);
+  assert.equal(done.state.restartWaiting, "it waits for 18:00–08:00");
+  assert.equal(done.state.restartWindowSince, null);
 });

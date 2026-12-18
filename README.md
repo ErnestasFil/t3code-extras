@@ -71,11 +71,11 @@ Everything is in **Settings → T3 Code Extras**, the entry right under Labs in 
 **Overview** (a switch for each feature), **Reviews**, **Quick actions**, **Usage** and **Updates**. A change
 applies right away, in every window.
 
-| Setting                       | Default | More                                                                         |
-| ----------------------------- | ------- | ---------------------------------------------------------------------------- |
-| One switch per feature        | On      | [Extras settings](docs/features/labs-settings.md)                            |
-| Review reminders options      |         | [Options in Settings](docs/features/review-reminders.md#options-in-settings) |
-| Restart T3 Code automatically | Off     | [Automatic restart](docs/features/update-notice.md#automatic-restart)        |
+| Setting                  | Default | More                                                                         |
+| ------------------------ | ------- | ---------------------------------------------------------------------------- |
+| One switch per feature   | On      | [Extras settings](docs/features/labs-settings.md)                            |
+| Review reminders options |         | [Options in Settings](docs/features/review-reminders.md#options-in-settings) |
+| Restart T3 Code          | Never   | [Automatic restart](docs/features/update-notice.md#automatic-restart)        |
 
 ## Updating
 
@@ -84,8 +84,8 @@ applies right away, in every window.
   [Update notice and restart](docs/features/update-notice.md).
 - **From Terminal:** run the [install command](#install) again.
 - **After T3 Code updates itself:** the extras are re-applied within a couple of minutes and you get a
-  notification to restart T3 Code. **Restart T3 Code automatically** can do the restart for you, once T3 Code is
-  idle.
+  notification to restart T3 Code. **Restart T3 Code** can do the restart for you once T3 Code is idle, or ask
+  first.
 
 ## Uninstall
 
@@ -129,11 +129,22 @@ logged in `~/.t3code-extras/apply.log`.
 
 They are re-applied automatically, usually within half a minute of the update. If T3 Code is open (also when you
 reopened it while they were being re-applied), you get the notification "T3 Code Extras is ready: restart T3 Code
-to load it". Restart T3 Code, or turn on **Restart T3 Code automatically** in Settings → T3 Code Extras →
-Updates to have it done for you. `status` says `running old code: restart it` until you do.
+to load it". Restart T3 Code, or set **Restart T3 Code** in Settings → T3 Code Extras → Updates to
+**Automatically** or **Ask first**. `status` says `running old code: restart it` until you do.
 
 If re-applying takes minutes (see the times in `~/.t3code-extras/apply.log`), the background job may still have
 an older low-priority setting: run the install command again, which rewrites and reloads it.
+
+</details>
+
+<details>
+<summary><b>T3 Code doesn't restart by itself</b></summary>
+
+The Updates tab shows what the background job is waiting for, e.g. "Restart pending since 14:57 — waiting until
+you're idle". It never restarts while a thread runs, a terminal command runs or you're using T3 Code, nor outside
+the time window you chose. After **Keep trying for** it gives up and sends a notification. With **Ask first**, a
+**Later** waits an hour and **Don't ask again** waits for the next update. Every decision is logged in
+`~/.t3code-extras/apply.log`.
 
 </details>
 

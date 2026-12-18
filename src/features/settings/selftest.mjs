@@ -75,7 +75,7 @@ export async function withStorageAsync(fn) {
 export const switchOf = (row) => row.props.control;
 
 // A main process keeping the restart setting: answers GET and POST like the update service.
-export function fakeSettingsService(initial = { autoRestart: false }) {
+export function fakeSettingsService(initial = { restartMode: "never" }) {
   const saved = { ...initial };
   const requests = [];
   const fetch = async (url, options = {}) => {
@@ -219,13 +219,22 @@ export async function selfTest(
   const service = fakeSettingsService();
   await withFetch(service.fetch, async () => {
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
-    const { RestartRow, loadTool, saveAutoRestart } = client.internals;
-    assert.equal(switchOf(RestartRow()).props.disabled, true, "disabled until the main process answered");
+    const { RestartRow, loadTool, saveRestart } = client.internals;
+    const mode = (row) => row.props.control.props;
+    assert.equal(mode(RestartRow())["aria-disabled"], true, "disabled until the main process answered");
     await loadTool();
-    assert.equal(switchOf(RestartRow()).props.checked, false, "off by default");
-    await saveAutoRestart(true);
-    assert.equal(service.saved.autoRestart, true, "saved by the main process");
-    assert.equal(switchOf(RestartRow()).props.checked, true);
+    assert.equal(mode(RestartRow())["data-value"], "never", "never by default");
+    assert.equal(RestartRow().props.children, null, "no timing fields unless it restarts by itself");
+    await saveRestart({ restartMode: "auto" });
+    assert.equal(service.saved.restartMode, "auto", "saved by the main process");
+    const row = RestartRow();
+    assert.equal(mode(row)["data-value"], "auto");
+    const fields = elements(row.props.children).filter((e) => e.props?.["data-t3code-extras-restart-field"]);
+    assert.deepEqual(
+      fields.map((e) => e.props["data-t3code-extras-restart-field"]),
+      ["idle", "window", "give-up"],
+      "idle time, time window and how long to keep trying",
+    );
     assert.ok(service.requests.every((r) => r.url.endsWith("/settings") && r.header === "1"));
   });
   report.push("restart setting: ok");
