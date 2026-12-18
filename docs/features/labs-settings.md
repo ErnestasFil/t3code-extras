@@ -87,6 +87,9 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 ## Known limits
 
 - The settings are per Mac. They are not synced to other machines.
+- A T3 Code still patched by an older version (before **Restart T3 Code** had options) shows the old on/off switch.
+  Using that switch keeps only on (Automatically, with the default timing) or off (Never); the other options go
+  back to their defaults.
 - **Restart T3 Code** works only in the T3 Code desktop app. If it is set to Automatically or Ask first but the
   background job is missing, the row says so: run the [install command](../../README.md#install) again.
 - The dropdowns are drawn by the extras, styled with T3 Code's colours: T3 Code's own select has no search, and its

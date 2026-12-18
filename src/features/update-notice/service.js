@@ -20,6 +20,15 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const childProcess = require("node:child_process");
   const crypto = require("node:crypto");
   const fs = require("node:fs");
+  // Electron's `fs` treats app.asar as a folder (its stat is not the archive's), so the archive
+  // itself is looked at with `original-fs`, Electron's plain version (src/fs.mjs does the same).
+  const plainFs = (() => {
+    try {
+      return require("original-fs");
+    } catch {
+      return fs; // plain Node: node:fs already is the plain version
+    }
+  })();
   const os = require("node:os");
   const path = require("node:path");
 
@@ -84,7 +93,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
   function restartState() {
     const out = { needed: false, pendingSince: null, waiting: null, gaveUp: false, askAgainAt: null };
     try {
-      const changedAt = fs.statSync(path.join(host.process.resourcesPath, "app.asar")).mtimeMs;
+      const changedAt = plainFs.statSync(path.join(host.process.resourcesPath, "app.asar")).mtimeMs;
       const startedAt = Date.now() - host.process.uptime() * 1000;
       out.needed = startedAt + 1000 <= changedAt;
       const file = appStateFile();

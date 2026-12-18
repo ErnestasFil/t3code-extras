@@ -1267,6 +1267,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   // What the background job is doing about this T3 Code, in words; null when nothing is due.
   function restartStateText(values, state, now = Date.now()) {
     if (!state?.needed) return null;
+    if (state.gaveUp && values.restartMode === "auto") {
+      const h = values.restartGiveUpHours;
+      const tried = h === 24 ? "a day" : h === 1 ? "an hour" : `${h} hours`;
+      return `Gave up after trying for ${tried}: restart T3 Code to load the new extras.`;
+    }
     if (state.gaveUp || values.restartMode === "never")
       return "T3 Code still runs the previous extras: restart it to load the new ones.";
     const waiting = state.waiting;
@@ -1282,7 +1287,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
               : waiting === "you are away"
                 ? "it asks once you're back"
                 : waiting
-                  ? `waiting: ${waiting}`
+                  ? waiting.startsWith("it waits ")
+                    ? `waiting ${waiting.slice("it waits ".length)}`
+                    : `waiting: ${waiting}`
                   : values.restartMode === "ask"
                     ? "it asks within two minutes"
                     : "checked every two minutes";

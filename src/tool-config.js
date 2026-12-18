@@ -77,6 +77,16 @@ export function createToolConfig(fs, file) {
     return out;
   }
 
+  // The file as written, or {} (no file, not JSON, not an object).
+  function rawFile() {
+    try {
+      const value = JSON.parse(fs.readFileSync(file, "utf8"));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch {
+      return {};
+    }
+  }
+
   function read() {
     try {
       return clean(JSON.parse(fs.readFileSync(file, "utf8")));
@@ -97,10 +107,16 @@ export function createToolConfig(fs, file) {
     if (Object.hasOwn(changes, "autoRestart") && !Object.hasOwn(changes, "restartMode"))
       next.restartMode = changes.autoRestart ? "auto" : "never";
     const saved = clean(next);
+    // Keys this version doesn't know (written by a newer one) stay in the file, untouched; they are
+    // never read here. (An older version's own write keeps only the keys it knows: see
+    // docs/features/labs-settings.md.)
+    const kept = {};
+    for (const [key, value] of Object.entries(rawFile()))
+      if (!Object.hasOwn(DEFAULTS, key) && !["__proto__", "constructor", "prototype"].includes(key)) kept[key] = value;
     const dir = file.slice(0, file.lastIndexOf("/"));
     fs.mkdirSync(dir, { recursive: true });
     const tmp = `${file}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(saved, null, 2)}\n`);
+    fs.writeFileSync(tmp, `${JSON.stringify({ ...kept, ...saved }, null, 2)}\n`);
     fs.renameSync(tmp, file); // never a half-written file
     return saved;
   }

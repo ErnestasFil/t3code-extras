@@ -50,7 +50,7 @@ re-apply and after an update from the sidebar:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dark.png">
-  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab of the T3 Code Extras settings, with the Restart T3 Code options">
+  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab: Restart T3 Code set to Automatically, after 5 minutes away, outside working hours, keep trying for 4 hours, with the line Restart pending since 14:57, waiting until your working hours are over">
 </picture>
 
 With **Automatically**, three more options say when:
@@ -64,12 +64,27 @@ With **Automatically**, three more options say when:
 - **Outside working hours** uses the working hours of Review reminders (Reviews tab → Schedule). The background job
   gets a copy whenever they change in Labs or the Updates tab is opened.
 - **Between** uses this Mac's clock and may cross midnight, e.g. 18:00 to 08:00.
-- Outside the window it doesn't check at all; **Keep trying for** counts from when the window opens.
+- Outside the window it doesn't check at all. **Keep trying for** counts only time inside the window, added up
+  over its openings: with 18:00 to 08:00 and **A day**, it gives up during the second night. Then the row says
+  "Gave up after trying for a day" and a notification asks you to restart T3 Code.
 - If you switched on the earlier **Restart T3 Code automatically** switch, you now have **Automatically** with
   the same timing (3 minutes, any time, one hour). If it was off, you have **Never**.
 
-The row also shows what the background job is doing, e.g. "Restart pending since 14:57 — waiting until you're
-idle".
+The row also shows what the background job is doing (made-up times):
+
+| State                                    | The row                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Automatically, waiting until you're idle | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-idle-dark.png"><img src="../images/extras-settings-restart-idle.png" width="560" alt="Restart pending since 14:57, waiting until you're idle"></picture>                     |
+| Automatically, outside working hours     | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-window-dark.png"><img src="../images/extras-settings-restart-window.png" width="560" alt="Restart pending since 14:57, waiting until your working hours are over"></picture> |
+| Automatically, between 18:00 and 08:00   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-between-dark.png"><img src="../images/extras-settings-restart-between.png" width="560" alt="Restart pending since 14:57, waiting for 18:00 to 08:00"></picture>              |
+| Automatically, gave up                   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-gaveup-dark.png"><img src="../images/extras-settings-restart-gaveup.png" width="560" alt="Gave up after trying for a day: restart T3 Code to load the new extras"></picture> |
+| Ask first, after Later                   | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-ask-dark.png"><img src="../images/extras-settings-restart-ask.png" width="560" alt="Restart pending since 14:57, you chose Later; asking again at 15:57"></picture>          |
+| Never                                    | <picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-never-dark.png"><img src="../images/extras-settings-restart-never.png" width="560" alt="T3 Code still runs the previous extras: restart it to load the new ones"></picture>  |
+
+The **Ask first** question, drawn as a mock (the real one is a standard macOS dialog with the same text and
+buttons):
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dialog-mock-dark.png"><img src="../images/extras-settings-restart-dialog-mock.png" width="420" alt="Mock of the Ask first dialog: T3 Code (Nightly) needs a restart to load T3 Code Extras, with the buttons Don't ask again, Restart now and Later (the default)"></picture>
 
 How it behaves:
 
@@ -78,7 +93,9 @@ How it behaves:
   - no command is running in one of its terminals,
   - and you aren't using it (no input for the time you chose, or another app in front).
 - **Ask first** asks only while no agent run is live and no terminal command runs, and only while you're at the
-  Mac. After **Restart now** it checks again; if something started meanwhile, it doesn't restart and tells you.
+  Mac. **Later** is the default button, so a Return typed into another app as the dialog appears never restarts
+  T3 Code. After **Restart now** it checks again; if something started meanwhile, it doesn't restart, tells you
+  and asks again in an hour.
   The question is a macOS dialog, not one inside T3 Code: after a T3 Code update, the running T3 Code doesn't have
   the extras yet. A dialog left unanswered for 10 minutes counts as **Later**.
 - It asks T3 Code's main process to quit, the same as the Quit menu. T3 Code closes its terminals and server

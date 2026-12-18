@@ -23,6 +23,7 @@ import {
   windowReason,
   ASK_AGAIN_MS,
   ASK_BUTTONS,
+  ASK_ORDER,
 } from "../../src/restart.mjs";
 import { createReviewRules } from "../../src/features/review-reminders/rules.js";
 
@@ -118,6 +119,21 @@ test("writing keeps the other settings, refuses unknown keys and invalid values,
   assert.throws(() => config.write({ toString: true }), /invalid setting: toString/);
   assert.equal(config.read().restartMode, "auto", "unchanged after a refused write");
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ["config.json"]);
+});
+
+test("writing keeps keys a newer version wrote, without reading them", () => {
+  const file = path.join(dir, "newer", "config.json");
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, '{"restartMode":"ask","restartSomethingNew":{"a":1},"__proto__":{"x":1}}');
+  const config = createToolConfig(fs, file);
+  assert.equal(Object.hasOwn(config.read(), "restartSomethingNew"), false, "not read");
+  const written = config.write({ restartIdleMinutes: 10 });
+  assert.equal(Object.hasOwn(written, "restartSomethingNew"), false);
+  const onDisk = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(onDisk.restartSomethingNew, { a: 1 }, "kept in the file");
+  assert.equal(onDisk.restartMode, "ask");
+  assert.equal(onDisk.restartIdleMinutes, 10);
+  assert.equal(Object.hasOwn(onDisk, "__proto__"), false);
 });
 
 test("restart options from a config, also an older one with only the switch", () => {
@@ -319,7 +335,13 @@ const decide = (overrides = {}) =>
   });
 
 test("restarts when on, applied, running the old code and idle", async () => {
-  assert.deepEqual(await decide(), { action: "restart", pendingSince: NOW, windowSince: NOW, reason: null });
+  assert.deepEqual(await decide(), {
+    action: "restart",
+    pendingSince: NOW,
+    windowSince: NOW,
+    triedMs: 0,
+    reason: null,
+  });
   assert.equal((await decide({ applyStatus: "current" })).action, "restart", "applied on an earlier run");
 });
 
@@ -347,6 +369,7 @@ test("busy: waits, then gives up after an hour; never asks twice for the same ar
     action: "wait",
     pendingSince: NOW,
     windowSince: NOW,
+    triedMs: 0,
     reason: "threads are running",
   });
   const later = { pendingSince: NOW, windowSince: NOW };
@@ -355,6 +378,7 @@ test("busy: waits, then gives up after an hour; never asks twice for the same ar
     action: "give-up",
     pendingSince: null,
     windowSince: null,
+    triedMs: 0,
     reason: "threads are running",
   });
   assert.equal(
@@ -367,21 +391,59 @@ test("busy: waits, then gives up after an hour; never asks twice for the same ar
   assert.equal((await decide({ now: NOW + 10 * 60_000, pendingSince: NOW })).action, "restart", "idle later");
 });
 
-test("outside its time window it waits without starting the give-up clock, and never checks", async () => {
+test("outside its time window it waits and never checks; the time of an opening is kept", async () => {
   let asked = 0;
   const busy = async () => (asked++, "threads are running");
   const outside = () => "it waits for 18:00–08:00";
-  assert.deepEqual(await decide({ busy, outside, pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS, windowSince: NOW - 1 }), {
-    action: "wait",
-    pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS,
-    windowSince: null,
-    reason: "it waits for 18:00–08:00",
-  });
+  // The window closed: the 20 minutes of this opening are added to the 10 tried before.
+  assert.deepEqual(
+    await decide({
+      busy,
+      outside,
+      pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS,
+      windowSince: NOW - 20 * 60_000,
+      triedMs: 10 * 60_000,
+    }),
+    {
+      action: "wait",
+      pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS,
+      windowSince: null,
+      triedMs: 30 * 60_000,
+      reason: "it waits for 18:00–08:00",
+    },
+  );
   assert.equal(asked, 0);
-  // Inside the window again: the hour starts now, however long it has been pending.
-  const inside = await decide({ busy, pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS });
-  assert.equal(inside.action, "wait");
-  assert.equal(inside.windowSince, NOW);
+  // Open again: it goes on from the time tried before, however long it has been pending.
+  const inside = await decide({ busy, pendingSince: NOW - 5 * WAIT_FOR_IDLE_MS, triedMs: 30 * 60_000 });
+  assert.deepEqual([inside.action, inside.windowSince, inside.triedMs], ["wait", NOW, 30 * 60_000]);
+  const done = await decide({ busy, windowSince: NOW - 30 * 60_000, triedMs: 30 * 60_000 });
+  assert.equal(done.action, "give-up", "an hour in the window altogether");
+});
+
+test("a time window with 'Keep trying for a day' gives up after a day of window time, every run counted", async () => {
+  // 18:00–08:00 on the local clock, busy the whole time, a run every two minutes for a week.
+  const options = { window: "custom", from: "18:00", to: "08:00" };
+  const start = Date.UTC(2026, 11, 14, 9, 0); // a Monday morning, outside the window
+  const localMinutes = (t) => Math.floor((t % 86_400_000) / 60_000); // UTC as the local clock
+  let state = { pendingSince: null, windowSince: null, triedMs: 0 };
+  let gaveUpAt = null;
+  for (let t = start; t < start + 7 * 86_400_000; t += 2 * 60_000) {
+    const d = await decide({
+      ...state,
+      now: t,
+      giveUpMs: 24 * 3_600_000,
+      outside: () => windowReason(options, t, { localMinutes }),
+      busy: async () => "you are using T3 Code",
+    });
+    if (d.action === "give-up") {
+      gaveUpAt = t;
+      break;
+    }
+    state = { pendingSince: d.pendingSince, windowSince: d.windowSince, triedMs: d.triedMs };
+  }
+  assert.ok(gaveUpAt, "it gives up within the week");
+  // 14 hours a night: the first night (Mon 18:00–Tue 08:00), then 10 more hours on Tuesday night.
+  assert.equal(new Date(gaveUpAt).toISOString(), "2026-12-16T04:00:00.000Z");
 });
 
 test("ask first: asks once idle of threads and commands, waits after Later, never gives up", async () => {
@@ -389,6 +451,7 @@ test("ask first: asks once idle of threads and commands, waits after Later, neve
     action: "ask",
     pendingSince: NOW,
     windowSince: null,
+    triedMs: 0,
     reason: null,
   });
   assert.equal((await decide({ mode: "ask", busy: async () => "threads are running" })).action, "wait");
@@ -636,10 +699,14 @@ test("after apply: busy waits across runs, then asks the user once", async () =>
   assert.ok(!first.events.some((e) => e.startsWith("notify")));
 
   assert.equal(first.state.restartWaiting, "threads are running", "shown in Settings");
-  store.save({ restartPendingSince: NOW - WAIT_FOR_IDLE_MS, restartWindowSince: NOW - WAIT_FOR_IDLE_MS });
+  store.save({ restartPendingSince: NOW - WAIT_FOR_IDLE_MS, restartWindowSince: NOW - WAIT_FOR_IDLE_MS / 2 });
+  store.save({ restartTriedMs: WAIT_FOR_IDLE_MS / 2 }); // half an hour in an earlier opening of the window
   const last = await run({ status: "current" }, { busy: "you are using T3 Code", store });
   assert.equal(last.action, "give-up");
-  assert.match(last.events.at(-1), /not restarted: you are using T3 Code\. Restart T3 Code/);
+  assert.match(
+    last.events.at(-1),
+    /not restarted: gave up after trying for an hour \(you are using T3 Code\)\. Restart T3 Code/,
+  );
   assert.equal((await run({ status: "current" }, { busy: "x", store })).action, "none", "asked once");
 });
 
@@ -708,4 +775,90 @@ test("after apply: outside the time window it waits and says why", async () => {
   assert.deepEqual(done.events, ["log: T3 Code (Nightly): not restarted yet: it waits for 18:00–08:00"]);
   assert.equal(done.state.restartWaiting, "it waits for 18:00–08:00");
   assert.equal(done.state.restartWindowSince, null);
+});
+
+test("after apply: Ask first's dialog has Later as its default button, so a stray Return never restarts", async () => {
+  const shown = [];
+  const action = await afterApply(
+    app,
+    { status: "applied" },
+    {
+      config: { restartMode: "ask" },
+      store: appStore(path.join(dir, "return.app")),
+      table: () => TABLE,
+      archiveChangedAt: () => CHANGED,
+      busy: async () => null,
+      // The real dialog is never shown here: what it would be asked to show is recorded.
+      dialog: (title, text, buttons, options) => (shown.push({ buttons, options }), options.safe),
+      restart: async () => assert.fail("must not restart"),
+      notify: () => {},
+      now: () => NOW,
+    },
+  );
+  assert.equal(action, "later", "Return picks Later");
+  assert.deepEqual(shown[0].buttons, ASK_ORDER);
+  assert.equal(shown[0].options.safe, ASK_BUTTONS.later);
+  assert.ok(shown[0].buttons.includes(ASK_BUTTONS.now) && shown[0].options.safe !== ASK_BUTTONS.now);
+});
+
+test("after apply: a Restart now that finds T3 Code busy counts as Later, not as Don't ask again", async () => {
+  const store = appStore(path.join(dir, "late.app"));
+  let checks = 0;
+  const events = [];
+  const action = await afterApply(
+    app,
+    { status: "applied" },
+    {
+      config: { restartMode: "ask" },
+      store,
+      table: () => TABLE,
+      archiveChangedAt: () => CHANGED,
+      // Idle when asked; a thread started while the dialog was open.
+      busy: async () => (checks++ === 0 ? null : "threads are running"),
+      ask: () => ASK_BUTTONS.now,
+      restart: async () => assert.fail("must not restart"),
+      notify: (text) => events.push(text),
+      now: () => NOW,
+    },
+  );
+  assert.equal(action, "later");
+  assert.equal(store.load().restartGaveUpFor, undefined, "asked again for this update");
+  assert.equal(store.load().restartAskAgainAt, NOW + ASK_AGAIN_MS);
+  assert.match(events.at(-1), /threads are running\. You'll be asked again in an hour/);
+});
+
+test("after apply: an answer is kept even while another run holds the app's lock", async () => {
+  for (const lockedFor of [3, 100]) {
+    const real = appStore(path.join(dir, `held-${lockedFor}.app`));
+    let afterDialog = false;
+    let refused = 0;
+    // The first lock is the decision; after the dialog another run holds the lock `lockedFor` times.
+    const store = {
+      ...real,
+      withLock: async (fn) => {
+        if (afterDialog && refused < lockedFor) {
+          refused++;
+          throw Object.assign(new Error("locked"), { code: "LOCKED" });
+        }
+        return real.withLock(fn);
+      },
+    };
+    const action = await afterApply(
+      app,
+      { status: "applied" },
+      {
+        config: { restartMode: "ask" },
+        store,
+        table: () => TABLE,
+        archiveChangedAt: () => CHANGED,
+        busy: async () => null,
+        ask: () => ((afterDialog = true), ASK_BUTTONS.later),
+        notify: () => {},
+        now: () => NOW,
+        wait: async () => {},
+      },
+    );
+    assert.equal(action, "later");
+    assert.equal(real.load().restartAskAgainAt, NOW + ASK_AGAIN_MS, `kept (lock held ${lockedFor} times)`);
+  }
 });

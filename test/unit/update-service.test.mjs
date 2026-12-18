@@ -606,6 +606,50 @@ test("the tool's settings are read and written through the app protocol, validat
   assert.deepEqual(fake.calls.fetch, [], "no network");
 });
 
+test("in T3's main process app.asar is looked at with original-fs, not Electron's asar-aware fs", async () => {
+  const fake = fakeMainProcess({ home });
+  const app = path.join(home, "Apps", "T3 Code (Nightly).app");
+  const resources = path.join(app, "Contents", "Resources");
+  fs.mkdirSync(resources, { recursive: true });
+  const asar = path.join(resources, "app.asar");
+  fs.writeFileSync(asar, "");
+  // The archive was written two hours ago; T3 Code started an hour ago: it runs the current code.
+  const written = new Date(Date.now() - 2 * 3_600_000);
+  fs.utimesSync(asar, written, written);
+  fake.host.process.execPath = path.join(app, "Contents", "MacOS", "T3 Code (Nightly)");
+  fake.host.process.resourcesPath = resources;
+  fake.host.process.uptime = () => 3600;
+  // Electron's node:fs: app.asar is a folder, and its stat says "just now".
+  const asarAware = new Proxy(fs, {
+    get: (target, key) =>
+      key === "statSync"
+        ? (file, ...rest) =>
+            String(file).endsWith(".asar")
+              ? { mtimeMs: Date.now(), isDirectory: () => true, isFile: () => false }
+              : target.statSync(file, ...rest)
+        : target[key],
+  });
+  const make = (withOriginal) =>
+    createUpdateService(
+      (name) =>
+        name === "node:fs"
+          ? asarAware
+          : name === "original-fs"
+            ? withOriginal
+              ? fs
+              : (() => {
+                  throw new Error("Cannot find module 'original-fs'");
+                })()
+            : fake.require(name),
+      { repository: REPOSITORY, version: CURRENT, route: ROUTE },
+      fake.host,
+      createToolConfig,
+    );
+  assert.equal(make(true).internals.restartState().needed, false, "no restart needed: the archive is older");
+  // Without original-fs (as the bug was), the asar-aware stat would claim a restart is always needed.
+  assert.equal(make(false).internals.restartState().needed, true, "the test can see the failure");
+});
+
 test("the Labs page is told what the launch agent is doing about a restart of this T3 Code", async () => {
   const { fake, internals } = service();
   const app = path.join(home, "Apps", "T3 Code (Nightly).app");

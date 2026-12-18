@@ -297,7 +297,16 @@ test("the restart row shows what the background job is doing", async () => {
   const pending = text(auto, { needed: true, pendingSince: since, waiting: "you are using T3 Code" });
   assert.match(pending, /^Restart pending since .*57.* — waiting until you're idle\.$/);
   assert.match(text(auto, { needed: true, pendingSince: since, waiting: "threads are running" }), /threads to finish/);
-  assert.match(text(auto, { needed: true, gaveUp: true }), /restart it to load/);
+  assert.match(
+    text(auto, { needed: true, pendingSince: since, waiting: "it waits until your working hours are over" }),
+    /— waiting until your working hours are over\.$/,
+  );
+  assert.match(text(auto, { needed: true, waiting: "it waits for 18:00–08:00" }), /— waiting for 18:00–08:00\.$/);
+  assert.equal(
+    text({ ...auto, restartGiveUpHours: 24 }, { needed: true, gaveUp: true }),
+    "Gave up after trying for a day: restart T3 Code to load the new extras.",
+  );
+  assert.match(text({ restartMode: "ask" }, { needed: true, gaveUp: true }), /restart it to load/);
   assert.match(text({ restartMode: "never" }, { needed: true }), /restart it to load/);
   assert.match(
     text(
