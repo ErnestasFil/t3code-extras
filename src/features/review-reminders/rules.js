@@ -581,7 +581,7 @@ export function createReviewRules() {
         ...base,
         status: "approved",
         tone: "ok",
-        label: "Approved ✓",
+        label: "Approved",
         detail: [
           `${approvals.length} of ${Math.max(reviewers.size, approvals.length)}`,
           ciText,

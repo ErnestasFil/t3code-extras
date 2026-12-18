@@ -22,9 +22,15 @@ export function createReviewViews() {
 .t3x-rr-sec:hover{background:var(--sidebar-row-hover,var(--secondary))}
 .t3x-rr-sec-collapsed{background:var(--sidebar-row-hover,var(--secondary))}
 .t3x-rr-chev{flex:none;color:var(--foreground,currentColor);opacity:.8;transform:rotate(90deg);transition:transform .15s ease}
-.t3x-rr-sec-collapsed .t3x-rr-chev{transform:none}
+.t3x-rr-sec-collapsed .t3x-rr-chev,.t3x-rr-chev-closed{transform:none}
+.t3x-rr-tline{display:flex;align-items:flex-start;gap:6px}.t3x-rr-tico{flex:none;display:inline-flex;margin-top:2px;color:var(--c,var(--t3x-muted))}
 .t3x-rr-sp{flex:1}
-.t3x-rr-n{text-transform:none;letter-spacing:0;font-family:var(--font-mono);font-size:11px}
+.t3x-rr-n,.t3x-rr-cnt{text-transform:none;letter-spacing:0;font-family:inherit;font-variant-numeric:tabular-nums;font-size:11px}
+.t3x-rr-ico{flex:none;display:block}
+.t3x-rr-clear{display:inline-flex;align-items:center;gap:4px;text-transform:none;letter-spacing:0;font-size:11px;color:var(--t3x-ok)}
+.t3x-rr-icon-btn.t3x-rr-n{display:inline-flex;align-items:center;gap:4px}
+.t3x-rr-spin{animation:t3x-rr-spin 1s linear infinite}
+@keyframes t3x-rr-spin{to{transform:rotate(360deg)}}
 .t3x-rr-icon-btn{border:0;background:none;color:inherit;font:inherit;padding:0 2px;cursor:pointer;border-radius:4px}
 .t3x-rr-icon-btn:hover{color:var(--sidebar-foreground,var(--foreground))}
 .t3x-rr-proj{display:flex;align-items:center;gap:6px;padding:8px 8px 3px;font-size:12px;color:var(--t3x-muted);min-width:0}
@@ -43,7 +49,7 @@ export function createReviewViews() {
 .t3x-rr-t2{flex:1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0}
 .t3x-rr-num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--c);flex:none}
 .t3x-rr-m{font-size:11px;color:var(--t3x-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
-.t3x-rr-thr{color:var(--t3x-info)}
+.t3x-rr-thr{color:var(--t3x-info);display:inline-flex;align-items:center;gap:4px}.t3x-rr-thr::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
 .t3x-rr-pend{color:var(--t3x-info);display:inline-flex;align-items:center;gap:4px}
 .t3x-rr-spin{width:8px;height:8px;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;animation:t3x-rr-spin .8s linear infinite;flex:none}
 @keyframes t3x-rr-spin{to{transform:rotate(360deg)}}
@@ -61,7 +67,7 @@ export function createReviewViews() {
 .t3x-rr-fill>span{position:relative}
 .t3x-rr-st{font-size:11px;font-weight:600;color:var(--c);flex:none}
 .t3x-rr-badge{font-size:10px;font-weight:700;border-radius:999px;padding:0 6px;background:var(--c);color:var(--background);flex:none}
-.t3x-rr-fold{display:block;width:100%;text-align:left;padding:4px 11px;font:inherit;font-size:11.5px;color:var(--t3x-muted);background:none;border:0;cursor:pointer;border-radius:7px}
+.t3x-rr-fold{display:flex;align-items:center;gap:5px;width:100%;text-align:left;padding:4px 11px;font:inherit;font-size:11.5px;color:var(--t3x-muted);background:none;border:0;cursor:pointer;border-radius:7px}
 .t3x-rr-fold:hover{background:var(--sidebar-row-hover,var(--secondary))}
 .t3x-rr-state{padding:6px 11px;font-size:12px;color:var(--t3x-muted);line-height:1.45}
 .t3x-rr-err{--c:var(--t3x-warn);border-left:3px solid var(--c);border-radius:0 7px 7px 0;background:color-mix(in srgb,var(--c) 8%,transparent);margin:2px 0}
@@ -137,7 +143,7 @@ export function createReviewViews() {
           "pending",
         )
       : m.thread
-        ? span("t3x-rr-thr", "● thread", "thread")
+        ? span("t3x-rr-thr", "thread", "thread")
         : null;
     const team = m.tone === "team";
     const timer = m.timer?.short ?? "";

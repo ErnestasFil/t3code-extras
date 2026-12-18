@@ -1514,17 +1514,31 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const lines = [{ strong: `#${pr.number} ${pr.title}` }];
     for (const r of (pr.latestReviews ?? []).filter((r) => !rules.sameLogin(r.author, viewer)))
       lines.push({
-        text: `${r.state === "APPROVED" ? "✓" : r.state === "CHANGES_REQUESTED" ? "✕" : "•"} ${r.author} ${
+        icon: r.state === "APPROVED" ? "check" : r.state === "CHANGES_REQUESTED" ? "x" : "dot",
+        tone: r.state === "APPROVED" ? "ok" : r.state === "CHANGES_REQUESTED" ? "late" : "none",
+        text: `${r.author} ${
           r.state === "APPROVED" ? "approved" : r.state === "CHANGES_REQUESTED" ? "requested changes" : "commented"
         } ${rules.ago(r.at, now)}`,
       });
     for (const r of pr.requested ?? [])
-      if (!rules.sameLogin(r.login, viewer)) lines.push({ text: `○ ${r.login} hasn't reviewed yet` });
+      if (!rules.sameLogin(r.login, viewer))
+        lines.push({ icon: "circle", tone: "none", text: `${r.login} hasn't reviewed yet` });
     if (status.ciText)
-      lines.push({ text: `● ${status.ciText}${status.ci.total ? ` (${status.ci.total} checks)` : ""}` });
+      lines.push({
+        icon: "dot",
+        tone:
+          status.ci?.state === "SUCCESS"
+            ? "ok"
+            : status.ci?.state === "FAILURE" || status.ci?.state === "ERROR"
+              ? "late"
+              : "warn",
+        text: `${status.ciText}${status.ci.total ? ` (${status.ci.total} checks)` : ""}`,
+      });
     if (status.latestComment)
       lines.push({
-        text: `↳ "${status.latestComment.body.trim().slice(0, 120)}"${status.latestComment.path ? ` ${status.latestComment.path}${status.latestComment.line ? `:${status.latestComment.line}` : ""}` : ""}`,
+        icon: "reply",
+        tone: "none",
+        text: `"${status.latestComment.body.trim().slice(0, 120)}"${status.latestComment.path ? ` ${status.latestComment.path}${status.latestComment.line ? `:${status.latestComment.line}` : ""}` : ""}`,
       });
     return lines;
   }
@@ -1600,7 +1614,22 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                         },
                         i,
                       )
-                    : jsx("div", { children: line.text }, i),
+                    : line.icon
+                      ? jsxs(
+                          "div",
+                          {
+                            className: "t3x-rr-tline",
+                            children: [
+                              jsx("span", {
+                                className: `t3x-rr-tico t3x-rr-${line.tone ?? "none"}`,
+                                children: svgIcon(ICONS[line.icon]),
+                              }),
+                              jsx("span", { children: line.text }),
+                            ],
+                          },
+                          i,
+                        )
+                      : jsx("div", { children: line.text }, i),
             ),
           },
           "tip",
@@ -1641,6 +1670,34 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       : jsx(bindings().Fragment, { children: out });
   }
 
+  // Small line icons at T3's sidebar size (design.md: SVG icons, never text symbols).
+  const ICONS = {
+    check: ["M20 6 9 17l-5-5"],
+    x: ["M18 6 6 18", "M6 6l12 12"],
+    refresh: ["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"],
+    chevron: ["M9 5l7 7-7 7"],
+    circle: ["M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14z"],
+    dot: ["M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8z"],
+    reply: ["M15 10l5 5-5 5", "M4 4v7a4 4 0 0 0 4 4h12"],
+  };
+  function svgIcon(paths, extra = "", size = 12) {
+    const { jsx } = bindings();
+    const filled = paths === ICONS.dot;
+    return jsx("svg", {
+      className: `t3x-rr-ico${extra}`,
+      viewBox: "0 0 24 24",
+      width: size,
+      height: size,
+      "aria-hidden": true,
+      fill: filled ? "currentColor" : "none",
+      stroke: "currentColor",
+      strokeWidth: 2.2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      children: paths.map((d, i) => jsx("path", { d }, i)),
+    });
+  }
+
   function header({ title, collapsed, onToggle, right }) {
     const { jsx, jsxs } = bindings();
     return jsxs("div", {
@@ -1651,22 +1708,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       onClick: onToggle,
       onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onToggle()),
       children: [
-        // A chevron at T3's sidebar size: right when collapsed, down when open.
-        jsx("svg", {
-          className: "t3x-rr-chev",
-          viewBox: "0 0 16 16",
-          width: 12,
-          height: 12,
-          "aria-hidden": true,
-          children: jsx("path", {
-            d: "M6 3.5 10.5 8 6 12.5",
-            fill: "none",
-            stroke: "currentColor",
-            strokeWidth: 1.8,
-            strokeLinecap: "round",
-            strokeLinejoin: "round",
-          }),
-        }),
+        // A chevron: right when collapsed, down when open.
+        svgIcon(ICONS.chevron, " t3x-rr-chev"),
         jsx("span", { children: title }),
         jsx("span", { className: "t3x-rr-sp" }),
         ...right,
@@ -1744,6 +1787,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const toggle = (key) => () => setLocal((st) => void (st.collapsed[key] = !(st.collapsed[key] === true)));
     const h = { jsx, jsxs };
     const children = [jsx("style", { children: views.CSS }, "css")];
+    const allClear = (key, text = "all clear", title = "No reviews waiting") =>
+      jsxs("span", { className: "t3x-rr-clear", title, children: [svgIcon(ICONS.check), text] }, key);
     const refreshButton = jsx(
       "button",
       {
@@ -1755,7 +1800,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           e.stopPropagation();
           void refresh({ force: true });
         },
-        children: s.checking ? "checking…" : `⟳ ${sinceText(answer?.checkedAt, now)}`.trim(),
+        children: s.checking
+          ? [svgIcon(ICONS.refresh, " t3x-rr-spin"), "checking…"]
+          : [svgIcon(ICONS.refresh), sinceText(answer?.checkedAt, now)],
       },
       "refresh",
     );
@@ -1776,15 +1823,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             entry.pr.url,
           ),
         );
-      right.push(
-        jsx(
-          "span",
-          { className: "t3x-rr-n", children: model.count ? `· ${model.count}` : status === "ok" ? "all clear ✓" : "" },
-          "count",
-        ),
-      );
+      right.push(jsx("span", { className: "t3x-rr-n", children: model.count ? `· ${model.count}` : "" }, "count"));
+      if (!model.count && status === "ok") right.push(allClear("clear"));
     } else if (model && status === "ok" && model.count === 0 && !(prefs.team !== "hide" && model.teamCount)) {
-      right.push(jsx("span", { className: "t3x-rr-n", children: "all clear ✓" }, "clear"));
+      right.push(allClear("clear"));
     } else if (model?.count) right.push(jsx("span", { className: "t3x-rr-n", children: String(model.count) }, "count"));
     right.push(refreshButton);
     children.push(header({ title: "Reviews", collapsed, onToggle: toggle("reviews"), right }));
@@ -1884,6 +1926,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                 jsx("span", { className: "t3x-rr-proj-name", children: group.name }),
                 jsx("span", { className: "t3x-rr-sp" }),
                 jsx("span", {
+                  className: "t3x-rr-cnt",
                   children: `${group.config ? rules.hoursText(group.config.reviewTimeHours) : "no review time"} · ${total}`,
                 }),
               ],
@@ -1919,7 +1962,11 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                 type: "button",
                 className: "t3x-rr-fold",
                 onClick: () => setLocal((st) => void (st.collapsed[`team:${group.repo}`] = open)),
-                children: `${open ? "▾" : "▸"} ${group.team.length} team request${group.team.length === 1 ? "" : "s"}`,
+                "aria-expanded": open,
+                children: [
+                  svgIcon(ICONS.chevron, open ? " t3x-rr-chev" : " t3x-rr-chev t3x-rr-chev-closed"),
+                  `${group.team.length} team request${group.team.length === 1 ? "" : "s"}`,
+                ],
               },
               `fold:${group.repo}`,
             ),
@@ -1937,16 +1984,16 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           collapsed: mineCollapsed,
           onToggle: toggle("mine"),
           right: [
-            jsx(
-              "span",
-              {
-                className: "t3x-rr-n",
-                children: model.mineCount
-                  ? `${model.mineCount}${model.mineNew ? ` · ${model.mineNew} new` : ""}`
-                  : "nothing to do ✓",
-              },
-              "n",
-            ),
+            model.mineCount
+              ? jsx(
+                  "span",
+                  {
+                    className: "t3x-rr-n",
+                    children: `${model.mineCount}${model.mineNew ? ` · ${model.mineNew} new` : ""}`,
+                  },
+                  "n",
+                )
+              : allClear("n", "nothing to do", "None of your pull requests need you"),
           ],
         }),
       );
@@ -1961,7 +2008,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                   jsx(ProjectIcon, { group }),
                   jsx("span", { className: "t3x-rr-proj-name", children: group.name }),
                   jsx("span", { className: "t3x-rr-sp" }),
-                  jsx("span", { children: String(group.mine.length) }),
+                  jsx("span", { className: "t3x-rr-cnt", children: String(group.mine.length) }),
                 ],
               },
               `mine:${group.repo}`,

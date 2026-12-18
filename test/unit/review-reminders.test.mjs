@@ -615,7 +615,7 @@ test("client: My PRs lists only what needs you; an approved one stays hidden onc
     assert.equal(calm.mineCount, 0);
     assert.equal(calm.mineFetched, true);
     client.internals.setState({ answer });
-    assert.match(textOf(client.internals.Reviews(fakeSidebar())), /My PRs[^]*nothing to do ✓/);
+    assert.match(textOf(client.internals.Reviews(fakeSidebar())), /My PRs[^]*nothing to do/);
     assert.equal(client.internals.build(answer, projects, threads, { ...PREFS, mine: false }, EMPTY, now).mineCount, 0);
   }));
 
