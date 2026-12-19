@@ -310,6 +310,13 @@ export async function selfTest(patchedSource, plan) {
 // Runs T3 Code's patched list of thread panel sections (a module: its imports are replaced by a
 // stand-in) and returns its { sections, normalize, move } (see planSectionList).
 export function loadSectionList(patchedSource, plan) {
+  return loadItemsChunk(patchedSource, { sections: plan.sections, normalize: plan.normalize, move: plan.move });
+}
+
+// Runs the chunk of T3's thread panel items (a module: its imports are replaced by a stand-in) and
+// returns the module-level names in `names` ({ key: name }). `global`: what the code sees as
+// globalThis (the switches' localStorage), so a self-test never touches the real one.
+export function loadItemsChunk(patchedSource, names, global = {}) {
   const ast = parseModule(patchedSource);
   const imported = [];
   const edits = [];
@@ -332,10 +339,11 @@ export function loadSectionList(patchedSource, plan) {
     }
     return value !== null && typeof value === "object" ? (strings) => strings.join("") : value;
   };
-  return new Function(
-    ...imported,
-    `${body}\nreturn { sections: ${plan.sections}, normalize: ${plan.normalize}, move: ${plan.move} };`,
-  )(...imported.map(() => stub));
+  const result = Object.entries(names).map(([key, name]) => `${key}: ${name}`);
+  return new Function("globalThis", ...imported, `${body}\nreturn { ${result.join(", ")} };`)(
+    global,
+    ...imported.map(() => stub),
+  );
 }
 
 // Self-test of the patched section list: Quick actions is a section T3 Code can move and remembers.
@@ -387,4 +395,98 @@ export function selfTestSectionList(patchedSource, plan, originalSource) {
     "self-test: without t3code-extras, the order saved with Quick actions would break the other sections' order",
   );
   return [`section list: Quick actions is a movable section (${ids.length} sections), its place is saved: ok`];
+}
+
+// localStorage for the switches in a self-test.
+export function fakeStorage(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+const SWITCHES_KEY = "t3code-extras:features:v1";
+
+// Self-test of the "Quick actions" item of T3's "Show in thread details" menu (planVisibility): it
+// is listed after Automations and shown by default, it is the extras' Quick actions switch both ways,
+// "Reset to default" turns it back on, and T3's other items work as before.
+// `originalSource`: the chunk before this feature, i.e. T3 Code without it.
+export function selfTestVisibility(patchedSource, plan, originalSource) {
+  const names = { items: plan.items, visible: plan.visible, set: plan.set, defaults: plan.defaults };
+  const storage = fakeStorage();
+  const patched = loadItemsChunk(patchedSource, names, { localStorage: storage });
+  const original = loadItemsChunk(originalSource, names, { localStorage: fakeStorage() });
+  const switchOn = () => JSON.parse(storage.getItem(SWITCHES_KEY) ?? "{}")["quick-actions"] !== false;
+  const settings = (threadDetailsItems = {}) => ({
+    threadDetailsItems,
+    threadDetailsOrder: [],
+    threadDetailsUsageEnabled: false,
+  });
+
+  const ids = patched.items.map((item) => item.id);
+  const entry = patched.items.find((item) => item.id === SECTION_ID);
+  assert.ok(entry, "self-test: Quick actions is not in the Show in thread details menu");
+  assert.equal(entry.label, SECTION_LABEL, "self-test: the menu item would be named wrongly");
+  assert.equal(entry.defaultVisible, true, "self-test: Quick actions would be hidden by default");
+  assert.equal(
+    ids[ids.indexOf("automations") + 1],
+    SECTION_ID,
+    "self-test: the menu item would not follow Automations",
+  );
+  assert.equal(new Set(ids).size, ids.length, "self-test: a menu item would be listed twice");
+  assert.deepEqual(
+    ids.filter((id) => id !== SECTION_ID),
+    original.items.map((item) => item.id),
+    "self-test: T3's own menu items would change",
+  );
+
+  // Shown by default; T3's own items as before.
+  const others = (visible) => Object.fromEntries(Object.entries(visible).filter(([id]) => id !== SECTION_ID));
+  const shown = patched.visible(settings());
+  assert.equal(shown[SECTION_ID], true, "self-test: Quick actions would not be checked by default");
+  assert.deepEqual(others(shown), original.visible(settings()), "self-test: T3's other items would show differently");
+
+  // Unchecked in the menu: the switch turns off, T3's settings change (so the open menu redraws)
+  // and the item reads unchecked. Checked again: back on.
+  const item = (id) => patched.items.find((i) => i.id === id);
+  const off = patched.set(settings({ automations: false }), entry, false);
+  assert.equal(switchOn(), false, "self-test: unchecking the menu item would leave the Quick actions switch on");
+  assert.equal(off.automations, false, "self-test: the menu item would drop T3's other saved items");
+  assert.notDeepEqual(off, { automations: false }, "self-test: unchecking would not change T3's settings");
+  assert.equal(patched.visible(settings(off))[SECTION_ID], false, "self-test: the unchecked item would read checked");
+  const on = patched.set(settings(off), entry, true);
+  assert.equal(switchOn(), true, "self-test: checking the menu item would leave the Quick actions switch off");
+  assert.notDeepEqual(on, off, "self-test: checking would not change T3's settings");
+  assert.equal(patched.visible(settings(on))[SECTION_ID], true);
+
+  // The extras' switch turned off on the settings page: the menu item reads unchecked.
+  storage.setItem(SWITCHES_KEY, JSON.stringify({ "quick-actions": false }));
+  const flagged = loadItemsChunk(patchedSource, names, { localStorage: storage });
+  assert.equal(flagged.visible(settings())[SECTION_ID], false, "self-test: the menu would ignore the extras' switch");
+  // Reset to default saves T3's defaults: the switch is on again, and T3's defaults are unchanged.
+  const reset = { ...flagged.defaults };
+  assert.equal(switchOn(), true, "self-test: Reset to default would leave Quick actions hidden");
+  assert.deepEqual(reset, { ...original.defaults }, "self-test: T3's defaults would change");
+
+  // T3's own items are set as before.
+  for (const [id, checked] of [
+    ["automations", false],
+    ["tasks", true],
+  ])
+    if (item(id))
+      assert.deepEqual(
+        patched.set(settings(), item(id), checked),
+        original.set(
+          settings(),
+          original.items.find((i) => i.id === id),
+          checked,
+        ),
+        `self-test: the menu would save ${id} differently`,
+      );
+  // Without t3code-extras, T3 reads settings with Quick actions saved in them as before.
+  assert.deepEqual(original.visible(settings(off)), original.visible(settings({ automations: false })));
+  return [`menu: Quick actions is an item of Show in thread details (${ids.length} items), the extras' switch: ok`];
 }

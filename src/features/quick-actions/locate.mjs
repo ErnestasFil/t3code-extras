@@ -324,3 +324,118 @@ export function planSectionList(source) {
     move: movers[0].id.name,
   };
 }
+
+// The client of the menu item (feature "quick-actions-visibility"), created right after the
+// imports of T3's list of thread panel items.
+export const VISIBILITY_CLIENT = "__t3xQuickActionsItem";
+
+// T3 Code's "Show in thread details" menu (a right-click on the thread panel, and Settings >
+// Appearance) lists the items of the same chunk as the sections (see planSectionList), each a check
+// item that shows or hides one part of the panel:
+//   items     [{ id, label, defaultVisible }, ...]: the menu, in this order
+//   visible   (settings) => { [id]: shown }: threadDetailsItems[id] ?? the default. The panel, the
+//             menu's checks and "Reset to default" (enabled unless all are at their default) read it
+//   set       (settings, item, checked) => the threadDetailsItems to save after a click
+//   defaults  { threadDetailsItems: {}, threadDetailsOrder: [], ... }: what "Reset to default" (the
+//             menu, Settings > Appearance) and Settings' "Restore defaults" save
+// The edits add a Quick actions item after Automations (where the section starts in the panel),
+// shown by default, and make it the extras' Quick actions switch (see visibility-client.js):
+// `visible` reports the switch, `set` sets it, and reading the defaults turns it back on.
+// threadDetailsItems is a record of any ids in T3's settings, so T3 keeps what is saved under ours.
+export function planVisibility(source) {
+  const ast = parseModule(source);
+  const fail = (message) => {
+    throw new Error(`locate: ${message}`);
+  };
+  const declarators = ast.body
+    .filter((n) => n.type === "VariableDeclaration")
+    .flatMap((n) => n.declarations)
+    .filter((d) => isIdentifier(d.id));
+  const isItem = (e) =>
+    e?.type === "ObjectExpression" && ["id", "label", "defaultVisible"].every((key) => getProperty(e, key));
+  const idOf = (e) => stringValue(getProperty(e, "id").value);
+  const lists = declarators.filter(
+    (d) =>
+      d.init?.type === "ArrayExpression" &&
+      d.init.elements.length > 0 &&
+      d.init.elements.every(isItem) &&
+      d.init.elements.some((e) => idOf(e) === "automations"),
+  );
+  if (lists.length !== 1) fail(`the menu's list of panel items found ${lists.length}x (need 1)`);
+  const list = lists[0];
+  const entries = list.init.elements;
+  if (entries.some((e) => idOf(e) === SECTION_ID)) fail(`the menu's list of panel items already has ${SECTION_ID}`);
+  const automations = entries.find((e) => idOf(e) === "automations");
+
+  const functions = ast.body.filter((n) => n.type === "FunctionDeclaration");
+  const mentions = (node, test) => {
+    let found = false;
+    walk.simple(node, { Identifier: (n) => (found ||= test(n)), MemberExpression: (n) => (found ||= test(n)) });
+    return found;
+  };
+  const readsItems = (fn) => mentions(fn.body, (n) => isMember(n, "threadDetailsItems"));
+  // visible(settings): `return Object.fromEntries(items.map(...))`, reading threadDetailsItems.
+  const readers = functions.filter((fn) => {
+    const [statement] = fn.body.body;
+    const value = statement?.type === "ReturnStatement" ? statement.argument : null;
+    return (
+      fn.params.length === 1 &&
+      fn.body.body.length === 1 &&
+      isMethodCall(value, "fromEntries") &&
+      isIdentifier(value.callee.object, "Object") &&
+      mentions(value, (n) => isIdentifier(n, list.id.name)) &&
+      readsItems(fn)
+    );
+  });
+  if (readers.length !== 1) fail(`the reader of the shown items found ${readers.length}x (need 1)`);
+  const reader = readers[0];
+  // set(settings, item, checked): reads settings.threadDetailsItems and item.id.
+  const setters = functions.filter((fn) => {
+    if (fn.params.length !== 3 || !fn.params.every((p) => isIdentifier(p))) return false;
+    const [settings, item] = fn.params;
+    return (
+      mentions(fn.body, (n) => isMember(n, "threadDetailsItems") && isIdentifier(n.object, settings.name)) &&
+      mentions(fn.body, (n) => isMember(n, "id") && isIdentifier(n.object, item.name))
+    );
+  });
+  if (setters.length !== 1) fail(`the menu's setter of an item found ${setters.length}x (need 1)`);
+  const setter = setters[0];
+  // defaults: { threadDetailsItems: {}, threadDetailsOrder: [], ... }
+  const defaults = declarators.filter((d) => {
+    const items = getProperty(d.init, "threadDetailsItems");
+    return (
+      items &&
+      !items.computed &&
+      items.kind === "init" &&
+      items.value.type === "ObjectExpression" &&
+      items.value.properties.length === 0 &&
+      getProperty(d.init, "threadDetailsOrder")
+    );
+  });
+  if (defaults.length !== 1) fail(`the defaults of the panel items found ${defaults.length}x (need 1)`);
+  const defaultItems = getProperty(defaults[0].init, "threadDetailsItems");
+
+  const [settings, item, checked] = setter.params.map((p) => p.name);
+  const value = reader.body.body[0].argument;
+  const at = (node, insert) => ({ start: node, end: node, text: insert });
+  return {
+    edits: [
+      at(automations.end, `,{id:\`${SECTION_ID}\`,label:\`${SECTION_LABEL}\`,defaultVisible:!0}`),
+      at(value.start, `${VISIBILITY_CLIENT}.shown(`),
+      at(value.end, `)`),
+      at(
+        setter.body.start + 1,
+        `if(${item}.id===\`${SECTION_ID}\`)return ${VISIBILITY_CLIENT}.set(${settings}.threadDetailsItems,${checked});`,
+      ),
+      {
+        start: defaultItems.start,
+        end: defaultItems.end,
+        text: `get threadDetailsItems(){return ${VISIBILITY_CLIENT}.reset()}`,
+      },
+    ],
+    items: list.id.name,
+    visible: reader.id.name,
+    set: setter.id.name,
+    defaults: defaults[0].id.name,
+  };
+}

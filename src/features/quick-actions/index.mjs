@@ -1,7 +1,9 @@
 // Feature "quick-actions": buttons in a thread's details panel that send saved prompts.
-// Two files, so two features (applied in this order):
+// Two files, three features (applied in this order):
 //   quick-actions-section  T3 Code's list of thread panel sections: Quick actions becomes one of
 //                          them, so it gets a grip, can be dragged and its place is saved
+//   quick-actions-visibility  the same chunk: a Quick actions item in T3's "Show in thread details"
+//                          menu, which is the extras' Quick actions switch (see planVisibility)
 //   quick-actions          the chat chunk: the block itself, as the panel's section of that id
 // Without "quick-actions-section" (T3 Code changed that list), "quick-actions" still shows the block
 // after Automations, as before it could be moved.
@@ -9,10 +11,19 @@ import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { createQuickActionsClient } from "./client.js";
-import { clientPrelude, planQuickActions, planSectionList } from "./locate.mjs";
-import { selfTest, selfTestSectionList } from "./selftest.mjs";
+import { createQuickActionsVisibility } from "./visibility-client.js";
+import {
+  SECTION_ID,
+  VISIBILITY_CLIENT,
+  clientPrelude,
+  planQuickActions,
+  planSectionList,
+  planVisibility,
+} from "./locate.mjs";
+import { selfTest, selfTestSectionList, selfTestVisibility } from "./selftest.mjs";
 
 export const SECTION_FEATURE = "quick-actions-section";
+export const VISIBILITY_FEATURE = "quick-actions-visibility";
 
 // The chat chunk with the thread details panel and the composer.
 const isChatChunk = (source) =>
@@ -49,12 +60,34 @@ export async function buildSectionListPatch(source, { chatSource } = {}) {
   return { code, plan, report };
 }
 
+// `source`: the chunk with Quick actions in its list of sections (feature "quick-actions-section").
+// The menu item only makes sense with that section: without it there is no section to show or hide.
+export async function buildVisibilityPatch(source) {
+  const plan = planVisibility(source);
+  const prelude = `\nvar ${VISIBILITY_CLIENT}=(${createQuickActionsVisibility.toString()})((${createFeatureFlags.toString()})(),\`${SECTION_ID}\`);\n`;
+  const at = afterImports(parseModule(source));
+  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
+  parseModule(code); // throws on a syntax error
+  const report = selfTestVisibility(code, plan, source);
+  return { code, plan, report };
+}
+
 export const quickActionsSectionFeature = {
   id: SECTION_FEATURE,
   title: "Quick actions: a movable section of the thread panel",
   findTarget: (archive) => findClientChunk(archive, "the thread panel's list of sections", isSectionListChunk),
   build: (source, { archive }) =>
     buildSectionListPatch(source, { chatSource: archive.readText(findChatChunk(archive)) }),
+};
+
+export const quickActionsVisibilityFeature = {
+  id: VISIBILITY_FEATURE,
+  title: "Quick actions: an item of the thread panel's Show in thread details menu",
+  findTarget: (archive) => findClientChunk(archive, "the thread panel's list of sections", isSectionListChunk),
+  build: (source, { built = [] } = {}) => {
+    if (!built.includes(SECTION_FEATURE)) throw new Error("locate: Quick actions is not a section of the thread panel");
+    return buildVisibilityPatch(source);
+  },
 };
 
 export const quickActionsFeature = {
