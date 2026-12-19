@@ -33,10 +33,14 @@
 // handles like Quit: it shuts its server, terminals and windows down itself. Once that process is
 // gone, and LaunchServices has let it go too, the same app bundle is opened again. It counts as
 // restarted only once T3 Code has really started: the same new main process stays up and has
-// started T3's backend server. A new process alone proves nothing: right after a quit, a freshly
-// opened T3 Code can exit again within a fraction of a second (as a second instance does), and
-// nothing comes up. Then, after a pause, it is opened again (a few tries; then the user is told to
-// open it). Nothing is ever killed: a T3 Code that doesn't quit in time is left alone and the user
+// started T3's backend server. A new process alone proves nothing: a freshly opened T3 Code can
+// exit again within a fraction of a second, and nothing comes up. Then, after a pause, it is opened
+// again (a few tries; then the user is told to open it).
+//
+// `open` hands its own environment on to the app it launches. The launch agent runs this tool with
+// T3's Electron binary and ELECTRON_RUN_AS_NODE=1 (src/launch-agent.mjs), so a T3 Code opened with
+// that environment starts as plain Node.js with no script and exits at once. So the app is opened
+// with the Electron and Node.js variables that change how it starts taken out (see launchEnv). Nothing is ever killed: a T3 Code that doesn't quit in time is left alone and the user
 // is told. Every outcome is logged.
 import { spawnSync } from "node:child_process";
 import os from "node:os";
@@ -341,9 +345,18 @@ export function isRegistered(pid) {
   return result.status === 0 && result.stdout.trim() !== "";
 }
 
+// The environment an app is opened with: ours without ELECTRON_* (above all ELECTRON_RUN_AS_NODE)
+// and NODE_OPTIONS, which would change how T3 Code's Electron binary starts.
+export function launchEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => !name.startsWith("ELECTRON_") && name !== "NODE_OPTIONS"),
+  );
+}
+
 // `open` without `-n`: one T3 Code only. true when `open` says it worked (which alone proves little,
 // see restartApp).
-const openApp = (appPath) => spawnSync("/usr/bin/open", [appPath], { stdio: "ignore" }).status === 0;
+export const openApp = (appPath, { spawn = spawnSync, env = process.env } = {}) =>
+  spawn("/usr/bin/open", [appPath], { stdio: "ignore", env: launchEnv(env) }).status === 0;
 
 // Waits until `done()` is truthy or `timeoutMs` has passed; returns done()'s last value.
 async function waitUntil(done, timeoutMs, wait) {
