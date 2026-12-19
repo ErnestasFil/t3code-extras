@@ -34,6 +34,8 @@ The dialog lists the release notes of every release after the one you run, newes
 releases doesn't hide anything. Each release has its own **What's new in v…** part with how long ago it came out.
 Long notes scroll; **Full release notes** below them opens the releases page on GitHub.
 
+- Only what's new is shown. The install command and restart steps at the end of every release are left out: the
+  dialog's **Update** button does that for you.
 - The notes are drawn like T3 Code's own release notes: headings, bullet points, **bold**, `code` and links. Nothing
   in them is run or shown as HTML.
 - Links open in your browser, and only links to the T3 Code Extras repository on GitHub are links at all. A pull

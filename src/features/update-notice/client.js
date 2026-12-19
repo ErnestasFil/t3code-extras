@@ -165,7 +165,9 @@ export function createUpdateNoticeClient(getPage, flags, config) {
 
   // A release's body -> [{ heading, level } | { list: [inline[]] } | { paragraph }] (inline: as
   // parseInline). Comments are dropped; so is a first heading that only says "What's new", which the
-  // dialog's own title already says.
+  // dialog's own title already says. Only what's new is kept: the "Install or update" section every
+  // release ends with (.github/release-notes.md) and anything after it are cut, as the dialog has
+  // its own Update button. The cached notes stay as GitHub wrote them.
   function parseNotes(body) {
     const lines = String(body ?? "")
       .replace(/<!--[\s\S]*?(-->|$)/g, "")
@@ -190,7 +192,8 @@ export function createUpdateNoticeClient(getPage, flags, config) {
         close();
         list = null;
         const text = heading[2].trim();
-        if (!blocks.length && /^what['\u2019]?s (new|changed)\b/i.test(text)) continue;
+        if (/^install\s+(?:or|and|&|\/)\s+update\b/i.test(text)) break;
+        if (!blocks.some((block) => block.heading) && /^what['\u2019]?s (new|changed)\b/i.test(text)) continue;
         if (text) blocks.push({ heading: parseInline(text), level: heading[1].length });
       } else if (bullet) {
         paragraph = null;
