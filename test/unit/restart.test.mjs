@@ -21,6 +21,8 @@ import {
   RETRY_PAUSE_MS,
   STAYS_UP_MS,
   STAYS_UP_WITHOUT_SERVER_MS,
+  launchEnv,
+  openApp,
   restartApp,
   restartDecision,
   restartOptions,
@@ -1042,4 +1044,64 @@ test("after apply: an answer is kept even while another run holds the app's lock
     assert.equal(action, "later");
     assert.equal(real.load().restartAskAgainAt, NOW + ASK_AGAIN_MS, `kept (lock held ${lockedFor} times)`);
   }
+});
+
+// The launch agent runs with T3's Electron binary and ELECTRON_RUN_AS_NODE=1, and `open` hands its
+// environment on to the app: a T3 Code opened with it starts as plain Node.js and exits at once.
+test("an app is opened without the Electron and Node.js variables that change how it starts", () => {
+  const env = {
+    PATH: "/usr/bin:/bin",
+    HOME: "/Users/someone",
+    ELECTRON_RUN_AS_NODE: "1",
+    ELECTRON_NO_ATTACH_CONSOLE: "1",
+    NODE_OPTIONS: "--inspect",
+    T3CODE_EXTRAS_HOME: "/tmp/extras",
+  };
+  assert.deepEqual(launchEnv(env), {
+    PATH: "/usr/bin:/bin",
+    HOME: "/Users/someone",
+    T3CODE_EXTRAS_HOME: "/tmp/extras",
+  });
+  assert.equal(env.ELECTRON_RUN_AS_NODE, "1", "the caller's environment is left as it was");
+  assert.deepEqual(launchEnv({}), {});
+});
+
+test("`open` gets the cleaned environment, from process.env by default", () => {
+  const calls = [];
+  const spawn = (file, args, options) => {
+    calls.push({ file, args, options });
+    return { status: 0 };
+  };
+  assert.equal(openApp(app.path, { spawn, env: { ELECTRON_RUN_AS_NODE: "1", PATH: "/bin" } }), true);
+  assert.deepEqual(calls[0], {
+    file: "/usr/bin/open",
+    args: [app.path],
+    options: { stdio: "ignore", env: { PATH: "/bin" } },
+  });
+
+  const before = process.env.ELECTRON_RUN_AS_NODE;
+  process.env.ELECTRON_RUN_AS_NODE = "1";
+  try {
+    openApp(app.path, { spawn });
+  } finally {
+    if (before === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+    else process.env.ELECTRON_RUN_AS_NODE = before;
+  }
+  assert.equal("ELECTRON_RUN_AS_NODE" in calls[1].options.env, false);
+  assert.equal(calls[1].options.env.PATH, process.env.PATH);
+  assert.equal(openApp(app.path, { spawn: () => ({ status: 1 }) }), false);
+});
+
+test("a restart opens T3 Code again without ELECTRON_RUN_AS_NODE", async () => {
+  const fake = fakeRestart();
+  const envs = [];
+  const fakeOpen = fake.deps.open;
+  const spawn = (file, [appPath], options) => {
+    envs.push(options.env);
+    return { status: fakeOpen(appPath) ? 0 : 1 };
+  };
+  const open = (appPath) =>
+    openApp(appPath, { spawn, env: { ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "-r x", PATH: "/bin" } });
+  assert.equal((await restartApp(app, MAIN, { ...fake.deps, open })).problem, null);
+  assert.deepEqual(envs, [{ PATH: "/bin" }]);
 });
