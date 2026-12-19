@@ -104,10 +104,16 @@ How it behaves:
   and asks again in an hour.
   The question is a macOS dialog, not one inside T3 Code: after a T3 Code update, the running T3 Code doesn't have
   the extras yet. A dialog left unanswered for 10 minutes counts as **Later**.
+- It doesn't restart a T3 Code that started less than 10 minutes ago. After a T3 Code update, T3 Code's updater
+  opens the new version itself, and the extras are re-applied about half a minute later: quitting it again right
+  then would be a second restart you didn't ask for. Settings shows "waiting until T3 Code has run for 10
+  minutes", and the usual rules apply after that.
 - It asks T3 Code's main process to quit, the same as the Quit menu. T3 Code closes its terminals and server
   itself. The job waits for it to exit and opens the app again. It never forces anything.
-- It checks that T3 Code really started again and tries a few times. If it still isn't running, you get a
-  notification to open it yourself.
+- It checks that T3 Code really started again: the new T3 Code must stay running and start its server (or, with
+  its local environment switched off, stay running for 20 seconds). A T3 Code that quits again right after it
+  was opened doesn't count: the job waits a few seconds and opens it again, up to three times. If it still isn't
+  running, you get a notification to open it yourself; it never says "was restarted" unless T3 Code is running.
 - Every restart is logged in `~/.t3code-extras/apply.log`.
 - Shells left idle at their prompt in T3 Code's terminals are closed by the restart.
 - If T3 Code stays busy for the time chosen under **Keep trying for**, or the job can't tell, it doesn't restart
