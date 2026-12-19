@@ -41,6 +41,8 @@ export const ROUTE = "/__t3code-extras/update/";
 // The window event that asks the sidebar's update notice to open its dialog (sent by the header of
 // the "T3 Code Extras" settings, another chunk).
 export const OPEN_EVENT = "t3code-extras:open-update";
+// Sent by the extras settings after "Check now", so the sidebar's notice asks the main process again.
+export const CHECKED_EVENT = "t3code-extras:update-checked";
 
 const DIALOG_SLOTS = {
   Popup: "alert-dialog-popup",

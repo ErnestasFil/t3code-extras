@@ -9,7 +9,15 @@ import { createFeatureFlags } from "../../client/feature-flags.js";
 import { REPOSITORY } from "../../repository.mjs";
 import { findClientChunk } from "../assets.mjs";
 import { createUpdateNoticeClient } from "./client.js";
-import { OPEN_EVENT, ROUTE, clientPrelude, planUpdateNotice, planUpdateService, servicePrelude } from "./locate.mjs";
+import {
+  CHECKED_EVENT,
+  OPEN_EVENT,
+  ROUTE,
+  clientPrelude,
+  planUpdateNotice,
+  planUpdateService,
+  servicePrelude,
+} from "./locate.mjs";
 import { createUpdateService } from "./service.js";
 import { createToolConfig } from "../../tool-config.js";
 import { selfTestNotice, selfTestService } from "./selftest.mjs";
@@ -22,7 +30,7 @@ export async function buildUpdateNoticePatch(source) {
   const prelude = clientPrelude(plan.bindings, {
     clientSource: createUpdateNoticeClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
-    config: { repository: REPOSITORY, openEvent: OPEN_EVENT },
+    config: { repository: REPOSITORY, openEvent: OPEN_EVENT, checkedEvent: CHECKED_EVENT },
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);

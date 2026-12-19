@@ -34,7 +34,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 | Usage per account         | A row, a chart line and a Breakdown tab for each provider account on the Usage page.       | [Details](docs/features/usage-per-account.md)  |
 | Custom time ranges        | **All time** and **Custom…** (dates and hours) next to T3 Code's own periods.              | [Details](docs/features/custom-time-ranges.md) |
 | Quick actions             | Saved prompts in the thread panel, sent with one click. A movable section of its own.      | [Details](docs/features/quick-actions.md)      |
-| Update notice and restart | A sidebar button installs a new release, then restarts T3 Code to load it.                 | [Details](docs/features/update-notice.md)      |
+| Update notice and restart | A sidebar button shows what's new, installs a release, then restarts T3 Code to load it.   | [Details](docs/features/update-notice.md)      |
 | Review reminders          | Pull requests waiting for your review, with Worky review times, and My PRs in the sidebar. | [Details](docs/features/review-reminders.md)   |
 | Extras settings           | Every setting in Settings → T3 Code Extras, right under Labs, in tabs per feature.         | [Details](docs/features/labs-settings.md)      |
 
@@ -79,8 +79,8 @@ applies right away, in every window.
 
 ## Updating
 
-- **From the sidebar:** when a release is out, an update button appears at the bottom of the sidebar. Click it,
-  then **Update**, then **Restart T3 Code**. Nothing is installed or restarted until you click. See
+- **From the sidebar:** when a release is out, an update button appears at the bottom of the sidebar. Click it to
+  see what's new, then **Update**, then **Restart T3 Code**. Nothing is installed or restarted until you click. See
   [Update notice and restart](docs/features/update-notice.md).
 - **From Terminal:** run the [install command](#install) again.
 - **After T3 Code updates itself:** the extras are re-applied within a couple of minutes and you get a

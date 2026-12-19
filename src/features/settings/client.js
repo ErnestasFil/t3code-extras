@@ -16,7 +16,7 @@
 //                  row per GitHub repository, with its own interval, My PRs and provider)
 //   Quick actions  its switch, and where actions are edited
 //   Usage          Usage per account, Custom time ranges
-//   Updates        the installed build, Update notice, Restart T3 Code (how and when)
+//   Updates        the installed build, Update notice with Check now, Restart T3 Code (how and when)
 //
 // The tab is remembered on this device. Every feature listens to its switch (the flags announce a
 // change to every patched chunk and to other windows), so a change applies right away; nothing
@@ -160,8 +160,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 
   // ---------------------------------------------------------------- the header: version and links
   // config.about (about.mjs, baked in when the patch was made): which t3code-extras build patched
-  // this T3 Code, and its GitHub pages. config.update ({ available, openEvent }): whether the update
-  // notice was patched in; the newer release it knows of comes from the update service (`route`).
+  // this T3 Code, and its GitHub pages. config.update ({ available, openEvent, checkedEvent }):
+  // whether the update notice was patched in; the newer release it knows of comes from the update
+  // service (`route`).
   //
   // Links open in the system browser: T3's main window sends a target=_blank link to the system
   // browser rather than opening it in the app. Only this repository's pages are linked.
@@ -191,8 +192,10 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       ? allowedLink(`https://github.com/${config.about?.repository}/releases/tag/v${version}`)
       : null;
 
-  // { status, latest } from the update service, or null. Asked once per visit of the page, only
-  // while the update notice is on (while it's off, no update check is made).
+  // { status, latest, check, checking, checkNow, retryAt } from the update service, or null. Asked
+  // once per visit of the page, only while the update notice is on (while it's off, no update check
+  // is made). check: { checkedAt, failed, limitedUntil }; checkNow: the answer to the last "Check
+  // now" ("checked" or "too-soon", then retryAt).
   let update = null;
   const updateListeners = new Set();
   const subscribeUpdate = (listener) => {
@@ -214,10 +217,137 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       });
       if (!response.ok || !(response.headers.get("content-type") ?? "").includes("application/json")) return;
       const answer = await response.json();
-      if (answer?.t3codeExtrasUpdate === 1) setUpdate({ status: answer.status, latest: answer.latest });
+      if (answer?.t3codeExtrasUpdate === 1)
+        // An old "Check now" answer no longer applies; one in flight keeps its "checking…".
+        setUpdate({
+          checking: update?.checking === true,
+          status: answer.status,
+          latest: answer.latest,
+          check: answer.check ?? null,
+        });
     } catch {
       // offline, or not the desktop app: no update shown
     }
+  }
+
+  // "Check now": the update service asks GitHub at once (at most every 30 seconds, see service.js),
+  // then the sidebar's notice is told to ask the service again.
+  async function checkUpdateNow() {
+    if (!updateUsable() || update?.checking) return;
+    setUpdate({ ...update, checking: true, checkNow: null });
+    try {
+      const response = await globalThis.fetch(`${config.restart.route}check`, {
+        method: "POST",
+        cache: "no-store",
+        headers: { "x-t3code-extras": "1" },
+      });
+      const answer = (response.headers.get("content-type") ?? "").includes("application/json")
+        ? await response.json()
+        : null;
+      if (answer?.t3codeExtrasUpdate !== 1) throw new Error("no answer");
+      setUpdate({
+        status: answer.status,
+        latest: answer.latest,
+        check: answer.check ?? null,
+        checking: false,
+        checkNow: answer.checkNow === "too-soon" ? "too-soon" : "checked",
+        retryAt: Number.isFinite(answer.retryAt) ? answer.retryAt : null,
+      });
+      const { checkedEvent } = config.update ?? {};
+      if (checkedEvent && typeof globalThis.dispatchEvent === "function" && typeof globalThis.Event === "function")
+        globalThis.dispatchEvent(new globalThis.Event(checkedEvent));
+    } catch {
+      setUpdate({ ...update, checking: false, checkNow: "unreachable" });
+    }
+  }
+
+  // "3 min ago", "just now", "at 14:57" (older than a day: the date).
+  function ago(time, now = Date.now()) {
+    if (!Number.isFinite(time) || time <= 0) return null;
+    const minutes = Math.floor((now - time) / 60_000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return `${minutes} min ago`;
+    const date = new Date(time);
+    const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    return minutes < 24 * 60 ? `at ${clock}` : `on ${date.toLocaleDateString()}`;
+  }
+
+  // What the Check now row says: { text, tone } (tone: null, "warn").
+  function checkText(u, now = Date.now()) {
+    if (!u) return { text: "Not checked yet.", tone: null };
+    if (u.checking) return { text: "Checking GitHub for a newer release…", tone: null };
+    if (u.checkNow === "unreachable") return { text: "T3 Code didn't answer. Try again in a moment.", tone: "warn" };
+    const parts = [];
+    const when = ago(u.check?.checkedAt, now);
+    if (when) parts.push(`Checked ${when}`);
+    if (u.check?.failed) {
+      const until = u.check.limitedUntil > now ? new Date(u.check.limitedUntil) : null;
+      parts.push(
+        until
+          ? `GitHub's rate limit is used up; it can be asked again at ${String(until.getHours()).padStart(2, "0")}:${String(until.getMinutes()).padStart(2, "0")}`
+          : "GitHub couldn't be reached; it's asked again in half an hour",
+      );
+    } else if (updateText(u)) parts.push(updateText(u));
+    else if (u.check?.checkedAt) parts.push("t3code-extras is up to date");
+    if (u.checkNow === "too-soon" && u.retryAt > now) {
+      const seconds = Math.max(1, Math.ceil((u.retryAt - now) / 1000));
+      parts.push(`you can check again in ${seconds} s`);
+    }
+    return { text: parts.length ? `${parts.join(" · ")}.` : "Not checked yet.", tone: u.check?.failed ? "warn" : null };
+  }
+
+  const REFRESH_ICON = ["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"];
+  // Update notice's second row: when GitHub was last asked, and Check now.
+  function CheckRow() {
+    const { React, jsx, jsxs, Row } = bindings();
+    const on = React.useSyncExternalStore(flags.subscribe, updateUsable, updateUsable);
+    const u = React.useSyncExternalStore(subscribeUpdate, getUpdate, getUpdate);
+    // Re-rendered every few seconds, so "just now" and "try again in 20 s" stay true.
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+      if (on) loadUpdate();
+    }, [on]);
+    React.useEffect(() => {
+      if (!on || typeof globalThis.setInterval !== "function") return undefined;
+      const timer = globalThis.setInterval(() => setNow(Date.now()), 5000);
+      return () => globalThis.clearInterval(timer);
+    }, [on]);
+    if (config.update?.available !== true) return null;
+    const { text, tone } = on
+      ? checkText(u, Math.max(now, Date.now()))
+      : { text: "Update notice is off, so no update check is made.", tone: null };
+    const busy = Boolean(u?.checking);
+    const icon = jsx("svg", {
+      className: busy ? "t3x-x-ico t3x-x-spin" : "t3x-x-ico",
+      viewBox: "0 0 24 24",
+      width: 12,
+      height: 12,
+      "aria-hidden": true,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      children: REFRESH_ICON.map((d, i) => jsx("path", { d }, i)),
+    });
+    return jsx(Row, {
+      title: "Update check",
+      description: jsx("span", {
+        className: tone === "warn" ? "t3x-x-warn" : undefined,
+        "data-t3code-extras-check-text": "",
+        children: text,
+      }),
+      control: jsxs("button", {
+        type: "button",
+        className: "t3x-x-btn",
+        disabled: !on || busy,
+        "aria-busy": busy,
+        onClick: () => void checkUpdateNow(),
+        "data-t3code-extras-check-now": busy ? "checking" : (u?.checkNow ?? ""),
+        children: [icon, busy ? "checking…" : "Check now"],
+      }),
+      "data-t3code-extras-check-row": "",
+    });
   }
 
   // "v0.4.1 available" (or "installed", waiting for a restart), or null.
@@ -1867,6 +1997,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         section("updates", "Updates", null, [
           jsx(VersionRow, {}, "version"),
           switchRow("update-notice"),
+          jsx(CheckRow, {}, "check"),
           jsx(RestartRow, {}, "auto-restart"),
         ]),
       ];
@@ -1905,6 +2036,15 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-cols .t3x-x-col-provider .t3x-pk{display:inline-flex;min-width:0;max-width:100%}
 .t3x-x-cols .t3x-x-col-provider .t3x-pk-trigger,.t3x-x-cols select.t3x-x-provider{width:15rem;min-width:0;max-width:100%}
 .t3x-x-fields-off .t3x-x-col-provider>.t3x-x-label{opacity:.5}
+.t3x-x-btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.t3x-x-btn:hover:not(:disabled){background:color-mix(in srgb,var(--foreground) 8%,var(--secondary))}
+.t3x-x-btn:focus-visible{outline:2px solid var(--ring,var(--primary));outline-offset:1px}
+.t3x-x-btn:disabled{opacity:.6;cursor:default}
+.t3x-x-ico{flex:none}
+.t3x-x-spin{animation:t3x-x-spin 1s linear infinite}
+@keyframes t3x-x-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.t3x-x-spin{animation:none}}
+.t3x-x-warn{display:inline-block;border-left:2px solid var(--warning);padding-left:6px}
 @media (min-width:640px){.t3x-x-tabs{padding:8px 16px}}
 `;
 
@@ -1998,6 +2138,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       About,
       allowedLink,
       updateText,
+      checkText,
+      checkUpdateNow,
+      CheckRow,
       loadUpdate,
       getUpdate,
       openUpdateDialog,

@@ -5,9 +5,11 @@
 // unchanged. So no network request is made from the page, and the GitHub CLI can
 // be used, which only the main process can run.
 //
-// Where the release comes from: GitHub's public API first (no sign-in needed). When it doesn't answer
-// with a release (rate limited, no release yet, or a repository it can't see), the GitHub CLI (`gh`)
-// is asked if it is installed and signed in. Otherwise nothing is shown.
+// Where the release comes from: GitHub's public API first (no sign-in needed). One request asks for
+// the most recent releases: the newest one is the update, and the notes of every release newer than
+// this build are shown in the dialog (a user who skipped versions sees all of them). When it doesn't
+// answer with a list (rate limited, or a repository it can't see), the GitHub CLI (`gh`) is asked if
+// it is installed and signed in. Otherwise nothing is shown.
 //
 // This function runs inside T3 Code's main process (its source is injected with
 // Function.prototype.toString), so it must be self-contained: everything comes in through
@@ -42,6 +44,14 @@ export function createUpdateService(require, config, host, createToolConfig) {
   const RATE_LIMIT_WAIT = { min: 60 * 1000, max: 60 * 60 * 1000 };
   // After gh said it can't see the repository (not signed in, no access): don't run it again for a while.
   const GH_BLIND_MS = 6 * 60 * 60 * 1000;
+  // "Check now" (Settings → T3 Code Extras → Updates) skips the 10 minutes, but not more often than
+  // this, in all windows and apps together: a click held down or a window per project must not use
+  // up the shared limit. A rate limit GitHub reported (publicUntil) is still respected.
+  const CHECK_NOW_EVERY_MS = 30 * 1000;
+  // How many releases one check asks for: their notes are what a user that far behind sees.
+  const RELEASES_PER_CHECK = 20;
+  // A release's notes as kept: anything longer is cut (the dialog links the full notes).
+  const MAX_NOTES_CHARS = 6000;
   const REQUEST_TIMEOUT_MS = 15_000;
   const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
   const BUNDLE = "t3code-extras.mjs";
@@ -179,6 +189,44 @@ export function createUpdateService(require, config, host, createToolConfig) {
     return { version: tag.replace(/^v/, ""), tag, url: releasePage(json.html_url), source };
   }
 
+  // A release's notes as kept in memory and in the cache: { version, url, publishedAt, body }. The
+  // body is GitHub's Markdown as written, only cut to length: the dialog draws a small part of
+  // Markdown itself and never renders it as HTML.
+  const ISO_TIME = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
+  const isNote = (note) =>
+    Boolean(note) &&
+    typeof note.version === "string" &&
+    VERSION.test(note.version) &&
+    releasePage(note.url) === note.url &&
+    (note.publishedAt === null || (typeof note.publishedAt === "string" && ISO_TIME.test(note.publishedAt))) &&
+    typeof note.body === "string" &&
+    note.body.length <= MAX_NOTES_CHARS;
+  function parseNote(json) {
+    const tag = String(json?.tag_name ?? "");
+    if (!TAG.test(tag) || json.draft || json.prerelease) return null;
+    const publishedAt =
+      typeof json.published_at === "string" && ISO_TIME.test(json.published_at) ? json.published_at : null;
+    const body =
+      typeof json.body === "string" ? json.body.replace(/\r\n?/g, "\n").trim().slice(0, MAX_NOTES_CHARS) : "";
+    return { version: tag.replace(/^v/, ""), url: releasePage(json.html_url), publishedAt, body };
+  }
+
+  // GitHub's list of releases -> { release, notes }: the newest usable release (null when there is
+  // none), and the notes of every published release, newest first.
+  function parseReleases(list, source) {
+    if (!Array.isArray(list)) throw new Error("GitHub's answer is not a list of releases");
+    let release = null;
+    const notes = [];
+    for (const json of list.slice(0, RELEASES_PER_CHECK)) {
+      const found = parseRelease(json, source);
+      if (found && (!release || isNewer(found.version, release.version))) release = found;
+      const note = parseNote(json);
+      if (note && !notes.some((n) => n.version === note.version)) notes.push(note);
+    }
+    notes.sort((a, b) => (isNewer(a.version, b.version) ? -1 : isNewer(b.version, a.version) ? 1 : 0));
+    return { release, notes };
+  }
+
   async function fetchWithTimeout(url, options = {}) {
     const controller = new AbortController();
     const timer = host.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -202,23 +250,24 @@ export function createUpdateService(require, config, host, createToolConfig) {
     return Math.min(RATE_LIMIT_WAIT.max, Math.max(RATE_LIMIT_WAIT.min, wait));
   }
 
-  // The latest release, or null when there is none we can see (no release yet, or a repository it
-  // can't see). Throws on anything passing (offline, rate limited, GitHub failing): the check then
-  // counts as failed, keeps what it knew and is tried again after RETRY_AFTER_MS.
+  // { release, notes }: the latest release (null when there is none we can see: no release yet, or a
+  // repository it can't see) and the notes of the recent releases. Throws on anything passing
+  // (offline, rate limited, GitHub failing): the check then counts as failed, keeps what it knew and
+  // is tried again after RETRY_AFTER_MS.
   // `pauses` ({ publicUntil, ghUntil }) is updated in place and kept with the cache:
   //  - publicUntil: GitHub said its unauthenticated limit is used up. Asking again before it resets
   //    would only keep the shared limit at zero for everyone on the same address.
   //  - ghUntil: gh said it can't see the repository (or that it has no release yet); spawning it
   //    every check would gain nothing, and the public API is still asked meanwhile.
-  async function latestRelease(pauses) {
+  async function latestReleases(pauses) {
     const now = Date.now();
     let unseen = false;
     if (!(pauses.publicUntil > now)) {
-      const api = `https://api.github.com/repos/${config.repository}/releases/latest`;
+      const api = `https://api.github.com/repos/${config.repository}/releases?per_page=${RELEASES_PER_CHECK}`;
       const response = await fetchWithTimeout(api, {
         headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" },
       });
-      if (response.ok) return parseRelease(await response.json(), "public");
+      if (response.ok) return parseReleases(await response.json(), "public");
       // 404 (no release yet, or a repository it can't see) and 401 are answers; 403/429 are rate
       // limited, or refused. The GitHub CLI may still see it.
       unseen = response.status === 404 || response.status === 401;
@@ -228,22 +277,23 @@ export function createUpdateService(require, config, host, createToolConfig) {
     }
     const gh = pauses.ghUntil > now ? null : findGh();
     if (!gh) {
-      if (unseen) return null;
+      if (unseen) return { release: null, notes: [] };
       throw new Error("GitHub's public API is rate limited");
     }
     try {
-      return parseRelease(JSON.parse(await run(gh, ["api", `repos/${config.repository}/releases/latest`])), "gh");
+      const answer = await run(gh, ["api", `repos/${config.repository}/releases?per_page=${RELEASES_PER_CHECK}`]);
+      return parseReleases(JSON.parse(answer), "gh");
     } catch (error) {
       if (ghCannotSee(error)) {
         pauses.ghUntil = now + GH_BLIND_MS;
-        if (unseen) return null;
+        if (unseen) return { release: null, notes: [] };
       }
       throw error;
     }
   }
 
   // ---- the check, cached in memory and on disk (shared by every window, survives restarts)
-  let cache = null; // { checkedAt, release, failed, publicUntil?, ghUntil? }
+  let cache = null; // { checkedAt, release, notes, failed, publicUntil?, ghUntil?, checkedNowAt? }
   let checking = null;
 
   // A saved pause is kept only within its longest allowed length: a tampered file or a clock set back
@@ -265,11 +315,15 @@ export function createUpdateService(require, config, host, createToolConfig) {
         (!cache || saved.checkedAt >= cache.checkedAt)
       )
         cache = {
-          checkedAt: saved.checkedAt,
+          // A file from before the release notes (or with damaged ones) is checked again soon, but
+          // keeps its pauses: GitHub's rate limit still applies.
+          checkedAt: Array.isArray(saved.notes) && saved.notes.every(isNote) ? saved.checkedAt : 0,
           release: saved.release,
+          notes: Array.isArray(saved.notes) ? saved.notes.filter(isNote) : [],
           failed: saved.failed === true,
           publicUntil: pauseUntil(saved.publicUntil, RATE_LIMIT_WAIT.max),
           ghUntil: pauseUntil(saved.ghUntil, GH_BLIND_MS),
+          checkedNowAt: pauseUntil(saved.checkedNowAt, 0),
         };
     } catch {
       // no cache yet
@@ -289,6 +343,30 @@ export function createUpdateService(require, config, host, createToolConfig) {
     }
   }
 
+  // Asks GitHub (once, however many requests wait for it) and saves the answer. `extra` is saved with it.
+  function runCheck(saved, extra = {}) {
+    // Expired pauses are dropped, so they don't linger in the file.
+    const pauses = {};
+    if (saved?.publicUntil > Date.now()) pauses.publicUntil = saved.publicUntil;
+    if (saved?.ghUntil > Date.now()) pauses.ghUntil = saved.ghUntil;
+    if (Date.now() - saved?.checkedNowAt < CHECK_NOW_EVERY_MS) pauses.checkedNowAt = saved.checkedNowAt;
+    Object.assign(pauses, extra);
+    checking ??= latestReleases(pauses)
+      .then(({ release, notes }) => saveCache({ checkedAt: Date.now(), release, notes, failed: false, ...pauses }))
+      .catch(() =>
+        saveCache({
+          checkedAt: Date.now(),
+          release: saved?.release ?? null,
+          notes: saved?.notes ?? [],
+          failed: true,
+          ...pauses,
+        }),
+      )
+      .then(() => cache)
+      .finally(() => (checking = null));
+    return checking;
+  }
+
   function check() {
     // A time in the future (the clock was changed) counts as stale, or checks would stop.
     const due = (entry) => {
@@ -298,16 +376,24 @@ export function createUpdateService(require, config, host, createToolConfig) {
     let saved = loadCache();
     if (due(saved)) saved = loadCache({ fresh: true });
     if (!due(saved)) return Promise.resolve(saved);
-    // Expired pauses are dropped, so they don't linger in the file.
-    const pauses = {};
-    if (saved?.publicUntil > Date.now()) pauses.publicUntil = saved.publicUntil;
-    if (saved?.ghUntil > Date.now()) pauses.ghUntil = saved.ghUntil;
-    checking ??= latestRelease(pauses)
-      .then((release) => saveCache({ checkedAt: Date.now(), release, failed: false, ...pauses }))
-      .catch(() => saveCache({ checkedAt: Date.now(), release: saved?.release ?? null, failed: true, ...pauses }))
-      .then(() => cache)
-      .finally(() => (checking = null));
-    return checking;
+    return runCheck(saved);
+  }
+
+  // "Check now": a check right away, whatever the memory and the file say, unless one was asked for
+  // less than CHECK_NOW_EVERY_MS ago (in any window or app: the time is kept in the file). Answers
+  // { checkNow: "checked" | "too-soon", retryAt? }, with the snapshot.
+  async function checkNow() {
+    if (checking) {
+      await checking;
+      return { checkNow: "checked" };
+    }
+    const saved = loadCache({ fresh: true });
+    const now = Date.now();
+    const last = saved?.checkedNowAt;
+    if (Number.isFinite(last) && last <= now && now - last < CHECK_NOW_EVERY_MS)
+      return { checkNow: "too-soon", retryAt: last + CHECK_NOW_EVERY_MS };
+    await runCheck(saved, { checkedNowAt: now });
+    return { checkNow: "checked" };
   }
 
   // A release bundle names its version near the top, after the "#!" line:
@@ -479,8 +565,16 @@ export function createUpdateService(require, config, host, createToolConfig) {
   }
 
   // ---- what the indicator shows
+  // The notes of the releases after this build, up to `upTo`, newest first.
+  const notesAfter = (upTo) =>
+    (cache?.notes ?? []).filter(
+      (note) => upTo && isNewer(note.version, config.version) && !isNewer(note.version, upTo),
+    );
+
   // status: none | available | installing | failed | restart (installed, T3 Code not restarted yet)
   //   | restarting (asked to restart, T3 Code is quitting)
+  // notes: the release notes from this build up to the one offered (or installed), newest first.
+  // check: when GitHub was last asked, whether that failed, and until when its rate limit holds.
   function snapshot() {
     const release = cache?.release ?? null;
     const latest = release && isNewer(release.version, config.version) ? release.version : null;
@@ -506,6 +600,13 @@ export function createUpdateService(require, config, host, createToolConfig) {
       url: release?.url || null,
       machine: os.hostname().replace(/\.local$/, ""),
       error: status === "failed" ? install.error : null,
+      notes: notesAfter(restart ? installed : latest),
+      releases: RELEASES,
+      check: {
+        checkedAt: cache?.checkedAt || null,
+        failed: cache?.failed === true,
+        limitedUntil: cache?.publicUntil > Date.now() ? cache.publicUntil : null,
+      },
     };
   }
 
@@ -541,6 +642,10 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
     if (action === "status" && request.method === "GET") return check().then(snapshot, snapshot).then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
+    if (action === "check" && request.method === "POST")
+      return checkNow()
+        .then((result) => json({ ...snapshot(), ...result }))
+        .catch(() => json({ ...snapshot(), checkNow: "checked" }));
     if (action === "restart" && request.method === "POST")
       return Promise.resolve()
         .then(startRestart)
@@ -571,7 +676,9 @@ export function createUpdateService(require, config, host, createToolConfig) {
     internals: {
       isNewer,
       parseRelease,
+      parseReleases,
       check,
+      checkNow,
       snapshot,
       startInstall,
       startRestart,

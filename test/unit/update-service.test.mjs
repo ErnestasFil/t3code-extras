@@ -51,7 +51,7 @@ const checksum = (content) => `${crypto.createHash("sha256").update(content).dig
 const assetUrl = (version, name) => fakeRelease(version).assets.find((a) => a.name === name).browser_download_url;
 function publicRelease(version, { content = bundle(version), sum = checksum(content) } = {}) {
   return {
-    [apiUrl()]: jsonResponse(fakeRelease(version)),
+    [apiUrl()]: jsonResponse([fakeRelease(version)]),
     [assetUrl(version, "t3code-extras.mjs")]: new Response(content),
     [assetUrl(version, "t3code-extras.mjs.sha256")]: new Response(sum),
   };
@@ -67,7 +67,7 @@ const installs =
 
 test("a newer public release is offered; the same or an older one, drafts and incomplete ones are not", async () => {
   assert.equal(
-    (await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.0.1")) } }).status()).status,
+    (await service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.0.1")]) } }).status()).status,
     "available",
   );
   for (const json of [
@@ -78,7 +78,7 @@ test("a newer public release is offered; the same or an older one, drafts and in
     { ...fakeRelease("2.0.0"), tag_name: "nightly" },
   ]) {
     fs.rmSync(path.join(home, "update-check.json"), { force: true });
-    const status = await service({ routes: { [apiUrl()]: jsonResponse(json) } }).status();
+    const status = await service({ routes: { [apiUrl()]: jsonResponse([json]) } }).status();
     assert.equal(status.status, "none", JSON.stringify(json.tag_name));
   }
 });
@@ -94,12 +94,12 @@ test("the public API says 404, so the signed-in GitHub CLI is asked", async () =
   const s = service({
     path: ghFolder(),
     routes: { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) },
-    run: (file, args) => ({ stdout: JSON.stringify(fakeRelease("1.1.0")) }),
+    run: (file, args) => ({ stdout: JSON.stringify([fakeRelease("1.1.0")]) }),
   });
   const status = await s.status();
   assert.equal(status.status, "available");
   assert.equal(status.latest, "1.1.0");
-  assert.deepEqual(s.fake.calls.exec[0].args, ["api", `repos/${REPOSITORY}/releases/latest`]);
+  assert.deepEqual(s.fake.calls.exec[0].args, ["api", `repos/${REPOSITORY}/releases?per_page=20`]);
 });
 
 test("the public API says 404 and there is no gh, or gh is not signed in: nothing is shown", async () => {
@@ -112,7 +112,7 @@ test("the public API says 404 and there is no gh, or gh is not signed in: nothin
 });
 
 test("the check is cached on disk for ten minutes; offline it is retried after half an hour, silently", async () => {
-  const first = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const first = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   await first.status();
   const second = service(); // offline, after a restart of T3 Code
   assert.equal((await second.status()).latest, "1.1.0", "from the cache");
@@ -226,7 +226,7 @@ test("a release found with gh is downloaded with gh", async () => {
     path: ghFolder(),
     routes: { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) },
     run: (file, args) => {
-      if (args[0] === "api") return { stdout: JSON.stringify(fakeRelease("1.1.0")) };
+      if (args[0] === "api") return { stdout: JSON.stringify([fakeRelease("1.1.0")]) };
       if (args[0] === "release") {
         const dir = args[args.indexOf("--dir") + 1];
         fs.writeFileSync(path.join(dir, "t3code-extras.mjs"), bundle("1.1.0"));
@@ -245,7 +245,7 @@ test("a release found with gh is downloaded with gh", async () => {
 });
 
 test("only the app's own pages can ask; everything else goes to T3 Code's handler", async () => {
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   const handler = s.protocolHandler(() => "T3");
   assert.equal(handler(new Request("t3code://app/settings")), "T3");
   const ask = (headers) => handler(appRequest("status", { headers: { "x-t3code-extras": "1", ...headers } }));
@@ -258,10 +258,13 @@ test("only the app's own pages can ask; everything else goes to T3 Code's handle
 test("the intervals: a success is kept for ten minutes, a failure for half an hour", async () => {
   const cache = path.join(home, "update-check.json");
   const write = (fields) =>
-    fs.writeFileSync(cache, JSON.stringify({ release: null, failed: false, repository: REPOSITORY, ...fields }));
+    fs.writeFileSync(
+      cache,
+      JSON.stringify({ release: null, notes: [], failed: false, repository: REPOSITORY, ...fields }),
+    );
   const fetches = (fields) => {
     write(fields);
-    const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+    const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
     return s.status().then(() => s.fake.calls.fetch.length);
   };
   assert.equal(await fetches({ checkedAt: Date.now() - 9 * 60_000 }), 0, "success, 9 minutes ago");
@@ -283,7 +286,7 @@ test("rate limited: GitHub's reset time is respected, gh is asked instead meanwh
       },
     });
   const gh = ghFolder();
-  const viaGh = () => ({ stdout: JSON.stringify(fakeRelease("1.2.0")) });
+  const viaGh = () => ({ stdout: JSON.stringify([fakeRelease("1.2.0")]) });
   const first = service({ routes: { [apiUrl()]: limited }, path: gh, run: viaGh });
   assert.equal((await first.status()).latest, "1.2.0", "found with gh");
   const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
@@ -298,7 +301,7 @@ test("rate limited: GitHub's reset time is respected, gh is asked instead meanwh
     cache,
     JSON.stringify({ ...saved, checkedAt: Date.now() - 11 * 60_000, publicUntil: Date.now() - 1000 }),
   );
-  const third = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.2.0")) }, path: gh, run: viaGh });
+  const third = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.2.0")]) }, path: gh, run: viaGh });
   await third.status();
   assert.equal(third.fake.calls.fetch.length, 1);
   assert.equal(JSON.parse(fs.readFileSync(cache, "utf8")).publicUntil, undefined, "an expired pause is dropped");
@@ -333,7 +336,7 @@ test("a saved pause is never longer than GitHub or gh could have asked for", asy
       ghUntil: tenDays,
     }),
   );
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   assert.equal((await s.status()).latest, "1.1.0");
   assert.equal(s.fake.calls.fetch.length, 1, "the public API is asked");
   const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
@@ -342,7 +345,7 @@ test("a saved pause is never longer than GitHub or gh could have asked for", asy
 });
 
 test("an older cache file never replaces a newer check in memory", async () => {
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   await s.status();
   const cache = path.join(home, "update-check.json");
   const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
@@ -354,7 +357,7 @@ test("an older cache file never replaces a newer check in memory", async () => {
 });
 
 test("a check made by another T3 Code app (its own main process) is seen through the file", async () => {
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   await s.status();
   const cache = path.join(home, "update-check.json");
   // Eleven minutes later this process's own check is old, and another app has just checked and
@@ -386,7 +389,7 @@ test("a check made by another T3 Code app (its own main process) is seen through
 });
 
 test("rate limited without gh: the known release is kept, and the check is tried again after half an hour", async () => {
-  await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } }).status();
+  await service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } }).status();
   const cache = path.join(home, "update-check.json");
   const age = (ms) =>
     fs.writeFileSync(
@@ -417,7 +420,7 @@ test("rate limited without gh: the known release is kept, and the check is tried
 });
 
 test("a passing gh failure (network) keeps the known release; gh that can't see the repository shows nothing", async () => {
-  await service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } }).status();
+  await service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } }).status();
   const cache = path.join(home, "update-check.json");
   fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fs.readFileSync(cache, "utf8")), checkedAt: 0 }));
   const routes = { [apiUrl()]: jsonResponse({ message: "Not Found" }, 404) };
@@ -452,7 +455,7 @@ test("a malformed or tampered cache is ignored, not trusted", async () => {
     JSON.stringify({ ...base, checkedAt: "soon", release: good }),
   ]) {
     fs.writeFileSync(cache, saved);
-    const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.0.1")) } });
+    const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.0.1")]) } });
     const status = await s.status();
     assert.equal(status.latest, "1.0.1", saved);
     assert.equal(s.fake.calls.fetch.length, 1, "checked again");
@@ -464,7 +467,7 @@ test("downloads come from this repository's release address, never from GitHub's
   for (const asset of release.assets) asset.browser_download_url = `https://example.com/${asset.name}`;
   const routes = {
     ...publicRelease("1.1.0"),
-    [apiUrl()]: jsonResponse({ ...release, html_url: "https://example.com/x" }),
+    [apiUrl()]: jsonResponse([{ ...release, html_url: "https://example.com/x" }]),
   };
   const s = service({ routes, run: installs() });
   const status = await s.status();
@@ -507,7 +510,7 @@ test("gh is only looked for in absolute folders", async () => {
 });
 
 test("an error while looking at T3 Code's own requests still reaches T3's handler; no header, no answer", async () => {
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   const handler = s.protocolHandler(() => "T3");
   const broken = {
     get url() {
@@ -534,7 +537,7 @@ test("a cache time in the future counts as stale, so checks don't stop", async (
     cache,
     JSON.stringify({ checkedAt: Date.now() + 30 * 86400_000, release, failed: false, repository: REPOSITORY }),
   );
-  const s = service({ routes: { [apiUrl()]: jsonResponse(fakeRelease("1.1.0")) } });
+  const s = service({ routes: { [apiUrl()]: jsonResponse([fakeRelease("1.1.0")]) } });
   assert.equal((await s.status()).latest, "1.1.0");
   assert.equal(s.fake.calls.fetch.length, 1);
 });
@@ -687,4 +690,142 @@ test("the settings page is told what the launch agent is doing about a restart o
     gaveUp: false,
     askAgainAt: null,
   });
+});
+
+// ---- release notes and "Check now"
+const withNotes = (version, body, extra = {}) => ({
+  ...fakeRelease(version),
+  body,
+  published_at: "2026-03-04T05:06:07Z",
+  ...extra,
+});
+const checkNow = async (s) => (await s.handle(appRequest("check", { method: "POST" }))).json();
+
+test("the notes of every release after this build come with the update, newest first", async () => {
+  const list = [
+    withNotes("1.1.0", "## What's new\r\n\r\n- Docs: a made-up change (#3)"),
+    withNotes("1.3.0", "- Labs: the newest made-up change (#5)"),
+    withNotes("1.2.0", "x".repeat(10_000)),
+    withNotes("1.4.0", "- a draft", { draft: true }),
+    withNotes("1.5.0", "- a prerelease", { prerelease: true }),
+    withNotes("1.0.0", "- this build itself"),
+    withNotes("0.9.0", "- older"),
+  ];
+  const s = service({ routes: { [apiUrl()]: jsonResponse(list) } });
+  const status = await s.status();
+  assert.equal(status.latest, "1.3.0");
+  assert.deepEqual(
+    status.notes.map((n) => n.version),
+    ["1.3.0", "1.2.0", "1.1.0"],
+  );
+  assert.equal(status.notes[2].body, "## What's new\n\n- Docs: a made-up change (#3)", "line ends made plain");
+  assert.equal(status.notes[1].body.length, 6000, "cut to length");
+  assert.equal(status.notes[0].url, `https://github.com/${REPOSITORY}/releases/tag/v1.3.0`);
+  assert.equal(status.notes[0].publishedAt, "2026-03-04T05:06:07Z");
+  assert.equal(status.releases, `https://github.com/${REPOSITORY}/releases/`);
+  assert.equal(s.fake.calls.fetch.length, 1, "one request for the release and its notes");
+  // Kept with the cache: another T3 Code (a new main process) shows them without asking GitHub.
+  const other = service({ routes: {} });
+  assert.deepEqual(
+    (await other.status()).notes.map((n) => n.version),
+    ["1.3.0", "1.2.0", "1.1.0"],
+  );
+  assert.equal(other.fake.calls.fetch.length, 0);
+});
+
+test("once installed, the notes go up to the installed release", async () => {
+  const list = ["1.3.0", "1.2.0", "1.1.0"].map((v) => withNotes(v, `- made-up ${v}`));
+  await service({ routes: { [apiUrl()]: jsonResponse(list) } }).status();
+  fs.writeFileSync(path.join(home, "t3code-extras.mjs"), bundle("1.2.0"));
+  // 1.3.0 is newer than the installed 1.2.0: an update again, with every note.
+  assert.equal((await service().status()).status, "available");
+  const only = ["1.2.0", "1.1.0"].map((v) => withNotes(v, `- made-up ${v}`));
+  fs.rmSync(path.join(home, "update-check.json"));
+  await service({ routes: { [apiUrl()]: jsonResponse(only) } }).status();
+  const status = await service().status();
+  assert.equal(status.status, "restart");
+  assert.deepEqual(
+    status.notes.map((n) => n.version),
+    ["1.2.0", "1.1.0"],
+  );
+});
+
+test("notes from a tampered cache are dropped; a cache from before the notes is checked again, keeping its pause", async () => {
+  const cache = path.join(home, "update-check.json");
+  const release = {
+    version: "1.1.0",
+    tag: "v1.1.0",
+    url: `https://github.com/${REPOSITORY}/releases/tag/v1.1.0`,
+    source: "public",
+  };
+  const base = { checkedAt: Date.now() - 60_000, release, failed: false, repository: REPOSITORY };
+  // Older file: no notes. The public API is paused, so nothing is fetched, but the check runs (and fails).
+  fs.writeFileSync(cache, JSON.stringify({ ...base, publicUntil: Date.now() + 10 * 60_000 }));
+  const s = service({ routes: { [apiUrl()]: jsonResponse([withNotes("1.1.0", "- made-up")]) } });
+  const status = await s.status();
+  assert.equal(status.latest, "1.1.0");
+  assert.equal(s.fake.calls.fetch.length, 0, "the pause holds");
+  assert.equal(status.check.failed, true);
+  assert.ok(status.check.limitedUntil > Date.now());
+  // Without a pause it asks again at once.
+  fs.writeFileSync(cache, JSON.stringify(base));
+  const again = service({ routes: { [apiUrl()]: jsonResponse([withNotes("1.1.0", "- made-up")]) } });
+  assert.equal((await again.status()).notes.length, 1);
+  assert.equal(again.fake.calls.fetch.length, 1);
+  // A note pointing elsewhere is never kept.
+  const bad = { version: "1.1.0", url: "https://example.com/x", publishedAt: null, body: "- x" };
+  fs.writeFileSync(cache, JSON.stringify({ ...base, notes: [bad] }));
+  const third = service({ routes: {} });
+  assert.deepEqual((await third.status()).notes, []);
+});
+
+test("Check now asks GitHub at once, past both caches, at most every 30 seconds", async () => {
+  const cache = path.join(home, "update-check.json");
+  const s = service({ routes: { [apiUrl()]: jsonResponse([withNotes("1.1.0", "- made-up")]) } });
+  await s.status();
+  await s.status();
+  assert.equal(s.fake.calls.fetch.length, 1, "cached");
+  const answer = await checkNow(s);
+  assert.equal(answer.checkNow, "checked");
+  assert.equal(answer.latest, "1.1.0");
+  assert.equal(s.fake.calls.fetch.length, 2, "asked again, though the cache was fresh");
+  assert.ok(Date.now() - answer.check.checkedAt < 5_000);
+  // Again right away: refused, in this app and in another one (the time is kept in the file).
+  const soon = await checkNow(s);
+  assert.equal(soon.checkNow, "too-soon");
+  assert.ok(soon.retryAt > Date.now() && soon.retryAt <= Date.now() + 30_000);
+  const other = service({ routes: { [apiUrl()]: jsonResponse([withNotes("1.1.0", "- made-up")]) } });
+  assert.equal((await checkNow(other)).checkNow, "too-soon");
+  assert.equal(s.fake.calls.fetch.length + other.fake.calls.fetch.length, 2);
+  // 31 seconds later it may ask again.
+  const saved = JSON.parse(fs.readFileSync(cache, "utf8"));
+  fs.writeFileSync(cache, JSON.stringify({ ...saved, checkedNowAt: Date.now() - 31_000 }));
+  assert.equal((await checkNow(other)).checkNow, "checked");
+  assert.equal(other.fake.calls.fetch.length, 1);
+  // GET is not accepted: it would let a page load trigger it.
+  assert.equal((await s.handle(appRequest("check"))).status, 404);
+  assert.equal((await s.handle(appRequest("check", { method: "POST", headers: {} }))).status, 403);
+});
+
+test("Check now leaves a rate-limited public API alone and says until when", async () => {
+  const cache = path.join(home, "update-check.json");
+  const limitedUntil = Date.now() + 15 * 60_000;
+  fs.writeFileSync(
+    cache,
+    JSON.stringify({
+      checkedAt: Date.now(),
+      release: null,
+      notes: [],
+      failed: true,
+      repository: REPOSITORY,
+      publicUntil: limitedUntil,
+    }),
+  );
+  const s = service({ routes: { [apiUrl()]: jsonResponse([withNotes("1.1.0", "- made-up")]) } });
+  const answer = await checkNow(s);
+  assert.equal(answer.checkNow, "checked");
+  assert.equal(s.fake.calls.fetch.length, 0);
+  assert.equal(answer.check.failed, true);
+  assert.equal(answer.check.limitedUntil, limitedUntil);
+  assert.equal(answer.status, "none");
 });

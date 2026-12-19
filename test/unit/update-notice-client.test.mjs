@@ -93,3 +93,148 @@ test("Restart T3 Code: a primary button with a warning, then the main process is
   assert.ok(restarting.some((e) => e.props.children === "Restarting T3 Code…"));
   assert.ok(restarting.filter((e) => e.type?.name === "Button").every((b) => b.props.disabled));
 });
+
+// ---- What's new (made-up release notes)
+const NOTES = [
+  {
+    version: "1.2.0",
+    url: `https://github.com/${REPOSITORY}/releases/tag/v1.2.0`,
+    publishedAt: "2026-01-05T10:00:00Z",
+    body:
+      "## What's new\n\n- Labs: a made-up switch with `code` (#41)\n- Reviews: **bold** words, see [the docs](https://github.com/" +
+      REPOSITORY +
+      "/blob/main/README.md)\n\n### Fixes\n\n- A fix\n  that wraps onto two lines",
+  },
+  {
+    version: "1.1.0",
+    url: `https://github.com/${REPOSITORY}/releases/tag/v1.1.0`,
+    publishedAt: null,
+    body: "",
+  },
+];
+const withNotes = (extra = {}) => ({
+  status: "available",
+  current: "1.0.0",
+  latest: "1.2.0",
+  machine: "Mac",
+  url: NOTES[0].url,
+  releases: `https://github.com/${REPOSITORY}/releases/`,
+  notes: NOTES,
+  ...extra,
+});
+const textIn = (node) =>
+  elements(node)
+    .flatMap((e) => [e.props.children].flat())
+    .filter((c) => typeof c === "string")
+    .join("|");
+
+test("Markdown subset: headings, bullets, paragraphs, bold, code and links, never HTML", () => {
+  const { parseNotes, parseInline } = client().internals;
+  assert.deepEqual(parseNotes("## What's new\n\n- one\n- two\n  more\n\n### Fixes\n1. three\n\nA\nparagraph"), [
+    { list: [[{ text: "one" }], [{ text: "two more" }]] },
+    { heading: [{ text: "Fixes" }], level: 3 },
+    { list: [[{ text: "three" }]] },
+    { paragraph: [{ text: "A paragraph" }] },
+  ]);
+  assert.deepEqual(parseNotes("<!-- a comment -->\n- x <b>y</b> <img src=x onerror=alert(1)>"), [
+    { list: [[{ text: "x y " }]] },
+  ]);
+  assert.deepEqual(parseInline("`#3` and **b** (#23)"), [
+    { code: "#3" },
+    { text: " and " },
+    { strong: "b" },
+    { text: " (" },
+    { text: "#23", href: `https://github.com/${REPOSITORY}/pull/23` },
+    { text: ")" },
+  ]);
+  assert.deepEqual(parseInline(`see https://github.com/${REPOSITORY}/pull/7.`), [
+    { text: "see " },
+    { text: "#7", href: `https://github.com/${REPOSITORY}/pull/7` },
+    { text: "." },
+  ]);
+  assert.deepEqual(parseInline("issue#5 a&#6 C#7"), [{ text: "issue#5 a&#6 C#7" }], "only a lone #number");
+});
+
+test("links only go to this repository on github.com; others stay text", () => {
+  const { parseInline, allowedLink } = client().internals;
+  for (const url of [
+    "https://example.com/x",
+    "http://github.com/" + REPOSITORY,
+    `https://github.com/${REPOSITORY}-fake/x`,
+    `https://user:pw@github.com/${REPOSITORY}`,
+    "javascript:alert(1)",
+    `https://github.com.example.com/${REPOSITORY}`,
+  ])
+    assert.equal(allowedLink(url), null, url);
+  assert.equal(allowedLink(`https://github.com/${REPOSITORY}/releases`), `https://github.com/${REPOSITORY}/releases`);
+  assert.deepEqual(parseInline("[click](https://example.com/x) [js](javascript:alert(1))"), [{ text: "click js)" }]);
+  assert.deepEqual(
+    parseInline(`![pic](https://github.com/${REPOSITORY}/a.png)`),
+    [{ text: "pic" }],
+    "images: alt text",
+  );
+});
+
+test("the dialog shows What's new per release, newest first, scrollable, with Full release notes", () => {
+  const { Dialog, WhatsNew } = client().internals;
+  const dialog = Dialog({ open: true, onOpenChange: () => {}, s: withNotes() });
+  const notes = elements(dialog).find((e) => e.type === WhatsNew);
+  assert.ok(notes, "in the dialog");
+  const section = WhatsNew({ s: withNotes() });
+  assert.equal(section.props["data-t3code-extras-notes"], "2");
+  const versions = elements(section)
+    .filter((e) => e.props["data-t3code-extras-notes-version"])
+    .map((e) => e.props["data-t3code-extras-notes-version"]);
+  assert.deepEqual(versions, ["1.2.0", "1.1.0"]);
+  const text = textIn(section);
+  assert.match(text, /What's new in v1\.2\.0/);
+  assert.match(text, /What's new in v1\.1\.0/);
+  assert.doesNotMatch(text, /## What's new/, "the body's own heading is not repeated");
+  assert.match(text, /No notes were written for this release\./);
+  const scroller = elements(section).find((e) => e.props.role === "region");
+  assert.match(scroller.props.className, /max-h-72/);
+  assert.match(scroller.props.className, /overflow-y-auto/);
+  const links = elements(section).filter((e) => e.type === "a");
+  assert.deepEqual(
+    links.map((a) => a.props.href),
+    [
+      `https://github.com/${REPOSITORY}/pull/41`,
+      `https://github.com/${REPOSITORY}/blob/main/README.md`,
+      `https://github.com/${REPOSITORY}/releases/`,
+    ],
+  );
+  for (const a of links) {
+    assert.equal(a.props.target, "_blank", "opened in the system browser");
+    assert.equal(a.props.rel, "noreferrer");
+  }
+  assert.equal(links.at(-1).props["data-t3code-extras-link"], "all-release-notes");
+  // Nothing to show without notes (an older main process).
+  assert.equal(WhatsNew({ s: withNotes({ notes: undefined }) }), null);
+  // Installed, waiting for a restart: the same notes.
+  const restart = Dialog({ open: true, onOpenChange: () => {}, s: withNotes({ status: "restart" }) });
+  assert.ok(elements(restart).some((e) => e.type === WhatsNew));
+});
+
+test("the sidebar's tooltip peeks at the first changes", () => {
+  const { Peek } = client().internals;
+  const peek = Peek({ s: withNotes(), tooltip: "t3code-extras v1.2.0 available" });
+  const text = textIn(peek);
+  assert.match(text, /v1\.2\.0 available/);
+  assert.match(text, /Labs: a made-up switch with code \(#41\)/);
+  assert.match(text, /A fix that wraps onto two lines\|Click to see what's new\./, "three changes, all shown");
+  const more = { ...NOTES[1], body: "- one\n- two" };
+  assert.match(
+    textIn(Peek({ s: withNotes({ notes: [NOTES[0], more] }), tooltip: "x" })),
+    /2 more changes\. Click to see all\./,
+  );
+  assert.equal(Peek({ s: withNotes({ status: "installing" }), tooltip: "Installing" }), "Installing");
+  assert.equal(Peek({ s: withNotes({ notes: [] }), tooltip: "x" }), "x");
+});
+
+test("released: today or days ago, as T3 says it", () => {
+  const { released } = client().internals;
+  const now = Date.parse("2026-01-08T12:00:00Z");
+  assert.equal(released("2026-01-08T01:00:00Z", now), "today");
+  assert.equal(released("2026-01-05T10:00:00Z", now), "3d ago");
+  assert.equal(released(null, now), null);
+});

@@ -274,3 +274,63 @@ test("the sidebar's notice opens its dialog for the event, once, and only with s
   off.internals.setState({ status: "available", latest: "0.4.1" });
   assert.equal(off.internals.answerOpen(event(), open), false, "switched off");
 });
+
+test("Check now asks the update service at once, says what it found, and tells the sidebar", async () => {
+  await withStorageAsync(async () => {
+    const client = (await render(RELEASE)).client();
+    const { CheckRow, checkUpdateNow, checkText, getUpdate } = client.internals;
+    const row = () => CheckRow();
+    assert.equal(row().props.control.props.children[1], "Check now");
+    const checkedAt = Date.now() - 1000;
+    const service = updateService({
+      status: "available",
+      latest: "0.4.1",
+      checkNow: "checked",
+      check: { checkedAt, failed: false, limitedUntil: null },
+    });
+    const sent = [];
+    globalThis.dispatchEvent = (event) => (sent.push(event.type), true);
+    await withFetch(service.fetch, checkUpdateNow);
+    assert.deepEqual(service.requests, [{ url: "/__t3code-extras/update/check", header: "1" }]);
+    assert.deepEqual(sent, ["t3code-extras:update-checked"], "the sidebar's notice is told");
+    assert.equal(checkText(getUpdate()).text, "Checked just now · v0.4.1 available.");
+    // Too soon: the service says when it may be asked again.
+    const soon = updateService({
+      status: "none",
+      latest: null,
+      checkNow: "too-soon",
+      retryAt: Date.now() + 20_000,
+      check: { checkedAt, failed: false, limitedUntil: null },
+    });
+    await withFetch(soon.fetch, checkUpdateNow);
+    assert.match(checkText(getUpdate()).text, /up to date · you can check again in 20 s\.$/);
+    // Rate limited: a warning with the time.
+    const limited = checkText({
+      check: { checkedAt, failed: true, limitedUntil: Date.now() + 15 * 60_000 },
+      status: "none",
+    });
+    assert.equal(limited.tone, "warn");
+    assert.match(limited.text, /rate limit is used up; it can be asked again at \d\d:\d\d\.$/);
+    // No answer.
+    await withFetch(async () => {
+      throw new TypeError("fetch failed");
+    }, checkUpdateNow);
+    assert.equal(checkText(getUpdate()).tone, "warn");
+  });
+});
+
+test("Check now is off with the update notice, and not there without its patches", async () => {
+  await withStorageAsync(async (storage) => {
+    storage.set("t3code-extras:features:v1", JSON.stringify({ "update-notice": false }));
+    const off = (await render(RELEASE)).client();
+    const button = off.internals.CheckRow().props.control;
+    assert.equal(button.props.disabled, true);
+    const service = updateService({ status: "none" });
+    await withFetch(service.fetch, off.internals.checkUpdateNow);
+    assert.deepEqual(service.requests, [], "not asked");
+    storage.clear();
+    const { code, plan } = await buildSettingsPatch(labs, { built: ["usage", "quick-actions"], buildInfo: RELEASE });
+    const unpatched = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    assert.equal(unpatched.internals.CheckRow(), null);
+  });
+});

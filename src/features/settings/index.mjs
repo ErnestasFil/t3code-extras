@@ -15,7 +15,7 @@ import { aboutInfo } from "./about.mjs";
 import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate.mjs";
 import { EXTRAS_PATH, settingsNavFeature, settingsRouteFeature } from "./sidebar.mjs";
 import { selfTest } from "./selftest.mjs";
-import { OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
+import { CHECKED_EVENT, OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
 import { build } from "../../build-info.mjs";
 import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
 import { createReviewSettings } from "../review-reminders/settings-store.js";
@@ -87,7 +87,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       restart: { route: ROUTE, available: restartAvailable },
       reviews: { route: REVIEWS_ROUTE, available: reviewsAvailable },
       about,
-      update: { available: updateAvailable, openEvent: OPEN_EVENT },
+      update: { available: updateAvailable, openEvent: OPEN_EVENT, checkedEvent: CHECKED_EVENT },
       header: header.slot,
       page: ownPage ? { path: EXTRAS_PATH } : null,
     },

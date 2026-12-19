@@ -34,8 +34,8 @@
 
 Nothing about you leaves your Mac. No telemetry, no accounts. The only network requests are these:
 
-- **Releases from GitHub**: the install and uninstall scripts, the update check and the download when you click
-  Update. See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
+- **Releases from GitHub**: the install and uninstall scripts, the update check (the recent releases and their
+  notes, also when you click **Check now**) and the download when you click Update. See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
   off in Settings → T3 Code Extras and no check is made at all.
 - **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
   projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See
