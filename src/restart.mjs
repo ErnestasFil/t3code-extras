@@ -22,11 +22,22 @@
 // waiting inside the window it gives up and tells the user instead. "Ask" asks only while no thread
 // or terminal command runs and the user is at the Mac, and checks again after "Restart now".
 //
+// Not right after T3 Code started: a T3 Code update quits T3 and its updater (Squirrel's ShipIt)
+// opens the new version itself, and the extras are re-applied about half a minute later. Quitting
+// that fresh T3 again at once is a second restart the user didn't ask for, while they may be about
+// to use it; so a main process younger than RECENT_START_MS waits (the next run looks again).
+// Patching the new version before the updater opens it would avoid the restart altogether, but
+// ShipIt swaps in a signed bundle it checks itself and opens it about a second later: no room.
+//
 // How: SIGTERM to T3 Code's main process only (the app's executable, started by launchd), which T3
 // handles like Quit: it shuts its server, terminals and windows down itself. Once that process is
-// gone, and LaunchServices has let it go too, the same app bundle is opened again, until a new main
-// process shows up (a few tries; then the user is told to open it). Nothing is ever killed: a T3 Code
-// that doesn't quit in time is left alone and the user is told. Every outcome is logged.
+// gone, and LaunchServices has let it go too, the same app bundle is opened again. It counts as
+// restarted only once T3 Code has really started: the same new main process stays up and has
+// started T3's backend server. A new process alone proves nothing: right after a quit, a freshly
+// opened T3 Code can exit again within a fraction of a second (as a second instance does), and
+// nothing comes up. Then, after a pause, it is opened again (a few tries; then the user is told to
+// open it). Nothing is ever killed: a T3 Code that doesn't quit in time is left alone and the user
+// is told. Every outcome is logged.
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -51,12 +62,18 @@ export const ASK_BUTTONS = { never: "Don't ask again", later: "Later", now: "Res
 export const ASK_ORDER = [ASK_BUTTONS.never, ASK_BUTTONS.now, ASK_BUTTONS.later];
 const QUIT_TIMEOUT_MS = 60 * 1000;
 const POLL_MS = 500;
-// After T3 quits: how long LaunchServices may take to forget it, how long a new main process may
-// take to show up after `open`, and how often `open` is tried.
+// A main process younger than this is not restarted yet (see above).
+export const RECENT_START_MS = 10 * 60 * 1000;
+// After T3 quits: how long LaunchServices may take to forget it, how long T3 may take to start
+// after `open`, how long its new main process must stay up to count, how long a T3 without its
+// backend server (local environment switched off) must stay up instead, the pause before opening
+// it again, and how often `open` is tried.
 const UNREGISTER_TIMEOUT_MS = 10 * 1000;
-const START_TIMEOUT_MS = 25 * 1000;
-const RETRY_PAUSE_MS = 2 * 1000;
-const OPEN_ATTEMPTS = 3;
+export const START_TIMEOUT_MS = 30 * 1000;
+export const STAYS_UP_MS = 5 * 1000;
+export const STAYS_UP_WITHOUT_SERVER_MS = 20 * 1000;
+export const RETRY_PAUSE_MS = 5 * 1000;
+export const OPEN_ATTEMPTS = 3;
 export const NOT_REOPENED = "T3 Code quit but could not be opened again";
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh"]);
 
@@ -162,6 +179,11 @@ export async function threadActivity(dbPath, { loadSqlite = () => import("node:s
 export const mainProcess = (app, table) =>
   table.find((p) => app.executable && p.command === app.executable && p.ppid === 1) ?? null;
 
+// T3's backend server: a child of the main process running apps/server/dist/bin.mjs. The main
+// process starts it as one of the first things it does; null until then.
+export const serverProcess = (table, main) =>
+  table.find((p) => p.ppid === main.pid && p.command.includes("apps/server/dist/bin.mjs")) ?? null;
+
 // How many of T3 Code's terminals are running a command: T3's server (a child of the main process
 // running apps/server/dist/bin.mjs) starts a shell per terminal. A shell at its prompt owns its
 // terminal's foreground (tpgid === its pgid); a command it runs takes the foreground. Counting
@@ -169,7 +191,7 @@ export const mainProcess = (app, table) =>
 // daemon) busy forever. Agent CLIs (claude, codex) and other helpers the server starts are not
 // shells and are covered by the runs in the database.
 export function busyTerminals(table, main) {
-  const server = table.find((p) => p.ppid === main.pid && p.command.includes("apps/server/dist/bin.mjs"));
+  const server = serverProcess(table, main);
   if (!server) return 0;
   const isShell = (p) => SHELLS.has(path.basename(p.command.split(" ")[0]).replace(/^-/, ""));
   const shells = table.filter((p) => p.ppid === server.pid && isShell(p));
@@ -232,6 +254,9 @@ export async function busyReason(
 // ps reports start times to the second; a process counts as older only when it surely is.
 export const runsOldCode = (main, archiveChangedAt) => Boolean(main) && main.startedAt + 1000 <= archiveChangedAt;
 
+// "10 minutes": for the wait after T3 Code started.
+const minutesText = (ms) => `${Math.round(ms / 60_000)} minutes`;
+
 // What to do for one app after `apply --auto`:
 //   { action: "none" | "wait" | "restart" | "give-up" | "ask", pendingSince, windowSince, triedMs, reason }
 // pendingSince: since when a restart is due (shown in Settings). The give-up clock counts only time
@@ -239,7 +264,7 @@ export const runsOldCode = (main, archiveChangedAt) => Boolean(main) && main.sta
 // when the current opening started (null while the window is closed). So "Keep trying for a day"
 // with 18:00–08:00 gives up after about a day and a half, not never. `mode`: auto | ask | never.
 // `outside()` (-> a reason, or null) and `busy()` (-> a reason, or null when idle) are only asked
-// when a restart is due.
+// when a restart is due. A main process started less than `recentMs` ago waits, like a busy one.
 export async function restartDecision({
   mode,
   applyStatus,
@@ -253,6 +278,7 @@ export async function restartDecision({
   askAgainAt = null,
   giveUpMs = WAIT_FOR_IDLE_MS,
   now,
+  recentMs = RECENT_START_MS,
   outside = () => null,
   busy,
 }) {
@@ -269,9 +295,12 @@ export async function restartDecision({
     triedMs: tried,
     reason,
   });
+  // Checked before anything else (busy() reads T3's database): it is the cheapest.
+  const fresh = now - main.startedAt < recentMs ? `it waits until T3 Code has run for ${minutesText(recentMs)}` : null;
+  const check = async () => fresh ?? (await busy());
   if (mode === "ask") {
     if (askAgainAt !== null && askAgainAt > now) return result("wait", "you chose Later");
-    const reason = await busy();
+    const reason = await check();
     return reason === null ? result("ask", null) : result("wait", reason);
   }
   const closed = outside();
@@ -279,7 +308,7 @@ export async function restartDecision({
   if (closed !== null)
     return result("wait", closed, null, triedMs + (windowSince === null ? 0 : Math.max(0, now - windowSince)));
   const opened = windowSince ?? now;
-  const reason = await busy();
+  const reason = await check();
   if (reason === null) return result("restart", null, opened);
   if (triedMs + (now - opened) >= giveUpMs)
     return { action: "give-up", pendingSince: null, windowSince: null, triedMs: 0, reason };
@@ -325,11 +354,35 @@ async function waitUntil(done, timeoutMs, wait) {
   }
 }
 
+// After `open`: has T3 Code really started? Watches the process table for up to `timeoutMs`:
+//   { pid }            a new main process (not `oldPid`) stayed up for STAYS_UP_MS and has started
+//                      T3's backend server, or stayed up for STAYS_UP_WITHOUT_SERVER_MS without one
+//   { quitPid }        a new main process showed up and was gone again: T3 exited right away
+//   null               no new main process at all
+export async function waitForStart(app, oldPid, { table, wait, timeoutMs = START_TIMEOUT_MS }) {
+  let seen = null; // { pid, for: ms seen so far }
+  for (let waited = 0; ; waited += POLL_MS) {
+    const processes = table();
+    const next = mainProcess(app, processes);
+    const current = next && next.pid !== oldPid ? next : null;
+    if (seen && current?.pid !== seen.pid) return { quitPid: seen.pid };
+    if (current) {
+      seen = seen ?? { pid: current.pid, for: 0 };
+      const up = seen.for;
+      if (up >= STAYS_UP_MS && serverProcess(processes, current)) return { pid: current.pid };
+      if (up >= STAYS_UP_WITHOUT_SERVER_MS) return { pid: current.pid };
+    }
+    if (waited >= timeoutMs) return null;
+    await wait(POLL_MS);
+    if (seen) seen.for += POLL_MS;
+  }
+}
+
 // Quits T3 Code's main process cleanly and, once it is gone, opens the app again.
-// Worst case about 2.5 minutes (quit 60 s + LaunchServices 10 s + 3 × 25 s, plus the checks
-// themselves). launchd never starts the agent twice at once, so the next run just starts later.
-// Returns { problem: null or why it didn't restart, leftovers: app processes still there after it
-// quit, pid: the new main process's pid (null without one), attempts: how often `open` ran }.
+// Worst case about 3 minutes (quit 60 s + LaunchServices 10 s + 3 × (30 s + 5 s pause), plus the
+// checks themselves). launchd never starts the agent twice at once, so the next run just starts
+// later. Returns { problem: null or why it didn't restart, leftovers: app processes still there
+// after it quit, pid: the new main process's pid (null without one), attempts: how often `open` ran }.
 export async function restartApp(
   app,
   main,
@@ -354,22 +407,24 @@ export async function restartApp(
     return { problem: "T3 Code did not quit in time", leftovers: [], pid: null, attempts: 0 };
   // T3 has quit: from here on it is always opened again, even if a helper is still winding down.
   const leftovers = processes();
-  // LaunchServices can still list the old instance for a moment after its process exited. `open`
+  // LaunchServices can still list a quit instance for a moment after its process exited. `open`
   // then "activates" that dying instance, exits 0, and nothing launches. So wait until it is
   // forgotten (bounded: if it never is, opening is still tried).
-  await waitUntil(() => !registered(main.pid), UNREGISTER_TIMEOUT_MS, wait);
-  // `open` succeeding is not proof: a new main process showing up is. Retried a few times.
+  const forgotten = (pid) => waitUntil(() => !registered(pid), UNREGISTER_TIMEOUT_MS, wait);
+  await forgotten(main.pid);
+  // `open` succeeding is not proof, nor is a new process: T3 Code having started is. Retried a few
+  // times, each after a pause, so whatever made the last one exit has time to finish.
   for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt++) {
     log(`opening it again (attempt ${attempt} of ${OPEN_ATTEMPTS})`);
     const opened = open(app.path);
-    const started = () => {
-      const next = mainProcess(app, table());
-      return next && next.pid !== main.pid ? next : null;
-    };
-    // A failed `open` gets a short pause before the next try instead of the full wait.
-    const next = await waitUntil(started, opened ? START_TIMEOUT_MS : RETRY_PAUSE_MS, wait);
-    if (next) return { problem: null, leftovers, pid: next.pid, attempts: attempt };
-    log(opened ? "`open` succeeded but T3 Code did not start" : "`open` failed");
+    // A failed `open` gets the pause before the next try instead of the full wait.
+    const started = opened ? await waitForStart(app, main.pid, { table, wait }) : null;
+    if (started?.pid) return { problem: null, leftovers, pid: started.pid, attempts: attempt };
+    if (started?.quitPid) log(`T3 Code started (pid ${started.quitPid}) but quit again at once`);
+    else log(opened ? "`open` succeeded but T3 Code did not start" : "`open` failed");
+    if (attempt === OPEN_ATTEMPTS) break;
+    if (started?.quitPid) await forgotten(started.quitPid);
+    await wait(RETRY_PAUSE_MS);
   }
   return { problem: NOT_REOPENED, leftovers, pid: null, attempts: OPEN_ATTEMPTS };
 }
