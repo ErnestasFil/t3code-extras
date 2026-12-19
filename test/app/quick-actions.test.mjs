@@ -4,11 +4,18 @@ import assert from "node:assert/strict";
 import {
   buildQuickActionsPatch,
   buildSectionListPatch,
+  buildVisibilityPatch,
   quickActionsFeature,
   quickActionsSectionFeature,
+  quickActionsVisibilityFeature,
 } from "../../src/features/quick-actions/index.mjs";
-import { SECTION_ID, planQuickActions, planSectionList } from "../../src/features/quick-actions/locate.mjs";
-import { loadSectionList } from "../../src/features/quick-actions/selftest.mjs";
+import {
+  SECTION_ID,
+  planQuickActions,
+  planSectionList,
+  planVisibility,
+} from "../../src/features/quick-actions/locate.mjs";
+import { fakeStorage, loadItemsChunk, loadSectionList } from "../../src/features/quick-actions/selftest.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
@@ -96,4 +103,43 @@ test("a future build with every identifier renamed still gets the section", skip
   const renamed = renameAll(sectionList);
   const { plan } = await buildSectionListPatch(renamed);
   assert.notEqual(plan.normalize, planSectionList(sectionList).normalize);
+});
+
+test(
+  "Quick actions is an item of Show in thread details after Automations, the extras' switch; the self-test passes",
+  skipWithoutApp,
+  async () => {
+    assert.equal(quickActionsVisibilityFeature.findTarget(archive), quickActionsSectionFeature.findTarget(archive));
+    const { code: withSection } = await buildSectionListPatch(sectionList, { chatSource: source });
+    const { code, plan, report } = await buildVisibilityPatch(withSection);
+    assert.ok(
+      report.some((line) => /item of Show in thread details/.test(line)),
+      report.join("\n"),
+    );
+    const storage = fakeStorage();
+    const names = { items: plan.items, visible: plan.visible, set: plan.set, defaults: plan.defaults };
+    const chunk = loadItemsChunk(code, names, { localStorage: storage });
+    const ids = chunk.items.map((item) => item.id);
+    assert.equal(ids[ids.indexOf("automations") + 1], SECTION_ID);
+    const original = loadItemsChunk(sectionList, names).items.map((item) => item.id);
+    assert.deepEqual(
+      ids.filter((id) => id !== SECTION_ID),
+      original,
+      "every other item is kept, in its order",
+    );
+    const settings = { threadDetailsItems: {}, threadDetailsOrder: [], threadDetailsUsageEnabled: false };
+    const item = chunk.items.find((i) => i.id === SECTION_ID);
+    const off = chunk.set(settings, item, false);
+    assert.equal(chunk.visible({ ...settings, threadDetailsItems: off })[SECTION_ID], false);
+    assert.equal(JSON.parse(storage.getItem("t3code-extras:features:v1"))["quick-actions"], false);
+    assert.deepEqual({ ...chunk.defaults }, settings, "Reset to default saves T3's own defaults");
+    assert.equal(JSON.parse(storage.getItem("t3code-extras:features:v1"))["quick-actions"], true);
+  },
+);
+
+test("a future build with every identifier renamed still gets the menu item", skipWithoutApp, async () => {
+  const { code: withSection } = await buildSectionListPatch(sectionList);
+  const renamed = renameAll(withSection);
+  const { plan } = await buildVisibilityPatch(renamed);
+  assert.notEqual(plan.visible, planVisibility(withSection).visible);
 });

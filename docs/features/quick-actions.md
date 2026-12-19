@@ -11,6 +11,11 @@ the panel, with its own drag grip, so you can move it like T3 Code's own section
 
 Settings → T3 Code Extras → Quick actions tab → **Quick actions**. It is on by default. See [Extras settings](labs-settings.md).
 
+It is also an item of T3 Code's own **Show in thread details** menu (right-click the thread panel, or Settings →
+Appearance → Thread details), right after **Automations**. Both are the same setting: unchecking the menu item
+turns the switch off, and turning the switch off unchecks the item. The menu's **Reset to default** turns it back
+on, like T3 Code's own items.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-quick-actions-dark.png">
   <img src="../images/extras-tab-quick-actions.png" width="800" alt="The Quick actions tab of the T3 Code Extras settings">
@@ -47,7 +52,8 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
 - **Moving the section:** drag its grip, as with T3 Code's own sections. The place is saved in T3 Code's own
   section order and kept after a restart. It starts right after **Automations**, and an order you saved earlier
   isn't changed.
-- With the switch off, the section and its grip are hidden, and the saved order is left alone.
+- With the switch off (or the menu item unchecked), the section and its grip are hidden, and the saved order is
+  left alone.
 
 ## Known limits
 
@@ -56,5 +62,7 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
   moves along with it.
 - If T3 Code Extras is reverted or uninstalled, T3 Code drops the Quick actions section from its saved order and
   keeps the rest.
+- The Show in thread details item needs the movable section (see above); without it, use the switch. T3 Code's
+  Settings → **Restore defaults** turns Quick actions back on too, as it resets the thread details items.
 
 [Back to README](../../README.md)
