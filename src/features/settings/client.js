@@ -612,23 +612,34 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   // edited as ranges of two clock times each.
   const pad2 = (n) => String(n).padStart(2, "0");
   const clockOf = (minutes) => `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
+  // A clock time as minutes from midnight (00:00–24:00), NaN for anything else (09:75, 25:00).
   const minutesOf = (clock) => {
     const match = /^(\d{1,2}):(\d{2})$/.exec(String(clock ?? "").trim());
-    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN;
+    if (!match || Number(match[2]) > 59) return NaN;
+    const minutes = Number(match[1]) * 60 + Number(match[2]);
+    return minutes > 24 * 60 ? NaN : minutes;
   };
-  // "9:00" as "09:00"; anything else as it is.
+  // "9:00" as "09:00"; anything else as it is, so an impossible time stays visible as written.
   const tidyClock = (clock) =>
     Number.isNaN(minutesOf(clock)) ? String(clock ?? "").trim() : clockOf(minutesOf(clock));
 
+  const RANGE = /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/;
   // A day's text as its ranges [{ start, end }], as written: not checked (an end before its start
-  // stays, so the editor can show it).
+  // stays, so the editor can show it). Parts that aren't two clock times are left out: see unreadableOf.
   function rangesOf(text) {
     return String(text ?? "")
       .split(",")
-      .map((part) => /^\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\s*$/.exec(part))
+      .map((part) => RANGE.exec(part))
       .filter(Boolean)
       .map((match) => ({ start: tidyClock(match[1]), end: tidyClock(match[2]) }));
   }
+  // The stored text, when part of it can't be shown as times ("1300-1700"), else null.
+  const unreadableOf = (text) =>
+    String(text ?? "")
+      .split(",")
+      .some((part) => part.trim() !== "" && !RANGE.test(part))
+      ? String(text).trim()
+      : null;
   // What a working day shows: its ranges, or the default day's where none can be read.
   const shownRanges = (text) => {
     const ranges = rangesOf(text);
@@ -637,23 +648,33 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   const textOfRanges = (ranges) => ranges.map((range) => `${range.start}-${range.end}`).join(", ");
   const endsBeforeStart = (range) => !(minutesOf(range.end) > minutesOf(range.start));
 
+  const badClock = (clock) => Number.isNaN(minutesOf(clock));
+  // What's wrong with a day's text, in a few words shown under its times; null when nothing is.
+  function dayError(text) {
+    const unreadable = unreadableOf(text);
+    if (unreadable) return `Saved as "${unreadable}", which can't be read. Pick the hours to replace it`;
+    const ranges = rangesOf(text);
+    const impossible = ranges.flatMap((range) => [range.start, range.end]).find(badClock);
+    if (impossible) return `${impossible} isn't a time`;
+    const backwards = ranges.find(endsBeforeStart);
+    if (backwards) return `End must be after start (${backwards.start})`;
+    try {
+      reviewRules.parseRanges(text);
+    } catch (error) {
+      return /overlap/.test(error.message) ? "These hours overlap" : String(error.message);
+    }
+    return null;
+  }
+
   function validateHours({ timeZone, workingHours }) {
     const errors = {};
-    if (!isTimeZone(timeZone)) errors.timeZone = `"${timeZone}" is not a time zone`;
-    WEEKDAYS.forEach((day, i) => {
-      const backwards = rangesOf(workingHours[day]).find(endsBeforeStart);
-      if (backwards) {
-        errors[day] = `${DAY_NAMES[i]} ends at ${backwards.end}, which isn't after ${backwards.start}`;
-        return;
-      }
-      try {
-        reviewRules.parseRanges(workingHours[day]);
-      } catch (error) {
-        errors[day] = `${DAY_NAMES[i]}: ${error.message}`;
-      }
-    });
+    if (!isTimeZone(timeZone)) errors.timeZone = `"${timeZone}" isn't a time zone. Pick one from the list`;
+    for (const day of WEEKDAYS) {
+      const error = dayError(workingHours[day]);
+      if (error) errors[day] = error;
+    }
     if (!Object.keys(errors).length && WEEKDAYS.every((day) => workingHours[day].trim() === ""))
-      errors.all = "Every day is a day off: add working hours to at least one day.";
+      errors.all = "Every day is a day off: add hours to at least one day";
     return errors;
   }
 
@@ -691,10 +712,13 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     ranges[index] = { ...ranges[index], [key]: clock };
     editHours(base, day, textOfRanges(ranges));
   }
-  // More hours after the day's last range (a break of an hour, then an hour), if the day has room.
+  // More hours after the day's latest range (a break of an hour, then an hour), if the day has
+  // room. The latest, not the last written: ranges may be saved in any order.
   function nextRange(ranges) {
-    const last = minutesOf(ranges.at(-1)?.end);
-    if (Number.isNaN(last) || last + 75 > 24 * 60) return null;
+    const ends = ranges.map((range) => minutesOf(range.end));
+    if (!ends.length || ends.some(Number.isNaN)) return null;
+    const last = Math.max(...ends);
+    if (last + 75 > 24 * 60) return null;
     const start = last + 60;
     return { start: clockOf(start), end: clockOf(Math.min(start + 60, 24 * 60)) };
   }
@@ -714,6 +738,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   }
 
   function resetHours() {
+    for (const day of Object.keys(offHours)) delete offHours[day];
     setDraft(null);
     reviewSettings.set({ hours: null });
     syncRestartHours();
@@ -742,8 +767,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     return offsets.zones.get(zone);
   }
 
-  // The picker's options: this Mac's zone first, UTC, a saved zone Intl doesn't list, then every
-  // zone under its region ("Europe", "America", …). A zone is found by its name with spaces for
+  // The picker's options: a saved zone that isn't one (marked invalid, so the trigger still shows
+  // what is saved), this Mac's zone, UTC, a saved zone Intl doesn't list, then every zone under its
+  // region ("Europe", "America", …). A zone is found by its name with spaces for
   // the underscores ("new york"), its region, or its offset ("utc+2").
   let zoneCache = { key: null, options: [] };
   function zoneOptions(current) {
@@ -782,7 +808,12 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       if (!regions.has(region)) regions.set(region, []);
       regions.get(region).push(item(zone, spaced(zone.slice(at + 1)).replaceAll("/", " / ")));
     }
+    const unusable =
+      typeof current === "string" && current !== "" && !isTimeZone(current)
+        ? [{ value: current, label: current, hint: "not a time zone", invalid: true, keywords: [current] }]
+        : [];
     const options = [
+      ...unusable,
       ...top.map((zone) => item(zone, zone === here ? `${zone} (this Mac)` : zone)),
       ...[...regions].map(([region, items]) => ({ group: region, items })),
     ];
@@ -806,11 +837,32 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       minutes.sort((a, b) => a - b);
     }
     const startMinutes = minutesOf(start);
-    return minutes.map((m) => {
+    const options = minutes.map((m) => {
       const clock = clockOf(m);
       const length = kind === "end" && m > startMinutes ? lengthText(m - startMinutes) : null;
       return { value: clock, label: clock, hint: length ?? undefined, keywords: [clock.replace(":", "")] };
     });
+    // A saved time that isn't one (09:75) stays first, marked, so the trigger shows it.
+    const shown = String(value ?? "").trim();
+    if (shown !== "" && Number.isNaN(own))
+      options.unshift({ value: shown, label: shown, hint: "not a time", invalid: true });
+    return options;
+  }
+
+  // An invalid field's message, as T3's settings forms show one: a short line in the destructive
+  // colour right under the field (T3's own classes), announced to screen readers. `as`: "span"
+  // where a block can't go (inside a label).
+  function fieldError(jsx, message, { as = "p", className = "", key } = {}) {
+    return jsx(
+      as,
+      {
+        role: "alert",
+        className: `text-xs text-destructive${className ? ` ${className}` : ""}`,
+        "data-t3code-extras-field-error": "",
+        children: message,
+      },
+      key,
+    );
   }
 
   function lineIcon(jsx, paths) {
@@ -833,9 +885,10 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   function HoursEditor({ base, vscodeFound }) {
     const { React, jsx, jsxs, Switch, scopedSwitch } = bindings();
     const draft = React.useSyncExternalStore(subscribeDraft, getDraft, getDraft);
-    const values = draft ?? { timeZone: base.timeZone, workingHours: base.workingHours, errors: {} };
-    const errors = values.errors ?? {};
-    const messages = [errors.timeZone, ...WEEKDAYS.map((day) => errors[day]), errors.all].filter(Boolean);
+    const values = draft ?? { timeZone: base.timeZone, workingHours: base.workingHours };
+    // What is saved can be wrong too (Worky's settings as written, an old saved time zone).
+    const errors = draft ? (draft.errors ?? {}) : validateHours(values);
+    const pending = Boolean(draft) && Object.keys(errors).length > 0;
     const iconButton = (key, label, paths, onClick, disabled = false) =>
       jsx(
         "button",
@@ -873,45 +926,55 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       const ranges = shownRanges(text);
       const more = nextRange(ranges);
       const hours = on
-        ? jsx("div", {
+        ? jsxs("div", {
             className: "t3x-rr-ranges",
-            children: ranges.map((range, index) =>
-              jsxs(
-                "div",
-                {
-                  className: "t3x-rr-range",
-                  children: [
-                    jsxs(
-                      "span",
-                      {
-                        className: "t3x-rr-span",
-                        children: [
-                          clock(day, name, index, "start", range, false),
-                          jsx("span", { className: "t3x-rr-to", children: "to" }),
-                          clock(day, name, index, "end", range, endsBeforeStart(range)),
-                        ],
-                      },
-                      "span",
-                    ),
-                    ranges.length > 1
-                      ? iconButton(`remove:${index}`, `${name}: remove ${range.start}–${range.end}`, CROSS, () =>
-                          removeRange(base, day, index),
-                        )
-                      : null,
-                    index === ranges.length - 1
-                      ? iconButton(
-                          "add",
-                          more ? `${name}: add more hours` : `${name}: no room for more hours`,
-                          PLUS,
-                          () => addRange(base, day),
-                          !more,
-                        )
-                      : null,
-                  ],
-                },
-                `range:${index}`,
+            children: [
+              ...ranges.map((range, index) =>
+                jsxs(
+                  "div",
+                  {
+                    className: "t3x-rr-range",
+                    children: [
+                      jsxs(
+                        "span",
+                        {
+                          className: "t3x-rr-span",
+                          children: [
+                            clock(day, name, index, "start", range, badClock(range.start)),
+                            jsx("span", { className: "t3x-rr-to", children: "to" }),
+                            clock(
+                              day,
+                              name,
+                              index,
+                              "end",
+                              range,
+                              badClock(range.end) || (!badClock(range.start) && endsBeforeStart(range)),
+                            ),
+                          ],
+                        },
+                        "span",
+                      ),
+                      ranges.length > 1
+                        ? iconButton(`remove:${index}`, `${name}: remove ${range.start}–${range.end}`, CROSS, () =>
+                            removeRange(base, day, index),
+                          )
+                        : null,
+                      index === ranges.length - 1
+                        ? iconButton(
+                            "add",
+                            more ? `${name}: add more hours` : `${name}: no room for more hours`,
+                            PLUS,
+                            () => addRange(base, day),
+                            !more,
+                          )
+                        : null,
+                    ],
+                  },
+                  `range:${index}`,
+                ),
               ),
-            ),
+              errors[day] ? fieldError(jsx, errors[day], { key: "error" }) : null,
+            ],
           })
         : jsx("span", { className: "t3x-rr-dayoff", children: "Day off" });
       return jsxs(
@@ -951,20 +1014,30 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           {
             className: `t3x-rr-zone${errors.timeZone ? " t3x-rr-day-bad" : ""}`,
             children: [
-              jsx("span", { className: "t3x-rr-zone-label", children: "Time zone" }),
-              dropdown({
-                value: values.timeZone,
-                options: zoneOptions(values.timeZone),
-                onChange: (zone) => editHours(base, "timeZone", zone),
-                label: "Time zone",
-                title: "Time zone",
-                placeholder: "Search a city, region or UTC+2…",
-                empty: "No time zone found",
-                invalid: Boolean(errors.timeZone),
-                minWidth: 320,
-                className: "t3x-rr-zone-pick",
-                "data-t3code-extras-hours-time-zone": "",
-              }),
+              jsx("span", { className: "t3x-rr-zone-label", children: "Time zone" }, "label"),
+              jsxs(
+                "div",
+                {
+                  className: "t3x-rr-zone-field",
+                  children: [
+                    dropdown({
+                      value: values.timeZone,
+                      options: zoneOptions(values.timeZone),
+                      onChange: (zone) => editHours(base, "timeZone", zone),
+                      label: "Time zone",
+                      title: "Time zone",
+                      placeholder: "Search a city, region or UTC+2…",
+                      empty: "No time zone found",
+                      invalid: Boolean(errors.timeZone),
+                      minWidth: 320,
+                      className: "t3x-rr-zone-pick",
+                      "data-t3code-extras-hours-time-zone": "",
+                    }),
+                    errors.timeZone ? fieldError(jsx, errors.timeZone, { key: "error" }) : null,
+                  ],
+                },
+                "field",
+              ),
             ],
           },
           "zone",
@@ -975,16 +1048,19 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
           {
             className: "t3x-rr-hours-foot",
             children: [
-              messages.length
-                ? jsx("div", {
-                    className: "t3x-rr-err",
-                    role: "alert",
-                    children: `${messages.join(" · ")}. Not saved yet.`,
-                  })
-                : jsx("div", {
-                    className: "t3x-rr-sub",
-                    children: "+ adds more hours later in the day, e.g. after a lunch break.",
-                  }),
+              errors.all
+                ? fieldError(jsx, errors.all, { key: "all" })
+                : jsx(
+                    "div",
+                    {
+                      className: "t3x-rr-sub",
+                      "data-t3code-extras-hours-pending": pending ? "" : undefined,
+                      children: pending
+                        ? "Not saved until the hours are fixed."
+                        : "+ adds more hours later in the day, e.g. after a lunch break.",
+                    },
+                    "hint",
+                  ),
               jsx("span", { className: "t3x-rr-sp" }),
               jsx("button", {
                 type: "button",
@@ -1069,7 +1145,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     const draft = drafts[field];
     const own = draft ? draft.text !== "" : value !== null && value !== undefined;
     return jsxs("label", {
-      className: `t3x-rr-min${draft?.error ? " t3x-rr-hours-bad" : ""}`,
+      className: "t3x-rr-min",
       title: label,
       children: [
         jsx("input", {
@@ -1087,7 +1163,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         }),
         jsx("span", { children: "min" }),
         optional && !own ? jsx("span", { className: "t3x-rr-hint", children: "default" }) : null,
-        draft?.error ? jsx("span", { className: "t3x-rr-err", role: "alert", children: draft.error }) : null,
+        draft?.error ? fieldError(jsx, draft.error, { as: "span", className: "t3x-rr-min-err" }) : null,
       ],
     });
   }
@@ -1734,12 +1810,13 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       ? unavailableText
       : t.unreachable
         ? "Only in the T3 Code desktop app."
-        : (t.error ??
-          (mode !== "never" && !t.launchAgent
+        : t.error
+          ? fieldError(jsx, t.error, { as: "span" })
+          : mode !== "never" && !t.launchAgent
             ? "The background job that restarts T3 Code isn't installed. Run the install command again."
             : usable
               ? restartStateText(v, t.restartState)
-              : null));
+              : null;
     // The same dropdown as New thread provider (picker.js), without a search: the lists are short.
     const select = (key, label, options, value, onPick, attribute = key) =>
       dropdown({

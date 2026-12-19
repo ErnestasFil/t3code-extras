@@ -565,14 +565,14 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       assert.deepEqual(base.workingHours.monday, "09:00-17:00");
       assert.equal(base.workingHours.wednesday, "", "a day Worky doesn't name is a day off");
       editHours(base, "friday", "9-5");
-      assert.match(getDraft().errors.friday, /Friday: "9-5" is not a time range like 09:00-17:00/);
+      assert.match(getDraft().errors.friday, /Saved as "9-5", which can't be read/);
       assert.equal(saved() ?? null, null, "not saved while invalid");
       editHours(base, "friday", "09:00-12:00, 13:00-15:00");
       assert.deepEqual(getDraft().errors, {});
       assert.equal(saved().workingHours.friday, "09:00-12:00, 13:00-15:00");
       assert.equal(saved().timeZone, "Europe/London");
       editHours(base, "timeZone", "Mars/Olympus");
-      assert.match(getDraft().errors.timeZone, /not a time zone/);
+      assert.match(getDraft().errors.timeZone, /^"Mars\/Olympus" isn't a time zone/);
       editHours(base, "timeZone", "Asia/Tokyo");
       assert.equal(saved().timeZone, "Asia/Tokyo");
       const labs = optionRows().hours.row;
@@ -587,7 +587,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       const fridayStart = editor.find((e) => e.props?.["data-t3code-extras-hours-time"] === "friday:1:start");
       assert.equal(fridayStart?.props.value, "13:00", "a dropdown per time");
       fridayStart.props.onChange("16:00");
-      assert.match(getDraft().errors.friday, /Friday ends at 15:00, which isn't after 16:00/);
+      assert.match(getDraft().errors.friday, /^End must be after start \(16:00\)$/);
       assert.equal(saved().workingHours.friday, "09:00-12:00, 13:00-15:00", "not saved while invalid");
       const sunday = editor.find((e) => e.props?.["aria-label"] === "Sunday: a working day");
       assert.equal(sunday?.props.checked, false, "a day off is switched off");

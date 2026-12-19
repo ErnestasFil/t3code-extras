@@ -223,7 +223,8 @@ test("the restart row: disabled without the update service, in a browser, and sh
     await withFetch(offline, () => client.saveRestart({ restartMode: "never" }));
     const row = client.RestartRow();
     assert.equal(modeOf(row).value, "auto", "back to what is saved");
-    assert.match(row.props.status, /Could not save: fetch failed/);
+    assert.match(row.props.status.props.children, /Could not save: fetch failed/);
+    assert.equal(row.props.status.props.className, "text-xs text-destructive", "T3's own error line");
   });
 });
 
@@ -389,9 +390,15 @@ test("working hours editor: a searchable time zone, a switch and time pickers pe
     assert.equal(saved().workingHours.saturday, "09:00-13:00");
     time(render(), "saturday:0:start").props.onChange("14:00");
     editor = render(true);
-    assert.match(
-      editor.find((e) => e.props.role === "alert").props.children,
-      /Saturday ends at 13:00, which isn't after 14:00/,
+    const alerts = editor.filter((e) => e.props.role === "alert");
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].props.children, "End must be after start (14:00)");
+    assert.equal(alerts[0].props.className, "text-xs text-destructive", "T3's own error line, no box");
+    const saturday = editor.find((e) => e.props["data-t3code-extras-hours-day"] === "saturday");
+    assert.ok(all(saturday).includes(alerts[0]), "under the day's own times");
+    assert.ok(
+      editor.some((e) => e.props["data-t3code-extras-hours-pending"] !== undefined),
+      "not saved: said",
     );
     assert.equal(time(editor, "saturday:0:end").props.invalid, true, "the end shows it");
     assert.equal(saved().workingHours.saturday, "09:00-13:00", "not saved while invalid");
@@ -428,6 +435,135 @@ test("working hours editor: a searchable time zone, a switch and time pickers pe
     assert.match(getDraft().errors.all, /Every day is a day off/);
     editHours(base, "sunday", "08:00-24:00");
     assert.deepEqual(getDraft().errors, {});
+  });
+});
+
+// Every element of a rendered tree (the page stubs render to plain { type, props } objects).
+function elementsOf(node, out = []) {
+  if (Array.isArray(node)) node.forEach((n) => elementsOf(n, out));
+  else if (node && typeof node === "object" && "props" in node) {
+    out.push(node);
+    elementsOf(node.props.children, out);
+  }
+  return out;
+}
+
+test("working hours editor: reset forgets the hours of a day switched off", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage((storage) => {
+    const { effectiveHours, switchDay, editHours, resetHours } = evaluatePrelude(
+      code,
+      CLIENT,
+      pageStubs(plan.bindings),
+    ).internals;
+    const base = effectiveHours({ hours: null }, { hours: { found: false } });
+    const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+    switchDay(base, "saturday", true);
+    editHours(base, "saturday", "10:00-13:00");
+    switchDay(base, "saturday", false);
+    resetHours();
+    switchDay(base, "saturday", true);
+    assert.equal(saved().workingHours.saturday, "09:00-17:00", "the default, not the old hours");
+  });
+});
+
+test("working hours editor: an invalid saved time zone stays in the list, marked, with its error", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage(() => {
+    const { HoursEditor, effectiveHours } = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+    const base = effectiveHours(
+      {
+        hours: {
+          timeZone: "Mars/Olympus",
+          workingHours: {
+            monday: "09:00-17:00",
+            tuesday: "09:00-17:00",
+            wednesday: "",
+            thursday: "",
+            friday: "",
+            saturday: "",
+            sunday: "",
+          },
+        },
+      },
+      { hours: { found: false } },
+    );
+    const editor = elementsOf(HoursEditor({ base, vscodeFound: false }));
+    const zone = editor.find((e) => e.props["data-t3code-extras-hours-time-zone"] !== undefined);
+    assert.equal(zone.props.value, "Mars/Olympus");
+    assert.equal(zone.props.invalid, true);
+    assert.deepEqual(
+      { value: zone.props.options[0].value, invalid: zone.props.options[0].invalid },
+      { value: "Mars/Olympus", invalid: true },
+      "the trigger matches what is saved",
+    );
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    assert.equal(zone.props.options[1].value, here, "this Mac's zone next, to pick instead");
+    const alert = editor.find((e) => e.props.role === "alert");
+    assert.match(alert.props.children, /"Mars\/Olympus" isn't a time zone/);
+    assert.equal(
+      editor.some((e) => e.props["data-t3code-extras-hours-pending"] !== undefined),
+      false,
+      "nothing typed, so nothing waits to be saved",
+    );
+  });
+});
+
+test("working hours editor: unreadable stored text is shown as it is, under its day", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage(() => {
+    const { HoursEditor, effectiveHours } = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+    const base = effectiveHours(
+      {},
+      {
+        hours: {
+          found: true,
+          timeZone: "Europe/Amsterdam",
+          workingHours: { monday: "1300-1700", tuesday: "09:00-17:00" },
+        },
+      },
+    );
+    const editor = elementsOf(HoursEditor({ base, vscodeFound: true }));
+    const monday = editor.find((e) => e.props["data-t3code-extras-hours-day"] === "monday");
+    const alert = elementsOf(monday).find((e) => e.props.role === "alert");
+    assert.equal(alert.props.children, `Saved as "1300-1700", which can't be read. Pick the hours to replace it`);
+    const tuesday = editor.find((e) => e.props["data-t3code-extras-hours-day"] === "tuesday");
+    assert.equal(elementsOf(tuesday).filter((e) => e.props.role === "alert").length, 0);
+  });
+});
+
+test("working hours editor: + starts after the latest range, minutes over 59 are invalid", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage((storage) => {
+    const { HoursEditor, effectiveHours, editHours, addRange, getDraft, rangesOf, timeOptions } = evaluatePrelude(
+      code,
+      CLIENT,
+      pageStubs(plan.bindings),
+    ).internals;
+    const base = effectiveHours({ hours: null }, { hours: { found: false } });
+    const saved = () => JSON.parse(storage.get("t3code-extras:reviews:settings:v1")).hours;
+    editHours(base, "monday", "13:00-17:00, 09:00-12:00");
+    addRange(base, "monday");
+    assert.equal(saved().workingHours.monday, "13:00-17:00, 09:00-12:00, 18:00-19:00", "after 17:00, not 12:00");
+    assert.deepEqual(getDraft().errors, {});
+
+    assert.deepEqual(rangesOf("09:75-17:00"), [{ start: "09:75", end: "17:00" }], "not turned into 10:15");
+    editHours(base, "tuesday", "09:75-17:00");
+    assert.equal(getDraft().errors.tuesday, "09:75 isn't a time");
+    assert.equal(saved().workingHours.tuesday, "09:00-17:00", "not saved");
+    const start = elementsOf(HoursEditor({ base, vscodeFound: false })).find(
+      (e) => e.props["data-t3code-extras-hours-time"] === "tuesday:0:start",
+    );
+    assert.equal(start.props.invalid, true);
+    const end = elementsOf(HoursEditor({ base, vscodeFound: false })).find(
+      (e) => e.props["data-t3code-extras-hours-time"] === "tuesday:0:end",
+    );
+    assert.equal(end.props.invalid, false, "only the impossible time is marked");
+    assert.deepEqual(
+      { value: start.props.options[0].value, invalid: start.props.options[0].invalid },
+      { value: "09:75", invalid: true },
+    );
+    assert.equal(timeOptions("start", "09:00", "09:00")[0].value, "00:00", "a valid time adds nothing");
   });
 });
 

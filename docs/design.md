@@ -107,8 +107,12 @@ Colour is never the only signal: pair it with text (a time, "overdue", a count) 
   sentence for a whole section ("Looking for review requests…"). Keep the old content visible while it refreshes.
 - **Empty:** say what is empty and, when it helps, what to do: "nothing to do", "No T3 project with a GitHub
   repository yet". When a section has nothing useful to show, show nothing rather than an empty box.
-- **Errors:** one muted line with a `--warning` stripe saying what went wrong and what the user can do, with a link
-  to the fix (a setting, a command). Never a stack trace.
+- **Errors in the sidebar:** one muted line with a `--warning` stripe saying what went wrong and what the user can
+  do, with a link to the fix (a setting, a command). Never a stack trace.
+- **Invalid input and failed saves in Settings:** T3's own field error, a short line right under the field with
+  T3's classes `text-xs text-destructive` and `role="alert"` (`fieldError` in `settings/client.js`), the field
+  itself outlined in `--destructive`. No box, stripe or tinted background. Say what's wrong in a few words ("End
+  must be after start (18:00)").
 
 ## Wording
 

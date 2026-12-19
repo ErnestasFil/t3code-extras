@@ -105,8 +105,13 @@ day off.
   range is (`8h 30m`). A saved time between the steps (08:50) stays in its place.
 - **+** adds more hours later the same day (a second range, e.g. after a lunch break), **×** removes a range.
   Switching a day off and on again brings back the hours it had.
-- An end that isn't after its start, or ranges that overlap, are shown in red with what's wrong, and nothing is
-  saved until it's fixed. Changes apply right away otherwise.
+- A problem is shown under the day it belongs to, in red, as T3's own settings show an invalid field: an end that
+  isn't after its start ("End must be after start (18:00)", with the end time outlined), ranges that overlap, or a
+  time that doesn't exist (`09:75`). Nothing is saved until it's fixed ("Not saved until the hours are fixed."
+  below the days). Changes apply right away otherwise.
+- Saved hours the editor can't read (Worky's `"1300-1700"`) are shown as they are saved, under their day, so you
+  can pick the hours to replace them. A saved time zone that isn't one stays in the dropdown, marked, next to this
+  Mac's zone.
 - **Copy Monday to Tue–Fri** gives Tuesday to Friday Monday's hours.
 - **Reset to Worky's settings** (when VS Code has them) or **Reset to default** goes back to the next source.
 - Unknown day names or a week with no working time at all are errors. The default hours are used then.
@@ -243,7 +248,7 @@ sections. Changes apply right away, with no restart. With the switch off, only t
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-reviews-dark.png">
-  <img src="../images/extras-tab-reviews.png" width="800" alt="The Reviews tab: the switch, then Sidebar with the timer styles, Pop-ups, Schedule and Projects, with made-up repositories">
+  <img src="../images/extras-tab-reviews.png" width="800" alt="The Reviews tab: the switch, then Sidebar with the timer styles, Pop-ups, Schedule with the working hours per day, and Projects, with made-up repositories">
 </picture>
 
 _Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
