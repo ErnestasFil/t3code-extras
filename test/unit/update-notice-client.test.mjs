@@ -155,6 +155,111 @@ test("Markdown subset: headings, bullets, paragraphs, bold, code and links, neve
   assert.deepEqual(parseInline("issue#5 a&#6 C#7"), [{ text: "issue#5 a&#6 C#7" }], "only a lone #number");
 });
 
+// Release bodies as the Release workflow writes them: the changes, then .github/release-notes.md.
+const INSTALL = [
+  "## Install or update",
+  "",
+  "```sh",
+  "curl -fsSL https://github.com/" + REPOSITORY + "/releases/latest/download/install.sh | bash",
+  "```",
+  "",
+  "Then restart T3 Code. macOS with [T3 Code Nightly](https://t3.codes) only. Uninstall, the zip install and details: [README](https://github.com/" +
+    REPOSITORY +
+    "#readme).",
+].join("\n");
+const V062 =
+  "## What's new\n\n- Updates: a restart after a T3 Code update waits, and checks that T3 Code really came back (#32)\n\n" +
+  INSTALL;
+const V050 =
+  "## What's new\n\n- Docs: contributing guide, PR rules and design guidelines (#21)\n- Updates: the re-apply after a T3 update runs at normal priority; a clear restart notice (#20)\n\n" +
+  INSTALL;
+const V010 =
+  "## What's new\n\n- Usage page: numbers per account and custom time ranges.\n- Quick actions: saved prompts sent with one click from the thread panel.\n\n" +
+  INSTALL;
+
+test("only what's new: the Install or update section and all after it are cut", () => {
+  const { parseNotes } = client().internals;
+  const pr = (n) => ({ text: `#${n}`, href: `https://github.com/${REPOSITORY}/pull/${n}` });
+  assert.deepEqual(parseNotes(V062), [
+    {
+      list: [
+        [
+          { text: "Updates: a restart after a T3 Code update waits, and checks that T3 Code really came back (" },
+          pr(32),
+          { text: ")" },
+        ],
+      ],
+    },
+  ]);
+  assert.deepEqual(parseNotes(V050), [
+    {
+      list: [
+        [{ text: "Docs: contributing guide, PR rules and design guidelines (" }, pr(21), { text: ")" }],
+        [
+          { text: "Updates: the re-apply after a T3 update runs at normal priority; a clear restart notice (" },
+          pr(20),
+          { text: ")" },
+        ],
+      ],
+    },
+  ]);
+  assert.deepEqual(parseNotes(V010), [
+    {
+      list: [
+        [{ text: "Usage page: numbers per account and custom time ranges." }],
+        [{ text: "Quick actions: saved prompts sent with one click from the thread panel." }],
+      ],
+    },
+  ]);
+  // Any heading level, any case; also with Windows line ends already made plain by the service.
+  for (const heading of ["# Install or update", "### install or update", "## INSTALL OR UPDATE ##"])
+    assert.deepEqual(
+      parseNotes(`## What's new\n\n- a change\n\n${heading}\n\n- not this\n\n## Later\n\nnor this`),
+      [{ list: [[{ text: "a change" }]] }],
+      heading,
+    );
+  // Without a "What's new" heading, and with other sections before the install one.
+  assert.deepEqual(parseNotes(`- a change\n\n### Fixes\n\n- a fix\n\n${INSTALL}`), [
+    { list: [[{ text: "a change" }]] },
+    { heading: [{ text: "Fixes" }], level: 3 },
+    { list: [[{ text: "a fix" }]] },
+  ]);
+  // An intro before "What's new": the heading is still left out, the dialog's title says it.
+  assert.deepEqual(parseNotes(`A short intro.\n\n## What's new\n\n- a change\n\n${INSTALL}`), [
+    { paragraph: [{ text: "A short intro." }] },
+    { list: [[{ text: "a change" }]] },
+  ]);
+  // Only words like it in a line, not a heading: kept.
+  assert.deepEqual(parseNotes("- Docs: how to install or update"), [
+    { list: [[{ text: "Docs: how to install or update" }]] },
+  ]);
+  // Nothing but the install section: nothing to draw.
+  assert.deepEqual(parseNotes(INSTALL), []);
+  assert.deepEqual(parseNotes(`## What's new\n\n${INSTALL}`), []);
+});
+
+test("the dialog leaves out the install section and says so when nothing else is left", () => {
+  const { WhatsNew, Peek } = client().internals;
+  const notes = [
+    { ...NOTES[0], version: "0.6.2", body: V062 },
+    { ...NOTES[1], version: "0.6.1", body: INSTALL },
+  ];
+  const section = WhatsNew({ s: withNotes({ notes }) });
+  const text = textIn(section);
+  assert.match(text, /What's new in v0\.6\.2/);
+  assert.match(text, /really came back/);
+  assert.doesNotMatch(text, /Install or update|curl|restart T3 Code\. macOS|README/);
+  assert.match(text, /What's new in v0\.6\.1[^]*No notes were written for this release\./);
+  const links = elements(section).filter((e) => e.type === "a");
+  assert.deepEqual(
+    links.map((a) => a.props.href),
+    [`https://github.com/${REPOSITORY}/pull/32`, `https://github.com/${REPOSITORY}/releases/`],
+    "no install links; Full release notes still goes to GitHub",
+  );
+  assert.equal(links.at(-1).props["data-t3code-extras-link"], "all-release-notes");
+  assert.doesNotMatch(textIn(Peek({ s: withNotes({ notes }), tooltip: "x" })), /curl|Install/);
+});
+
 test("links only go to this repository on github.com; others stay text", () => {
   const { parseInline, allowedLink } = client().internals;
   for (const url of [
