@@ -122,6 +122,7 @@ export function createPicker() {
     let counter = 0;
 
     // Picker: { value, options, onChange(value), label, search = true, placeholder, empty,
+    // emptyText (the trigger's text while no option is chosen, e.g. "Add a project…"),
     // invalid, disabled, className, minWidth, defaultOpen, defaultQuery }; any `data-*` or `title`
     // prop goes onto the trigger.
     function Picker(props) {
@@ -134,6 +135,7 @@ export function createPicker() {
         search = true,
         placeholder = "Search…",
         empty = "Nothing found",
+        emptyText = "—",
         invalid = false,
         disabled = false,
         className,
@@ -343,7 +345,7 @@ export function createPicker() {
       if (!listChildren.length) listChildren.push(jsx("div", { className: "t3x-pk-empty", children: empty }, "empty"));
 
       // The trigger's text, its `keep` end in a part of its own.
-      const shownText = chosen ? String(chosen.display ?? chosen.label) : "—";
+      const shownText = chosen ? String(chosen.display ?? chosen.label) : emptyText;
       const keep = chosen?.keep && shownText.endsWith(chosen.keep) ? chosen.keep : "";
       const valueChildren = keep
         ? [

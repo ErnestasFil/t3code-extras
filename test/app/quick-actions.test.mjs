@@ -26,7 +26,9 @@ test(
   "the block's place, the section, the draft store and React DOM are found; the self-test passes",
   skipWithoutApp,
   async () => {
-    const { plan, report } = await buildQuickActionsPatch(source);
+    const { plan, report } = await buildQuickActionsPatch(source, { archive });
+    assert.ok(plan.bindings.useProjects, report.join("\n"));
+    assert.ok(report.includes("projects: a thread shows the all-projects actions and its own project's: ok"));
     assert.ok(plan.bindings.Section && plan.bindings.store && plan.bindings.ReactDOM, JSON.stringify(plan.bindings));
     assert.ok(report.includes("sending: ok"));
   },
@@ -39,7 +41,7 @@ test(
     const { code } = await buildQuickActionsPatch(source);
     assert.match(
       code,
-      /:null,[\w$]+!==`essential`\?\(0,[\w$]+\.jsx\)\(__t3xQuickActions\.Block,\{environmentId:[\w$]+\.environmentId,threadId:[\w$]+\.threadId,draftId:[\w$]+\.draftId\}\):null/,
+      /:null,[\w$]+!==`essential`\?\(0,[\w$]+\.jsx\)\(__t3xQuickActions\.Block,\{environmentId:[\w$]+\.environmentId,threadId:[\w$]+\.threadId,draftId:[\w$]+\.draftId,projectId:[\w$]+\.projectId\}\):null/,
     );
   },
 );
@@ -90,7 +92,7 @@ test("with that section, the block is the panel's own entry handed to T3's sorta
   assert.match(
     code,
     new RegExp(
-      `:null,${SECTION_ID}:[\\w$]+!==\`essential\`\\?\\(0,[\\w$]+\\.jsx\\)\\(__t3xQuickActions\\.Block,\\{environmentId:[\\w$]+\\.environmentId,threadId:[\\w$]+\\.threadId,draftId:[\\w$]+\\.draftId\\}\\):null`,
+      `:null,${SECTION_ID}:[\\w$]+!==\`essential\`\\?\\(0,[\\w$]+\\.jsx\\)\\(__t3xQuickActions\\.Block,\\{environmentId:[\\w$]+\\.environmentId,threadId:[\\w$]+\\.threadId,draftId:[\\w$]+\\.draftId,projectId:[\\w$]+\\.projectId\\}\\):null`,
     ),
   );
   assert.ok(

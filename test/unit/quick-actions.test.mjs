@@ -1,10 +1,18 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createQuickActionsClient } from "../../src/features/quick-actions/client.js";
-import { fakeComposer, fakeDraftStore } from "../../src/features/quick-actions/selftest.mjs";
+import { createQuickActionsEditor } from "../../src/features/quick-actions/editor.js";
+import { createQuickActionsStore } from "../../src/features/quick-actions/store.js";
+import { createPicker } from "../../src/features/settings/picker.js";
+import {
+  fakeComposer,
+  fakeDraftStore,
+  fakeProjects,
+  fakeReact,
+  shownIn,
+} from "../../src/features/quick-actions/selftest.mjs";
 
 const jsx = (type, props, key) => ({ type, props, key });
-const fakeReact = { useSyncExternalStore: (_s, get) => get(), useEffect: () => {}, Component: class {} };
 const flagsWith = (on) => ({ isEnabled: () => on, subscribe: () => () => {} });
 
 let storage;
@@ -18,15 +26,26 @@ beforeEach(() => {
 });
 afterEach(() => delete globalThis.localStorage);
 
-function client({ store = fakeDraftStore(), on = true, Section = function Section() {} } = {}) {
+function client({ store = fakeDraftStore(), on = true, Section = function Section() {}, projects } = {}) {
   return createQuickActionsClient(
-    () => ({ jsx, jsxs: jsx, React: fakeReact, Section, store, ReactDOM: null }),
+    () => ({
+      jsx,
+      jsxs: jsx,
+      React: fakeReact,
+      Section,
+      store,
+      ReactDOM: null,
+      useProjects: projects && (() => projects),
+    }),
     flagsWith(on),
+    createQuickActionsStore(),
+    createQuickActionsEditor(),
+    createPicker(),
   );
 }
 
 test("the default actions are generic and complete", () => {
-  const { DEFAULT_ACTIONS } = client().internals;
+  const { DEFAULT_ACTIONS } = client().internals.store;
   assert.deepEqual(
     DEFAULT_ACTIONS.map((a) => a.label),
     ["Implement", "Review", "Open PR", "Address PR comments"],
@@ -36,17 +55,17 @@ test("the default actions are generic and complete", () => {
 
 test("actions can be added, edited, removed and restored, and survive a restart", () => {
   let c = client();
-  c.internals.saveAction({ id: "custom-1", label: "", prompt: "p" });
-  assert.equal(c.internals.actions().at(-1).label, "Untitled", "an empty name gets a placeholder");
-  c.internals.saveAction({ id: "custom-1", label: "Deploy", prompt: "deploy" });
-  c.internals.removeAction("implement");
+  c.internals.store.saveAction({ id: "custom-1", label: "", prompt: "p" });
+  assert.equal(c.internals.store.actions().at(-1).label, "Untitled", "an empty name gets a placeholder");
+  c.internals.store.saveAction({ id: "custom-1", label: "Deploy", prompt: "deploy" });
+  c.internals.store.removeAction("implement");
   c = client();
   assert.deepEqual(
-    c.internals.actions().map((a) => a.id),
+    c.internals.store.actions().map((a) => a.id),
     ["review", "open-pr", "address-comments", "custom-1"],
   );
-  c.internals.restoreDefaults();
-  assert.equal(client().internals.actions().length, 4);
+  c.internals.store.restoreDefaults();
+  assert.equal(client().internals.store.actions().length, 4);
 });
 
 test("switched off in Settings, the block renders nothing", () => {
@@ -80,7 +99,7 @@ test("clicking an action sends its prompt and shows the result for that thread o
       (r) => r?.props?.["data-t3code-extras-action"] === "implement",
     );
     await implement.props.children[0].props.onClick();
-    const implementPrompt = c.internals.DEFAULT_ACTIONS[0].prompt;
+    const implementPrompt = c.internals.store.DEFAULT_ACTIONS[0].prompt;
     assert.deepEqual(composer.form.submitted, [implementPrompt]);
     assert.deepEqual(c.internals.getState().status["e/t"], { text: "Implement sent", ok: true });
     assert.equal(c.internals.getState().status["e/other"], undefined);
@@ -106,16 +125,16 @@ test("'Restore default actions' shows only after the list was changed", () => {
       .QuickActions({ environmentId: "e", threadId: "t" })
       .props.children.props.children.some((r) => r?.props?.children === "Restore default actions");
   assert.equal(hasRestore(), false);
-  c.internals.removeAction("implement");
+  c.internals.store.removeAction("implement");
   assert.equal(hasRestore(), true);
 });
 
 test("the editor offers Reset only for a changed default action, and Remove for existing ones", () => {
   const c = client();
   const buttonsOf = (editing) => {
-    c.internals.setState({ editing });
-    const dialog = c.internals.Editor();
-    const footer = dialog.props.children.props.children.at(-1);
+    const footer = c.internals
+      .editorComponent()({ editing, projects: null, onChange() {} })
+      .props.children.at(-1);
     const labels = [];
     const collect = (node) => {
       if (!node || typeof node !== "object") return;
@@ -125,7 +144,7 @@ test("the editor offers Reset only for a changed default action, and Remove for 
     collect(footer);
     return labels;
   };
-  const review = c.internals.DEFAULT_ACTIONS.find((a) => a.id === "review");
+  const review = c.internals.store.DEFAULT_ACTIONS.find((a) => a.id === "review");
   assert.deepEqual(buttonsOf({ ...review, isNew: false }), ["Remove", "Reset", "Cancel", "Save"]);
   assert.deepEqual(buttonsOf({ id: "custom-1", label: "Mine", prompt: "x", isNew: false }), [
     "Remove",
@@ -268,4 +287,226 @@ test("in a thread Review reminders locked while its setup script runs, the actio
   } finally {
     delete globalThis.__t3xSetupLockStore;
   }
+});
+
+// ---------------------------------------------------------------- actions of single projects
+const KEY = "t3code-extras:quick-actions:v1";
+const WEB = { key: "repo:github.com/acme/web", name: "acme/web" };
+const MOBILE = { key: "repo:github.com/acme/mobile", name: "acme/mobile" };
+const saveList = (actions) => storage.set(KEY, JSON.stringify({ actions }));
+const savedList = () => JSON.parse(storage.get(KEY)).actions;
+const mine = { id: "review", label: "My review", prompt: "Line one\n  line two  " };
+
+test("a list saved before actions had projects is for all projects, and is written back unchanged", () => {
+  const before = [mine, { id: "custom-1", label: "Deploy", prompt: "deploy" }];
+  saveList(before);
+  const raw = storage.get(KEY);
+  const c = client({ projects: fakeProjects() });
+  assert.deepEqual(shownIn(c, { projectId: "web" }), { actions: ["review", "custom-1"], groups: [] });
+  assert.equal(storage.get(KEY), raw, "reading it writes nothing");
+  c.internals.store.saveAction({ id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] });
+  assert.deepEqual(savedList(), [...before, { id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] }]);
+  // An older build reads { id, label, prompt } of every entry of `actions`.
+  assert.ok(savedList().every((a) => ["id", "label", "prompt"].every((k) => typeof a[k] === "string")));
+});
+
+test("an action can move between all projects and some, in place", () => {
+  const { store } = client({ projects: fakeProjects() }).internals;
+  store.saveAction({ ...store.defaultOf("review"), projects: [WEB, MOBILE] });
+  assert.equal(savedList()[1].id, "review");
+  assert.deepEqual(savedList()[1].projects, [WEB, MOBILE]);
+  store.saveAction({ ...store.defaultOf("review") });
+  assert.equal("projects" in savedList()[1], false);
+});
+
+test("a repository counts as one project whatever the case, its worktree projects and environments", () => {
+  const projects = fakeProjects();
+  projects.push({
+    id: "web",
+    environmentId: "laptop",
+    title: "web",
+    repositoryIdentity: { canonicalKey: "GitHub.com/Acme/Web" },
+  });
+  const c = client({ projects });
+  c.internals.store.saveAction({ id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] });
+  for (const props of [{ projectId: "web" }, { projectId: "web-fix" }, { environmentId: "laptop", projectId: "web" }])
+    assert.deepEqual(shownIn(c, props).groups, ["all", "project"], JSON.stringify(props));
+  assert.deepEqual(shownIn(c, { projectId: "web", threadId: undefined, draftId: "d1" }).groups, ["all", "project"]);
+  assert.equal(c.internals.store.projectEntries(projects).length, 3);
+});
+
+test("a project without a remote keeps its actions when it gets one", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  store.saveAction({ id: "tidy", label: "Tidy", prompt: "t", projects: [{ key: "project:env:notes", name: "notes" }] });
+  projects[3].repositoryIdentity = { canonicalKey: "github.com/acme/notes", displayName: "acme/notes" };
+  assert.deepEqual(shownIn(client({ projects }), { projectId: "notes" }).actions.at(-1), "tidy");
+  assert.deepEqual(store.projectsOf(store.actions().at(-1), store.projectEntries(projects)), [
+    { key: "repo:github.com/acme/notes", name: "acme/notes", known: true },
+  ]);
+});
+
+test("actions of a project T3 no longer has, or without a usable project, show nowhere but stay listed", () => {
+  const gone = { key: "repo:github.com/acme/old", name: "acme/old" };
+  saveList([mine, { ...mine, id: "a", projects: [gone] }, { ...mine, id: "b", projects: [{ key: 1 }] }]);
+  const c = client({ projects: fakeProjects() });
+  assert.deepEqual(shownIn(c, { projectId: "web" }).actions, ["review"]);
+  const groups = c.internals.store.grouped(c.internals.store.projectEntries(fakeProjects()));
+  assert.deepEqual(
+    groups.projects.map((p) => [p.name, p.known, p.actions.map((a) => a.id)]),
+    [["acme/old", false, ["a"]]],
+  );
+  assert.deepEqual(
+    groups.nowhere.map((a) => a.id),
+    ["b"],
+  );
+});
+
+test("Restore default actions replaces only the all-projects ones, and says what it removes", () => {
+  const { store } = client({ projects: fakeProjects() }).internals;
+  assert.equal(store.globalsChanged(), false);
+  store.saveAction({ id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] });
+  assert.equal(store.globalsChanged(), false, "a project's action is no reason to restore");
+  store.saveAction({ ...mine, projects: [MOBILE] }); // a default moved to one project
+  store.saveAction({ id: "custom-1", label: "Deploy", prompt: "deploy" });
+  assert.equal(store.globalsChanged(), true);
+  let question;
+  globalThis.confirm = (text) => ((question = text), false);
+  try {
+    assert.equal(store.askToRestore(), false);
+    assert.match(question, /removes "Deploy"/);
+    assert.match(question, /single projects stay/);
+    assert.ok(store.actions().some((a) => a.id === "custom-1"));
+    globalThis.confirm = () => true;
+    assert.equal(store.askToRestore(), true);
+  } finally {
+    delete globalThis.confirm;
+  }
+  const after = store.actions();
+  assert.deepEqual(after.slice(0, 4), store.DEFAULT_ACTIONS);
+  assert.deepEqual(after.slice(4), [
+    { ...mine, id: "review-1", projects: [MOBILE] },
+    { id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] },
+  ]);
+  assert.equal(new Set(after.map((a) => a.id)).size, after.length);
+});
+
+test("other windows and chunks follow a change, and a change starts from what another window saved", () => {
+  const target = new EventTarget();
+  globalThis.window = target;
+  try {
+    const [panel, settings] = [createQuickActionsStore(), createQuickActionsStore()];
+    let heard = 0;
+    panel.actions();
+    panel.subscribe(() => heard++);
+    settings.saveAction({ id: "custom-1", label: "Deploy", prompt: "d" });
+    assert.equal(heard, 1);
+    assert.equal(panel.actions().at(-1).id, "custom-1");
+    // Another window saved: its storage event has not arrived yet.
+    saveList([{ id: "x", label: "X", prompt: "x" }]);
+    panel.saveAction({ id: "y", label: "Y", prompt: "y" });
+    assert.deepEqual(
+      savedList().map((a) => a.id),
+      ["x", "y"],
+    );
+    saveList([mine]);
+    target.dispatchEvent(Object.assign(new Event("storage"), { key: KEY }));
+    assert.deepEqual(settings.actions(), [mine]);
+    assert.equal(settings.get(), settings.get(), "the same value until something changes");
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("when saving fails, the change still applies in this window", () => {
+  const warn = console.warn;
+  console.warn = () => {};
+  globalThis.localStorage.setItem = () => {
+    throw new Error("full");
+  };
+  try {
+    const store = createQuickActionsStore();
+    store.saveAction(mine);
+    store.saveAction({ id: "b", label: "B", prompt: "b" });
+    assert.equal(store.actions().length, 5);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("the dialog: scope, projects and the note on where the action applies", () => {
+  const projects = fakeProjects();
+  projects.push({ id: "scratch", environmentId: "env", title: "Scratch", isScratch: true });
+  const c = client({ projects });
+  c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId: "web" });
+  const find = (node, test, out = []) => {
+    if (Array.isArray(node)) node.forEach((n) => find(n, test, out));
+    else if (node && typeof node === "object" && node.props) {
+      if (test(node)) out.push(node);
+      find(node.props.children, test, out);
+    }
+    return out;
+  };
+  let editing;
+  const render = () => c.internals.editorComponent()({ editing, projects, onChange: (next) => (editing = next) });
+  const view = () => {
+    const dialog = render();
+    const [all, selected] = find(dialog, (n) => n.props.role === "radio").map((n) => n.props);
+    return {
+      all,
+      selected,
+      note: find(dialog, (n) => "data-t3code-extras-scope-note" in n.props)[0].props.children,
+      chips: find(dialog, (n) => n.props["data-t3code-extras-chosen-project"]),
+      picker: find(dialog, (n) => n.type?.name === "Picker")[0]?.props,
+      submit: find(dialog, (n) => n.type === "button" && ["Add", "Save"].includes(n.props.children))[0].props,
+    };
+  };
+
+  // New: all projects at first; "Selected projects" starts with the thread's project.
+  const block = c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId: "web-fix" });
+  block.props.children.props.children.find((n) => n?.props?.children === "+ Add action").props.onClick();
+  editing = { ...c.internals.getState().editing, label: "Migrate", prompt: "run migrations" };
+  assert.equal(view().all["aria-checked"], true);
+  assert.match(view().note, /Shown in every project/);
+  view().selected.onClick();
+  assert.match(view().note, /Shown only in acme\/web threads/);
+  assert.deepEqual(
+    view().picker.options.map((o) => o.label),
+    ["acme/mobile", "notes"],
+    "the others, not scratch",
+  );
+  view().picker.onChange(MOBILE.key);
+  assert.match(view().note, /acme\/web and acme\/mobile threads/);
+  // To all projects and back: the choice is kept.
+  view().all.onClick();
+  view().selected.onClick();
+  assert.equal(view().chips.length, 2);
+  for (const chip of [0, 0]) view().chips[chip].props.children[1].props.onClick();
+  assert.match(view().note, /Choose at least one project/);
+  assert.equal(view().submit.disabled, true);
+  view().picker.onChange(WEB.key);
+  view().submit.onClick();
+  assert.equal(editing, null);
+  const saved = savedList().at(-1);
+  assert.deepEqual(saved, { id: saved.id, label: "Migrate", prompt: "run migrations", projects: [WEB] });
+
+  // An all-projects action says that a change applies everywhere, and what moving it does.
+  editing = { ...c.internals.store.defaultOf("review"), isNew: false, suggested: WEB.key };
+  assert.match(view().note, /Used in every project: your changes apply everywhere/);
+  view().selected.onClick();
+  assert.match(view().note, /no longer get it/);
+  editing = { ...saved, isNew: false };
+  view().all.onClick();
+  assert.match(view().note, /will show in every project/);
+});
+
+test("without T3's projects only all projects can be chosen, but a project's action stays one", () => {
+  const c = client();
+  saveList([{ ...mine, projects: [WEB] }]);
+  assert.deepEqual(shownIn(c, { projectId: "web" }).actions, []);
+  let editing = { ...c.internals.store.actions()[0], isNew: false };
+  const Editor = c.internals.editorComponent();
+  const buttons = Editor({ editing, projects: null, onChange: (next) => (editing = next) }).props.children.at(-1);
+  buttons.props.children.at(-1).props.onClick();
+  assert.deepEqual(savedList(), [{ ...mine, projects: [WEB] }]);
 });

@@ -1,0 +1,249 @@
+// The saved quick actions and the projects they belong to, shared by the thread panel (client.js)
+// and Settings > T3 Code Extras (settings/client.js). Injected with Function.prototype.toString, so
+// it must stay self-contained.
+//
+// Saved in localStorage under STORAGE_KEY: { actions: [{ id, label, prompt, projects? }] }, or
+// nothing while the defaults are used. An action without `projects` is for all projects: that is
+// what every list saved before actions had projects holds, so those need no migration. `projects`,
+// [{ key, name }], limits it to those projects; older builds ignore it and still read the list.
+//
+// A project's key is its repository ("repo:github.com/owner/name"), so worktree projects and several
+// T3 projects of one repository count as one, as in Review reminders. A project without a git remote
+// is its T3 project ("project:<environment>:<id>"). `name` is what the project was called when the
+// action was saved, so its actions can still be listed once T3 no longer has the project.
+//
+// A change is announced to the other patched chunks with a window event and reaches other windows
+// through the "storage" event.
+export function createQuickActionsStore() {
+  const STORAGE_KEY = "t3code-extras:quick-actions:v1";
+  const CHANGE_EVENT = "t3code-extras:quick-actions:changed";
+  const DEFAULT_ACTIONS = [
+    {
+      id: "implement",
+      label: "Implement",
+      prompt:
+        "Read the task and anything linked to it (issue, comments, earlier messages in this thread). Make a plan, then implement it the way the rest of this codebase is written: same structure, naming and style, using the project's own scripts and tools. Keep the change focused on this task. Run the relevant checks before you finish, then summarize what you changed and anything left open.",
+    },
+    {
+      id: "review",
+      label: "Review",
+      prompt:
+        "Review the changes on this branch like a careful senior reviewer: correctness, edge cases, security, tests, and whether it fits how the rest of the codebase is written. Do not change any files. List your findings by severity, each with the file and line and a suggested fix.",
+    },
+    {
+      id: "open-pr",
+      label: "Open PR",
+      prompt:
+        "Commit the changes that belong to this task with a clear message in this repository's commit style, push the branch, and open a pull request that follows the repository's PR template. Leave out unrelated files. Reply with the PR link.",
+    },
+    {
+      id: "address-comments",
+      label: "Address PR comments",
+      prompt:
+        "Read the open review comments on this branch's pull request. Fix the ones that are right, then reply to each comment saying what changed, or why it was not changed. Commit and push, and reply here with a short summary.",
+    },
+  ];
+
+  // ---------------------------------------------------------------- the saved list
+  const cleanProjects = (value) =>
+    value
+      .filter((p) => p && typeof p.key === "string" && p.key !== "")
+      .map((p) => ({ key: p.key, name: typeof p.name === "string" && p.name ? p.name : p.key.replace(/^\w+:/, "") }));
+  const isAction = (a) => a && typeof a.id === "string" && typeof a.label === "string" && typeof a.prompt === "string";
+  const cleanAction = ({ id, label, prompt, projects }) => ({
+    id,
+    label,
+    prompt,
+    // A list with no usable project stays a project's action: it must not appear everywhere.
+    ...(Array.isArray(projects) ? { projects: cleanProjects(projects) } : {}),
+  });
+
+  let cached; // the saved list, null for the defaults, undefined when not read yet
+  let unsaved = false; // the last write failed: this window's list is the newest
+  const listeners = new Set();
+
+  function read() {
+    if (cached === undefined) {
+      let saved = null;
+      try {
+        saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "null");
+      } catch {
+        // unreadable: show the defaults
+      }
+      cached = Array.isArray(saved?.actions) ? saved.actions.filter(isAction).map(cleanAction) : null;
+    }
+    return cached;
+  }
+
+  function changed() {
+    if (!unsaved) cached = undefined;
+    for (const listener of [...listeners]) listener();
+  }
+  globalThis.window?.addEventListener?.(CHANGE_EVENT, changed);
+  globalThis.window?.addEventListener?.("storage", (event) => {
+    if (event.key !== STORAGE_KEY && event.key !== null) return;
+    unsaved = false;
+    changed();
+  });
+
+  function write(next) {
+    cached = next;
+    try {
+      if (next === null) globalThis.localStorage?.removeItem(STORAGE_KEY);
+      else globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ actions: next }));
+      unsaved = false;
+    } catch (error) {
+      unsaved = true;
+      console.warn("[t3code-extras quick actions] could not save the actions", error);
+    }
+    const win = globalThis.window;
+    if (typeof win?.dispatchEvent === "function" && typeof globalThis.Event === "function")
+      win.dispatchEvent(new globalThis.Event(CHANGE_EVENT));
+    else changed();
+  }
+
+  const actions = () => read() ?? DEFAULT_ACTIONS;
+  // For a change: what is saved now, which another window may have changed a moment ago.
+  const latest = () => {
+    if (!unsaved) cached = undefined;
+    return [...actions()];
+  };
+  const defaultOf = (id) => DEFAULT_ACTIONS.find((a) => a.id === id);
+  const isGlobal = (action) => !Array.isArray(action.projects);
+
+  // Adds the action, or replaces the one with the same id.
+  function saveAction({ id, label, prompt, projects }) {
+    const list = latest();
+    const action = cleanAction({ id, label: label.trim() || "Untitled", prompt, projects });
+    const index = list.findIndex((a) => a.id === id);
+    if (index < 0) list.push(action);
+    else list[index] = action;
+    write(list);
+  }
+
+  const removeAction = (id) => write(latest().filter((a) => a.id !== id));
+
+  // The all-projects actions become the defaults; those of projects stay as they are. A default
+  // moved to a project comes back for all projects, so the project's one gets an id of its own.
+  function restoreDefaults() {
+    const own = latest().filter((a) => !isGlobal(a));
+    const taken = new Set([...DEFAULT_ACTIONS, ...own].map((a) => a.id));
+    const kept = own.map((action) => {
+      if (!defaultOf(action.id)) return action;
+      let n = 1;
+      while (taken.has(`${action.id}-${n}`)) n++;
+      taken.add(`${action.id}-${n}`);
+      return { ...action, id: `${action.id}-${n}` };
+    });
+    write(kept.length ? [...DEFAULT_ACTIONS, ...kept] : null);
+  }
+
+  // Would restoring change anything?
+  function globalsChanged() {
+    const globals = actions().filter(isGlobal);
+    return (
+      globals.length !== DEFAULT_ACTIONS.length ||
+      globals.some((a, i) => ["id", "label", "prompt"].some((key) => a[key] !== DEFAULT_ACTIONS[i][key]))
+    );
+  }
+
+  // Asks, then restores. True when it did.
+  function askToRestore() {
+    const list = actions();
+    const own = list.filter((a) => isGlobal(a) && !defaultOf(a.id)).map((a) => `"${a.label}"`);
+    const question = [
+      'Replace the "All projects" actions with the default ones?',
+      own.length ? `This removes ${own.join(", ")}.` : null,
+      list.some((a) => !isGlobal(a)) ? "Actions of single projects stay as they are." : null,
+    ];
+    if (globalThis.confirm?.(question.filter(Boolean).join("\n\n")) === false) return false;
+    restoreDefaults();
+    return true;
+  }
+
+  // ---------------------------------------------------------------- projects
+  const repositoryKey = (project) => {
+    const key = project?.repositoryIdentity?.canonicalKey;
+    return typeof key === "string" && key ? `repo:${key.toLowerCase()}` : null;
+  };
+  const ownKey = (project) => `project:${project.environmentId ?? ""}:${project.id}`;
+
+  // T3's projects, one entry per repository (or per project without one): { key, name, titles,
+  // keys, usable }. keys: every key that means this entry (an action saved before the project got a
+  // remote has its project key). usable: false for archived and scratch projects only.
+  function projectEntries(projects) {
+    const byKey = new Map();
+    for (const project of Array.isArray(projects) ? projects : []) {
+      if (typeof project?.id !== "string") continue;
+      const repository = repositoryKey(project);
+      const key = repository ?? ownKey(project);
+      const title = project.title || project.name || project.id;
+      const identity = project.repositoryIdentity;
+      const name = repository ? identity.displayName || identity.canonicalKey.split("/").slice(1).join("/") : title;
+      const entry = byKey.get(key) ?? { key, name: name || title, titles: [], keys: new Set([key]), usable: false };
+      entry.keys.add(ownKey(project));
+      if (!entry.titles.includes(title)) entry.titles.push(title);
+      if (!project.archivedAt && !project.deletedAt && !project.isScratch) entry.usable = true;
+      byKey.set(key, entry);
+    }
+    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+  }
+
+  // The entry of a thread's (or draft's) project, or null when it has none T3 knows.
+  const entryOf = (entries, environmentId, projectId) =>
+    projectId ? (entries.find((e) => e.keys.has(ownKey({ environmentId, id: projectId }))) ?? null) : null;
+  const isIn = (action, entry) =>
+    Boolean(entry) && !isGlobal(action) && action.projects.some((p) => entry.keys.has(p.key));
+
+  // An action's projects as they are called now: [{ key, name, known }]. known: T3 has it.
+  function projectsOf(action, entries) {
+    const out = new Map();
+    for (const saved of action.projects ?? []) {
+      const entry = entries.find((e) => e.keys.has(saved.key));
+      const key = entry?.key ?? saved.key;
+      if (!out.has(key)) out.set(key, { key, name: entry?.name ?? saved.name, known: Boolean(entry) });
+    }
+    return [...out.values()];
+  }
+
+  // Every action by where it shows: { global: [action], projects: [{ key, name, known, actions }],
+  // nowhere: [action] }. An action of two projects is in both; `nowhere` has no project left.
+  function grouped(entries) {
+    const list = actions();
+    const groups = new Map();
+    for (const action of list)
+      for (const project of isGlobal(action) ? [] : projectsOf(action, entries)) {
+        if (!groups.has(project.key)) groups.set(project.key, { ...project, actions: [] });
+        groups.get(project.key).actions.push(action);
+      }
+    return {
+      global: list.filter(isGlobal),
+      projects: [...groups.values()].sort((a, b) => b.known - a.known || a.name.localeCompare(b.name)),
+      nowhere: list.filter((a) => !isGlobal(a) && a.projects.length === 0),
+    };
+  }
+
+  return {
+    STORAGE_KEY,
+    DEFAULT_ACTIONS,
+    // For React's useSyncExternalStore: the same value until something changes.
+    get: read,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    actions,
+    defaultOf,
+    isGlobal,
+    saveAction,
+    removeAction,
+    restoreDefaults,
+    globalsChanged,
+    askToRestore,
+    projectEntries,
+    entryOf,
+    isIn,
+    projectsOf,
+    grouped,
+  };
+}
