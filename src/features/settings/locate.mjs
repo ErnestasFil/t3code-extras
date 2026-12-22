@@ -226,6 +226,7 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource, conf
     getter("scopedSwitch", String(bindings.scopedSwitch)),
     getter("PageWrapper", bindings.PageWrapper ?? "null"),
     getter("useNavigate", bindings.useNavigate ?? "null"),
+    getter("useProjects", bindings.useProjects ?? "null"),
   ].join(",");
   const extras = extraSources.map((source) => `,(${source})()`).join("");
   return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)}${extras});\n`;

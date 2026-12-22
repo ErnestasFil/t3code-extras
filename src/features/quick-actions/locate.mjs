@@ -81,6 +81,16 @@ function reachesSortableList(ancestors) {
   return found;
 }
 
+function usesMember(fn, object, property) {
+  let found = false;
+  walk.simple(fn, {
+    MemberExpression(node) {
+      if (isMember(node, property) && isIdentifier(node.object, object)) found = true;
+    },
+  });
+  return found;
+}
+
 // `ownSection`: give the block its own entry in the panel's sections (only when T3's list of
 // sections has SECTION_ID, see the header).
 export function planQuickActions(source, { ownSection = false } = {}) {
@@ -208,7 +218,11 @@ export function planQuickActions(source, { ownSection = false } = {}) {
   // request, changes) or a short window would hide the block with it; it shows in "compact" too.
   const shown = inSectionEntry ? `${full.layout}!==\`essential\`` : full.check;
   const ownerDraft = owner ? `,draftId:${owner}.draftId` : "";
-  const element = `(0,${bindings.jsx}.jsx)(${CLIENT}.Block,{environmentId:${text(environmentId.value)},threadId:${text(threadId.value)}${ownerDraft}})`;
+  // The thread's (or draft's) project, for the actions of single projects; not passed when the
+  // panel doesn't use it (then only the all-projects actions show).
+  const hasProject = owner !== null && usesMember(ancestors.findLast(isFunction), owner, "projectId");
+  const ownerProject = hasProject ? `,projectId:${owner}.projectId` : "";
+  const element = `(0,${bindings.jsx}.jsx)(${CLIENT}.Block,{environmentId:${text(environmentId.value)},threadId:${text(threadId.value)}${ownerDraft}${ownerProject}})`;
   // Also shown for new (draft) threads, unlike Automations.
   const block = `${shown}?${element}:null`;
   // In the sections object the entry stays null where the block doesn't show: T3 Code keeps only
@@ -229,11 +243,14 @@ export function planQuickActions(source, { ownSection = false } = {}) {
           { start: condition.end, end: condition.end, text: `,${block}]}):null` },
         ]
       : [{ start: condition.end, end: condition.end, text: `,${block}` }];
-  return { edits, bindings, automations: automationsName, sortable, ownSection };
+  return { edits, bindings, automations: automationsName, sortable, ownSection, hasProject };
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
-export function clientPrelude(bindings, { quickActionsClientSource, featureFlagsSource }) {
+export function clientPrelude(
+  bindings,
+  { quickActionsClientSource, featureFlagsSource, storeSource, editorSource, pickerSource },
+) {
   const getter = (key, expression) => `get ${key}(){return ${expression ?? "null"}}`;
   const page = [
     getter("jsx", `${bindings.jsx}.jsx`),
@@ -242,8 +259,9 @@ export function clientPrelude(bindings, { quickActionsClientSource, featureFlags
     getter("Section", bindings.Section),
     getter("store", bindings.store),
     getter("ReactDOM", bindings.ReactDOM),
+    getter("useProjects", bindings.useProjects),
   ].join(",");
-  return `\nvar ${CLIENT}=(${quickActionsClientSource})(()=>({${page}}),(${featureFlagsSource})());\n`;
+  return `\nvar ${CLIENT}=(${quickActionsClientSource})(()=>({${page}}),(${featureFlagsSource})(),(${storeSource})(),(${editorSource})(),(${pickerSource})());\n`;
 }
 
 // T3 Code's list of thread panel sections (since 0.1.14, in its own small chunk), the one place

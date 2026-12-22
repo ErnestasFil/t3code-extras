@@ -8,79 +8,33 @@
 // handler runs with all its checks (permissions, queueing while a turn runs, ...). Only when T3
 // clears the composer does the action count as sent; otherwise the prompt stays in the composer.
 //
-// Actions are kept in localStorage (shared by all windows, kept across app updates). Until the
-// user changes the list, the defaults below are shown.
-export function createQuickActionsClient(getPage, flags) {
+// The actions are kept by `store` (store.js); `editor` (editor.js) is the dialog that changes them,
+// with the searchable picker of settings/picker.js. A thread shows the all-projects actions, then those
+// of its own project. When this T3 Code build's list of projects wasn't found (no page.useProjects), or the
+// thread's project isn't known, only the all-projects ones show.
+export function createQuickActionsClient(getPage, flags, store, editor, picker) {
   const FEATURE = "quick-actions";
-  const STORAGE_KEY = "t3code-extras:quick-actions:v1";
-  const DEFAULT_ACTIONS = [
-    {
-      id: "implement",
-      label: "Implement",
-      prompt:
-        "Read the task and anything linked to it (issue, comments, earlier messages in this thread). Make a plan, then implement it the way the rest of this codebase is written: same structure, naming and style, using the project's own scripts and tools. Keep the change focused on this task. Run the relevant checks before you finish, then summarize what you changed and anything left open.",
-    },
-    {
-      id: "review",
-      label: "Review",
-      prompt:
-        "Review the changes on this branch like a careful senior reviewer: correctness, edge cases, security, tests, and whether it fits how the rest of the codebase is written. Do not change any files. List your findings by severity, each with the file and line and a suggested fix.",
-    },
-    {
-      id: "open-pr",
-      label: "Open PR",
-      prompt:
-        "Commit the changes that belong to this task with a clear message in this repository's commit style, push the branch, and open a pull request that follows the repository's PR template. Leave out unrelated files. Reply with the PR link.",
-    },
-    {
-      id: "address-comments",
-      label: "Address PR comments",
-      prompt:
-        "Read the open review comments on this branch's pull request. Fix the ones that are right, then reply to each comment saying what changed, or why it was not changed. Commit and push, and reply here with a short summary.",
-    },
-  ];
 
   let page = null;
   const bindings = () => (page ??= getPage());
 
-  // ---------------------------------------------------------------- saved actions
-  const isAction = (a) => a && typeof a.id === "string" && typeof a.label === "string" && typeof a.prompt === "string";
-  let state = null; // { actions: [...] | null (= defaults), editing, status: { [threadKey]: ... } }
+  // ---------------------------------------------------------------- state
+  let state = { editing: null, status: {} }; // editing: the dialog's action; status: { [threadKey]: ... }
   const listeners = new Set();
-
-  function getState() {
-    if (state === null) {
-      let saved = null;
-      try {
-        saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "null");
-      } catch {
-        // unreadable: show the defaults
-      }
-      const actions = Array.isArray(saved?.actions)
-        ? saved.actions.filter(isAction).map(({ id, label, prompt }) => ({ id, label, prompt }))
-        : null;
-      state = { actions, editing: null, status: {} };
-    }
-    return state;
-  }
-
+  const getState = () => state;
   function setState(changes) {
-    state = { ...getState(), ...changes };
-    if ("actions" in changes)
-      try {
-        if (state.actions === null) globalThis.localStorage?.removeItem(STORAGE_KEY);
-        else globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ actions: state.actions }));
-      } catch (error) {
-        console.warn("[t3code-extras quick actions] could not save the actions", error);
-      }
+    state = { ...state, ...changes };
     for (const listener of [...listeners]) listener();
   }
-
   const subscribe = (listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  const useQuickActionsState = () => bindings().React.useSyncExternalStore(subscribe, getState, getState);
+  const useQuickActionsState = () => {
+    const { React } = bindings();
+    React.useSyncExternalStore(store.subscribe, store.get, store.get);
+    return React.useSyncExternalStore(subscribe, getState, getState);
+  };
   const useFlag = () =>
     bindings().React.useSyncExternalStore(
       flags.subscribe,
@@ -102,22 +56,6 @@ export function createQuickActionsClient(getPage, flags) {
       return false;
     }
   };
-
-  const actions = () => getState().actions ?? DEFAULT_ACTIONS;
-  const defaultOf = (id) => DEFAULT_ACTIONS.find((a) => a.id === id);
-
-  // Adds the action, or replaces the one with the same id.
-  function saveAction({ id, label, prompt }) {
-    const list = [...actions()];
-    const action = { id, label: label.trim() || "Untitled", prompt };
-    const index = list.findIndex((a) => a.id === id);
-    if (index < 0) list.push(action);
-    else list[index] = action;
-    setState({ actions: list });
-  }
-
-  const removeAction = (id) => setState({ actions: actions().filter((a) => a.id !== id) });
-  const restoreDefaults = () => setState({ actions: null });
 
   // ---------------------------------------------------------------- sending
   const normalize = (text) =>
@@ -160,8 +98,8 @@ export function createQuickActionsClient(getPage, flags) {
     } = {},
   ) {
     const wait = (ms) => new Promise((resolve) => setTimer(resolve, ms));
-    const store = bindings().store;
-    const draft = store.getState().getComposerDraft(target);
+    const drafts = bindings().store;
+    const draft = drafts.getState().getComposerDraft(target);
     if (normalize(draft?.prompt) !== "" || hasAttachments(draft))
       return { sent: false, reason: "the composer has a draft; send or clear it first" };
 
@@ -170,7 +108,7 @@ export function createQuickActionsClient(getPage, flags) {
     // mentions as chips and styles markdown); instead, the target composer is the one form whose
     // text box changes from empty, and its text must be the same on two looks in a row.
     const before = new Map(composerForms(doc).map((f) => [f, shownText(f)]));
-    store.getState().setPrompt(target, text);
+    drafts.getState().setPrompt(target, text);
     let form = null;
     let previous = null;
     for (let waited = 0; waited < showTimeout && form === null; waited += 50) {
@@ -185,7 +123,7 @@ export function createQuickActionsClient(getPage, flags) {
     if (form === null) {
       // The composer was empty before, so taking the prompt out again can't remove anything the
       // user typed (if they had, the draft would no longer be exactly the prompt).
-      if (store.getState().getComposerDraft(target)?.prompt === text) store.getState().setPrompt(target, "");
+      if (drafts.getState().getComposerDraft(target)?.prompt === text) drafts.getState().setPrompt(target, "");
       return { sent: false, reason: "the composer did not show the prompt" };
     }
     await wait(50);
@@ -202,7 +140,7 @@ export function createQuickActionsClient(getPage, flags) {
     }
 
     for (let waited = 0; waited < sendTimeout; waited += 100) {
-      if ((store.getState().getComposerDraft(target)?.prompt ?? "") !== text) return { sent: true };
+      if ((drafts.getState().getComposerDraft(target)?.prompt ?? "") !== text) return { sent: true };
       await wait(100);
     }
     // T3 may still send it (e.g. after uploads), so the composer is left exactly as it is.
@@ -246,9 +184,19 @@ export function createQuickActionsClient(getPage, flags) {
       children: bindings().jsx("path", { d: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" }),
     });
 
-  function QuickActions({ environmentId, threadId, draftId }) {
-    const { jsx, jsxs, Section } = bindings();
+  let Editor = null;
+  const editorComponent = () =>
+    (Editor ??= editor.make({
+      getBindings: bindings,
+      store,
+      Picker: { Component: picker.make(bindings), CSS: picker.CSS },
+    }));
+
+  function QuickActions({ environmentId, threadId, draftId, projectId }) {
+    const { jsx, jsxs, Section, useProjects } = bindings();
     const current = useQuickActionsState();
+    const projects = typeof useProjects === "function" ? useProjects() : null;
+    const project = store.entryOf(store.projectEntries(projects), environmentId, projectId);
     const locked = useSetupLocked(threadId, draftId);
     const target = draftId ? draftId : environmentId && threadId ? { environmentId, threadId } : null;
     const threadKey = draftId ?? `${environmentId}/${threadId}`;
@@ -275,11 +223,14 @@ export function createQuickActionsClient(getPage, flags) {
         });
       else setStatus({ text: `${action.label} not sent: ${result.reason}.` });
     };
-    const edit = (action) => setState({ editing: { ...action, isNew: false } });
+    // `suggested`: what "Selected projects" starts with.
+    const suggested = project?.key;
+    const edit = (action) => setState({ editing: { ...action, isNew: false, suggested } });
+    // A new action is for all projects unless another choice is made, as actions always were.
     const add = () =>
-      setState({ editing: { id: `custom-${Date.now().toString(36)}`, label: "", prompt: "", isNew: true } });
+      setState({ editing: { id: `custom-${Date.now().toString(36)}`, label: "", prompt: "", isNew: true, suggested } });
 
-    const rows = actions().map((action) =>
+    const row = (action) =>
       jsxs(
         "div",
         {
@@ -301,7 +252,7 @@ export function createQuickActionsClient(getPage, flags) {
               type: "button",
               onClick: () => edit(action),
               "aria-label": `Edit "${action.label}"`,
-              title: "Edit",
+              title: store.isGlobal(action) ? "Edit (used in every project)" : "Edit",
               className:
                 "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
               children: pencilIcon(),
@@ -309,8 +260,33 @@ export function createQuickActionsClient(getPage, flags) {
           ],
         },
         action.id,
-      ),
-    );
+      );
+    const all = store.actions().filter(store.isGlobal);
+    const own = store.actions().filter((action) => store.isIn(action, project));
+    // With a line after the text, like T3's separators; only when the project has its own actions.
+    const heading = (text, scope) =>
+      jsxs(
+        "div",
+        {
+          className: "flex items-center gap-1.5 px-2.5 pt-2 text-2xs text-muted-foreground",
+          "data-t3code-extras-action-group": scope,
+          children: [
+            jsx("span", { className: "truncate", title: text, children: text }),
+            jsx("span", {
+              "aria-hidden": true,
+              style: { flex: "1 0 12px", height: 1, background: "var(--border)" },
+            }),
+          ],
+        },
+        `group:${scope}`,
+      );
+    const rows = own.length
+      ? [
+          ...(all.length ? [heading("All projects", "all"), ...all.map(row)] : []),
+          heading(`Only ${project.name}`, "project"),
+          ...own.map(row),
+        ]
+      : all.map(row);
     const body = jsxs("div", {
       className: "flex flex-col",
       children: [
@@ -323,13 +299,12 @@ export function createQuickActionsClient(getPage, flags) {
             "rounded-lg px-2.5 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground",
           children: "+ Add action",
         }),
-        // Only once the list was changed: brings back removed or edited default actions.
-        current.actions !== null
+        // Only once the all-projects actions were changed; those of projects are never touched.
+        store.globalsChanged()
           ? jsx("button", {
               type: "button",
-              onClick: () =>
-                globalThis.confirm?.("Replace your quick actions with the default ones?") !== false &&
-                restoreDefaults(),
+              onClick: () => store.askToRestore(),
+              title: "Only the actions for all projects; those of single projects stay",
               className:
                 "rounded-lg px-2.5 py-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
               children: "Restore default actions",
@@ -342,7 +317,9 @@ export function createQuickActionsClient(getPage, flags) {
               children: status.text,
             })
           : null,
-        current.editing ? jsx(Editor, {}) : null,
+        current.editing
+          ? jsx(editorComponent(), { editing: current.editing, projects, onChange: (editing) => setState({ editing }) })
+          : null,
       ],
     });
     // T3 Code picks the panel's layout (full, compact, essential) from its measured height, leaving
@@ -369,150 +346,12 @@ export function createQuickActionsClient(getPage, flags) {
     });
   }
 
-  // Editing dialog: name and prompt; Remove for existing actions, Reset for changed defaults.
-  // Rendered into document.body (a portal) so the panel's layout can't clip it.
-  function Editor() {
-    const { React, jsx, jsxs, ReactDOM } = bindings();
-    const { editing } = useQuickActionsState();
-    React.useEffect(() => {
-      const onKeyDown = (event) => {
-        if (event.key !== "Escape") return;
-        event.stopPropagation();
-        setState({ editing: null });
-      };
-      globalThis.window?.addEventListener("keydown", onKeyDown, true);
-      return () => globalThis.window?.removeEventListener("keydown", onKeyDown, true);
-    }, []);
-    if (!editing) return null;
-
-    const update = (changes) => setState({ editing: { ...editing, ...changes } });
-    const close = () => setState({ editing: null });
-    const canSave = editing.label.trim() !== "" && editing.prompt.trim() !== "";
-    const save = () => {
-      if (!canSave) return;
-      saveAction(editing);
-      close();
-    };
-    const original = defaultOf(editing.id);
-    const button = (label, onClick, { primary = false, disabled = false } = {}) =>
-      jsx("button", {
-        type: "button",
-        onClick,
-        disabled,
-        className: `rounded-md border border-border px-3 py-1 text-sm ${primary ? "bg-foreground text-background" : "text-foreground"}`,
-        style: disabled ? { opacity: 0.5 } : undefined,
-        children: label,
-      });
-    const saveOnCmdEnter = (event) => (event.metaKey || event.ctrlKey) && event.key === "Enter" && save();
-    const secondary = editing.isNew
-      ? jsx("span", {})
-      : jsxs("div", {
-          className: "flex gap-2",
-          children: [
-            button("Remove", () => {
-              if (globalThis.confirm?.(`Remove the "${editing.label}" quick action?`) === false) return;
-              removeAction(editing.id);
-              close();
-            }),
-            original
-              ? button("Reset", () => update({ label: original.label, prompt: original.prompt }), {
-                  disabled: editing.label === original.label && editing.prompt === original.prompt,
-                })
-              : null,
-          ],
-        });
-
-    const portal = typeof ReactDOM?.createPortal === "function" && globalThis.document?.body;
-    const dialog = jsx("div", {
-      role: "dialog",
-      "aria-modal": "true",
-      "aria-label": editing.isNew ? "New quick action" : "Edit quick action",
-      style: portal
-        ? {
-            position: "fixed",
-            inset: 0,
-            zIndex: 1000,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            background: "rgba(0,0,0,0.45)",
-          }
-        : { marginTop: 8 },
-      onMouseDown: (event) => event.target === event.currentTarget && close(),
-      children: jsxs("div", {
-        className: "flex flex-col gap-3 rounded-xl border border-border/50 p-4 text-sm shadow-lg",
-        style: {
-          width: portal ? "min(680px, 92vw)" : undefined,
-          background: "var(--popover, var(--background))",
-          color: "var(--foreground)",
-        },
-        children: [
-          jsx("div", {
-            className: "text-sm font-medium text-foreground",
-            children: editing.isNew ? "New quick action" : `Edit "${editing.label}"`,
-          }),
-          jsx("input", {
-            value: editing.label,
-            autoFocus: editing.isNew,
-            placeholder: "Button name",
-            "aria-label": "Button name",
-            onChange: (event) => update({ label: event.target.value }),
-            onKeyDown: saveOnCmdEnter,
-            className: "w-full rounded-md border border-border bg-transparent px-2 py-1 text-sm text-foreground",
-          }),
-          jsx("textarea", {
-            value: editing.prompt,
-            autoFocus: !editing.isNew,
-            placeholder: "The prompt sent to the chat when the button is clicked",
-            "aria-label": "Prompt",
-            onChange: (event) => update({ prompt: event.target.value }),
-            onKeyDown: saveOnCmdEnter,
-            className:
-              "w-full resize-y rounded-md border border-border bg-transparent p-2 font-mono text-xs text-foreground",
-            style: { minHeight: 260 },
-          }),
-          jsx("p", {
-            className: "text-xs text-muted-foreground",
-            children: "Saved in this app and used in every thread. ⌘Enter saves.",
-          }),
-          jsxs("div", {
-            className: "flex items-center justify-between gap-2",
-            children: [
-              secondary,
-              jsxs("div", {
-                className: "flex gap-2",
-                children: [
-                  button("Cancel", close),
-                  button(editing.isNew ? "Add" : "Save", save, { primary: true, disabled: !canSave }),
-                ],
-              }),
-            ],
-          }),
-        ],
-      }),
-    });
-    return portal ? ReactDOM.createPortal(dialog, globalThis.document.body) : dialog;
-  }
-
   // ---------------------------------------------------------------- used by the patched panel
   return {
     Block(props) {
       return useFlag() ? safely(QuickActions, props) : null;
     },
-    restoreDefaults,
     // for tests
-    internals: {
-      DEFAULT_ACTIONS,
-      STORAGE_KEY,
-      actions,
-      saveAction,
-      removeAction,
-      restoreDefaults,
-      send,
-      getState,
-      setState,
-      QuickActions,
-      Editor,
-    },
+    internals: { store, send, getState, setState, QuickActions, editorComponent },
   };
 }

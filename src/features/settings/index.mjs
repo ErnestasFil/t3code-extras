@@ -21,6 +21,9 @@ import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
 import { createReviewSettings } from "../review-reminders/settings-store.js";
 import { createReviewViews } from "../review-reminders/views.js";
 import { createReviewRules } from "../review-reminders/rules.js";
+import { createQuickActionsEditor } from "../quick-actions/editor.js";
+import { planProjects } from "../quick-actions/projects.mjs";
+import { createQuickActionsStore } from "../quick-actions/store.js";
 
 // One switch per feature flag. `needs` are the patches (feature ids) it takes effect through: when
 // one of them was skipped for this T3 Code build, the switch shows as unavailable.
@@ -69,6 +72,16 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
   // A page of its own: the sidebar entry was added (it was only added when this chunk can draw it).
   const ownPage = built.includes("settings-nav");
   const route = ownPage ? planLabsRoute(source) : null;
+  // T3's projects, for the list of quick actions; without them it shows the projects by the names
+  // saved with the actions.
+  let projectsNote = "quick actions: listed by T3's projects";
+  try {
+    const projects = planProjects(archive, source);
+    plan.edits.push(...projects.edits);
+    plan.bindings.useProjects = projects.useProjects;
+  } catch (error) {
+    projectsNote = `quick actions: listed without T3's projects (${error.message})`;
+  }
   const header = planHeader(source, plan.bindings.Section, { archive, relPath });
   const about = aboutInfo(buildInfo);
   const switches = SWITCHES.map(({ needs, ...item }) => ({
@@ -96,6 +109,8 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       createReviewViews.toString(),
       createReviewRules.toString(),
       createPicker.toString(),
+      createQuickActionsStore.toString(),
+      createQuickActionsEditor.toString(),
     ],
   });
   const at = afterImports(parseModule(source));
@@ -112,6 +127,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
     updateAvailable,
     route,
   });
+  report.push(projectsNote);
   report.push(
     header.slot === "titleAction"
       ? `header: ${about.label} after the title (T3's titleAction)`

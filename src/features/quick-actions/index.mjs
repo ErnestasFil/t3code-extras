@@ -11,6 +11,10 @@ import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findClientChunk } from "../assets.mjs";
 import { createQuickActionsClient } from "./client.js";
+import { createQuickActionsEditor } from "./editor.js";
+import { planProjects } from "./projects.mjs";
+import { createQuickActionsStore } from "./store.js";
+import { createPicker } from "../settings/picker.js";
 import { createQuickActionsVisibility } from "./visibility-client.js";
 import {
   SECTION_ID,
@@ -35,24 +39,38 @@ const isSectionListChunk = (source) =>
 const findChatChunk = (archive) => findClientChunk(archive, "the thread details panel", isChatChunk);
 
 // `ownSection`: the section list was patched too (feature "quick-actions-section").
-export async function buildQuickActionsPatch(source, { ownSection = false } = {}) {
+export async function buildQuickActionsPatch(source, { ownSection = false, archive = null } = {}) {
   const plan = planQuickActions(source, { ownSection });
+  // T3's projects, for the actions of single projects.
+  let projectsNote = "projects: found, actions can be limited to some of them";
+  try {
+    if (!plan.hasProject) throw new Error("the panel doesn't have the thread's project");
+    const projects = planProjects(archive, source);
+    plan.edits.push(...projects.edits);
+    plan.bindings.useProjects = projects.useProjects;
+  } catch (error) {
+    projectsNote = `projects: only actions for all projects (${error.message})`;
+  }
   const prelude = clientPrelude(plan.bindings, {
     quickActionsClientSource: createQuickActionsClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
+    storeSource: createQuickActionsStore.toString(),
+    editorSource: createQuickActionsEditor.toString(),
+    pickerSource: createPicker.toString(),
   });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: prelude }]);
   parseModule(code); // throws on a syntax error
   const report = await selfTest(code, plan);
+  report.push(projectsNote);
   return { code, plan, report };
 }
 
 // `chatSource`: the chat chunk. The section is only added when the Quick actions patch, with the
 // block as that section, builds and passes its self-test on it: the same build "quick-actions"
 // makes next, so both apply or neither does (a section alone would be listed but never show).
-export async function buildSectionListPatch(source, { chatSource } = {}) {
-  if (chatSource !== undefined) await buildQuickActionsPatch(chatSource, { ownSection: true });
+export async function buildSectionListPatch(source, { chatSource, archive } = {}) {
+  if (chatSource !== undefined) await buildQuickActionsPatch(chatSource, { ownSection: true, archive });
   const plan = planSectionList(source);
   const code = applyEdits(source, plan.edits);
   parseModule(code); // throws on a syntax error
@@ -77,7 +95,7 @@ export const quickActionsSectionFeature = {
   title: "Quick actions: a movable section of the thread panel",
   findTarget: (archive) => findClientChunk(archive, "the thread panel's list of sections", isSectionListChunk),
   build: (source, { archive }) =>
-    buildSectionListPatch(source, { chatSource: archive.readText(findChatChunk(archive)) }),
+    buildSectionListPatch(source, { chatSource: archive.readText(findChatChunk(archive)), archive }),
 };
 
 export const quickActionsVisibilityFeature = {
@@ -94,6 +112,6 @@ export const quickActionsFeature = {
   id: "quick-actions",
   title: "Quick actions",
   findTarget: findChatChunk,
-  build: (source, { built = [] } = {}) =>
-    buildQuickActionsPatch(source, { ownSection: built.includes(SECTION_FEATURE) }),
+  build: (source, { built = [], archive } = {}) =>
+    buildQuickActionsPatch(source, { ownSection: built.includes(SECTION_FEATURE), archive }),
 };

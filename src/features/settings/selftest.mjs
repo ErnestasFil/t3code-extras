@@ -28,7 +28,7 @@ export const fakeReact = {
   },
 };
 
-export function pageStubs(bindings) {
+export function pageStubs(bindings, { projects = [] } = {}) {
   return new Map([
     [bindings.jsx, { jsx, jsxs: jsx, Fragment: "Fragment" }],
     [bindings.React, fakeReact],
@@ -37,6 +37,7 @@ export function pageStubs(bindings) {
     [bindings.Switch, component("Switch")],
     [bindings.PageWrapper, component("PageWrapper")],
     [bindings.useNavigate, () => () => {}],
+    [bindings.useProjects, () => projects],
   ]);
 }
 
@@ -126,6 +127,44 @@ export function pageOn(client, tab) {
       rows: [section.props.children].flat(Infinity).filter((c) => c?.type?.name === "Row"),
     }));
 }
+
+// The Quick actions tab lists every action under where it shows, those of a project T3 no longer has
+// included, and its buttons change the list the thread panel reads.
+const ACTIONS_KEY = "t3code-extras:quick-actions:v1";
+function selfTestActions(patchedSource, plan) {
+  return withStorage((storage) => {
+    const action = (id, projects) => ({ id, label: id, prompt: `prompt of ${id}`, ...(projects ? { projects } : {}) });
+    const web = { key: "repo:github.com/acme/web", name: "acme/web" };
+    const gone = { key: "repo:github.com/acme/old", name: "acme/old" };
+    const list = [action("deploy"), action("migrate", [web, gone])];
+    storage.set(ACTIONS_KEY, JSON.stringify({ actions: list }));
+    const identity = { canonicalKey: "github.com/acme/web", displayName: "acme/web" };
+    const projects = [{ id: "p1", environmentId: "local", title: "web", repositoryIdentity: identity }];
+    const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, { projects }));
+    const lists = () =>
+      pageOn(client, "quick-actions")
+        .slice(1)
+        .map((s) => [s.title, s.rows.map((row) => row.props["data-t3code-extras-action"])]);
+    assert.deepEqual(
+      lists(),
+      [
+        ["All projects", ["deploy"]],
+        // T3's projects first, when this build's list of them was found.
+        ...(plan.bindings.useProjects ? ["acme/web", "acme/old"] : ["acme/old", "acme/web"]).map((name) => [
+          name,
+          ["migrate"],
+        ]),
+      ],
+      "self-test: the settings would not list every quick action",
+    );
+    const buttons = elements(render(client.internals.Page())).filter((e) => e.type === "button");
+    buttons.find((b) => b.props["aria-label"] === 'Remove "deploy"').props.onClick();
+    assert.deepEqual(JSON.parse(storage.get(ACTIONS_KEY)).actions, [list[1]], "self-test: Remove would not remove it");
+    assert.deepEqual(lists()[0], ["All projects", [undefined]], "a row says there are none");
+    return "quick actions: listed by scope, removed: ok";
+  });
+}
+
 const switchRowsOf = (sections) =>
   sections.flatMap((s) => s.rows).filter((row) => row.props["data-t3code-extras-switch"]);
 const TAB_IDS = ["overview", "reviews", "quick-actions", "usage", "updates"];
@@ -141,6 +180,9 @@ export async function selfTest(
   const inserted = checkInsertedProps(patchedSource, CLIENT);
   assert.equal(inserted, 1, "one section on the Labs page");
   report.push(`emitted code: ${inserted} inserted section wired correctly`);
+
+  if (switches.some((item) => item.id === "quick-actions" && item.available))
+    report.push(selfTestActions(patchedSource, plan));
 
   withStorage((storage) => {
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));

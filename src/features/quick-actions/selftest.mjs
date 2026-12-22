@@ -9,9 +9,10 @@ import { checkInsertedProps, evaluatePrelude } from "../emitted-code.mjs";
 import { CLIENT, SECTION_ID, SECTION_LABEL } from "./locate.mjs";
 
 const jsx = (type, props, key) => ({ type, props, key });
-const fakeReact = {
+export const fakeReact = {
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   useEffect: () => {},
+  useRef: (current = null) => ({ current }),
   Component: class {
     constructor(props) {
       this.props = props;
@@ -142,7 +143,8 @@ async function withStorage(fn) {
   }
 }
 
-export function loadClient(patchedSource, plan, store) {
+// `projects`: what T3's list of projects gives, when this build's was found.
+export function loadClient(patchedSource, plan, store, projects = []) {
   const b = plan.bindings;
   const stubs = new Map([
     [b.jsx, { jsx, jsxs: jsx }],
@@ -150,6 +152,7 @@ export function loadClient(patchedSource, plan, store) {
     [b.Section, function Section() {}],
     [b.store, store],
     [b.ReactDOM, null],
+    [b.useProjects, () => projects],
   ]);
   return evaluatePrelude(patchedSource, CLIENT, stubs);
 }
@@ -174,6 +177,60 @@ function checkOwnSection(patchedSource) {
   return "section: Quick actions has its own entry in the panel's sortable sections: ok";
 }
 
+// Two T3 projects of one repository (one is a worktree's), another repository, and one without a
+// remote. Without this build's list of projects, only the all-projects actions show.
+export const fakeProjects = () => {
+  const repository = (name) => ({ canonicalKey: `github.com/acme/${name}`, displayName: `acme/${name}` });
+  return [
+    { id: "web", environmentId: "env", title: "web", repositoryIdentity: repository("web") },
+    { id: "web-fix", environmentId: "env", title: "fix-412", repositoryIdentity: repository("web") },
+    { id: "mobile", environmentId: "env", title: "mobile", repositoryIdentity: repository("mobile") },
+    { id: "notes", environmentId: "env", title: "notes", repositoryIdentity: null },
+  ];
+};
+
+// The ids of the actions a thread shows, and its groups.
+export function shownIn(client, props) {
+  const children = client.internals.QuickActions({ environmentId: "env", threadId: "t1", ...props }).props.children
+    .props.children;
+  const values = (attribute) => children.map((c) => c?.props?.[attribute]).filter(Boolean);
+  return { actions: values("data-t3code-extras-action"), groups: values("data-t3code-extras-action-group") };
+}
+
+// Actions of single projects show in the threads of those projects only.
+function checkProjects(patchedSource, plan, store) {
+  const client = loadClient(patchedSource, plan, store, fakeProjects());
+  const actions = client.internals.store;
+  const defaults = actions.DEFAULT_ACTIONS.map((a) => a.id);
+  const saveFor = (id, key) => actions.saveAction({ id, label: id, prompt: id, projects: [{ key, name: key }] });
+  saveFor("migrate", "repo:github.com/acme/web");
+  saveFor("tidy", "project:env:notes");
+  const only = "self-test: an action of one project would show in another project, or not in its own";
+  if (!plan.bindings.useProjects) {
+    assert.deepEqual(shownIn(client, { projectId: "web" }), { actions: defaults, groups: [] }, only);
+    return "projects: not known here, only the all-projects actions show: ok";
+  }
+  for (const [projectId, own] of [
+    ["web", ["migrate"]],
+    ["web-fix", ["migrate"]],
+    ["notes", ["tidy"]],
+    ["mobile", []],
+    ["gone", []],
+    [undefined, []],
+  ]) {
+    const groups = own.length ? ["all", "project"] : [];
+    assert.deepEqual(shownIn(client, { projectId }), { actions: [...defaults, ...own], groups }, only);
+  }
+  actions.removeAction("review");
+  actions.restoreDefaults();
+  assert.deepEqual(
+    actions.actions().map((a) => a.id),
+    [...defaults, "migrate", "tidy"],
+    "self-test: restoring the defaults would remove the actions of single projects",
+  );
+  return "projects: a thread shows the all-projects actions and its own project's: ok";
+}
+
 export async function selfTest(patchedSource, plan) {
   const report = [];
   report.push(`emitted code: ${checkInsertedProps(patchedSource, CLIENT)} inserted block wired correctly`);
@@ -181,25 +238,25 @@ export async function selfTest(patchedSource, plan) {
   await withStorage(async (storage) => {
     let store = fakeDraftStore();
     let client = loadClient(patchedSource, plan, store);
-    const { DEFAULT_ACTIONS, STORAGE_KEY } = client.internals;
-    assert.deepEqual(client.internals.actions(), DEFAULT_ACTIONS, "defaults until the list is changed");
+    const { DEFAULT_ACTIONS, STORAGE_KEY } = client.internals.store;
+    assert.deepEqual(client.internals.store.actions(), DEFAULT_ACTIONS, "defaults until the list is changed");
 
     // add, edit, remove, restore; saved for the next start (a new client = app restart)
-    client.internals.saveAction({ id: "custom-1", label: "  Deploy  ", prompt: "deploy it" });
-    client.internals.saveAction({ id: "review", label: "Review", prompt: "my own review prompt" });
-    client.internals.removeAction("open-pr");
+    client.internals.store.saveAction({ id: "custom-1", label: "  Deploy  ", prompt: "deploy it" });
+    client.internals.store.saveAction({ id: "review", label: "Review", prompt: "my own review prompt" });
+    client.internals.store.removeAction("open-pr");
     client = loadClient(patchedSource, plan, store);
-    const labels = client.internals.actions().map((a) => a.label);
+    const labels = client.internals.store.actions().map((a) => a.label);
     assert.deepEqual(labels, ["Implement", "Review", "Address PR comments", "Deploy"], "changes kept after a restart");
-    assert.equal(client.internals.actions().find((a) => a.id === "review").prompt, "my own review prompt");
-    client.internals.restoreDefaults();
+    assert.equal(client.internals.store.actions().find((a) => a.id === "review").prompt, "my own review prompt");
+    client.internals.store.restoreDefaults();
     assert.equal(storage.has(STORAGE_KEY), false, "restoring the defaults removes the saved list");
     storage.set(STORAGE_KEY, JSON.stringify({ actions: [{ id: 1 }, null, { id: "ok", label: "Ok", prompt: "p" }] }));
     client = loadClient(patchedSource, plan, store);
-    assert.deepEqual(
-      client.internals.actions().map((a) => a.id),
-      ["ok"],
-      "broken saved entries are ignored",
+    assert.deepEqual(client.internals.store.actions(), [{ id: "ok", label: "Ok", prompt: "p" }]);
+    assert.ok(
+      client.internals.store.actions().every(client.internals.store.isGlobal),
+      "self-test: actions saved before they could belong to a project would not show in every project",
     );
     storage.clear();
     report.push("actions and saving: ok");
@@ -212,6 +269,8 @@ export async function selfTest(patchedSource, plan) {
     assert.equal(children.filter((c) => c?.props?.["data-t3code-extras-action"]).length, DEFAULT_ACTIONS.length);
     assert.ok(children.some((c) => c?.props?.children === "+ Add action"));
     report.push("block: ok");
+    report.push(checkProjects(patchedSource, plan, store));
+    storage.clear();
 
     // sending
     const target = { environmentId: "env", threadId: "t1" };

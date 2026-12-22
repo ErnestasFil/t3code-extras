@@ -14,7 +14,7 @@
 //   Overview       one switch per feature, each with a link to its tab
 //   Reviews        the Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one
 //                  row per GitHub repository, with its own interval, My PRs and provider)
-//   Quick actions  its switch, and where actions are edited
+//   Quick actions  its switch, then every action, one T3 section per scope (all projects, each project)
 //   Usage          Usage per account, Custom time ranges
 //   Updates        the installed build, Update notice with Check now, Restart T3 Code (how and when)
 //
@@ -39,7 +39,20 @@
 // `picker` (picker.js): the dropdown of the many-choice settings (New thread provider, the working
 // hours' time zone and times), which looks like T3's own select and has a search field. Without
 // it, those settings are native selects.
-export function createSettingsClient(getPage, flags, config, reviewSettings, reviewViews, reviewRules, picker) {
+//
+// `actionStore` (quick-actions/store.js) keeps the quick actions and `actionEditor`
+// (quick-actions/editor.js) is the dialog that edits them, both shared with the thread panel.
+export function createSettingsClient(
+  getPage,
+  flags,
+  config,
+  reviewSettings,
+  reviewViews,
+  reviewRules,
+  picker,
+  actionStore,
+  actionEditor,
+) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
 
@@ -1975,6 +1988,108 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     });
   }
 
+  // ---- the Quick actions tab: every action, also those of projects whose threads aren't open
+  // One T3 section per scope: all projects, each project with actions of its own, then actions left
+  // without a project. An action of several projects is in each of their sections.
+  let ActionEditor = null;
+  function ActionSections() {
+    const { React, jsx, jsxs, Section, Row, useProjects } = bindings();
+    React.useSyncExternalStore(actionStore.subscribe, actionStore.get, actionStore.get);
+    const [editing, setEditing] = React.useState(null);
+    const projects = typeof useProjects === "function" ? useProjects() : null;
+    const entries = actionStore.projectEntries(projects);
+    const groups = actionStore.grouped(entries);
+    const button = (label, onClick, attributes) =>
+      jsx("button", { type: "button", className: "t3x-x-btn", onClick, ...attributes, children: label }, label);
+    const remove = (action, where) => {
+      if (globalThis.confirm?.(`Remove the "${action.label}" quick action${where}?`) === false) return;
+      actionStore.removeAction(action.id);
+    };
+    const actionRow = (action, groupKey) => {
+      const own = actionStore.isGlobal(action) ? null : actionStore.projectsOf(action, entries);
+      const others = (own ?? []).filter((p) => p.key !== groupKey);
+      const where = own === null ? " from all projects" : own.length ? ` from ${actionEditor.listNames(own)}` : "";
+      return jsx(
+        Row,
+        {
+          title: action.label,
+          description: jsxs("span", {
+            className: "t3x-x-prompt",
+            title: action.prompt,
+            children: [others.length ? `Also in ${actionEditor.listNames(others)} · ` : null, action.prompt],
+          }),
+          control: jsxs("span", {
+            className: "t3x-x-repo",
+            children: [
+              button("Edit", () => setEditing({ ...action, isNew: false }), { "aria-label": `Edit "${action.label}"` }),
+              button("Remove", () => remove(action, where), { "aria-label": `Remove "${action.label}"` }),
+            ],
+          }),
+          "data-t3code-extras-action": action.id,
+        },
+        action.id,
+      );
+    };
+    const group = (key, title, description, actions, more) =>
+      jsx(
+        Section,
+        {
+          id: `${SECTION_ID}-actions-${key.replace(/[^\w-]+/g, "-")}`,
+          title,
+          description,
+          children: [...actions.map((action) => actionRow(action, key)), ...(more ?? [])],
+        },
+        `actions:${key}`,
+      );
+    const add = () => setEditing({ id: `custom-${Date.now().toString(36)}`, label: "", prompt: "", isNew: true });
+    const controls = jsxs(
+      "div",
+      {
+        className: "t3x-x-actions",
+        children: [
+          button("+ Add action", add, { "data-t3code-extras-add-action": "" }),
+          button("Restore default actions", () => actionStore.askToRestore(), {
+            disabled: !actionStore.globalsChanged(),
+            "data-t3code-extras-restore-actions": "",
+          }),
+          jsx("p", {
+            className: "t3x-x-actions-note",
+            children: 'Restoring only affects "All projects". Actions of single projects stay.',
+          }),
+        ],
+      },
+      "controls",
+    );
+    const none = jsx(Row, { title: "No actions for all projects", "data-t3code-extras-no-actions": "" }, "none");
+    if (editing && !ActionEditor)
+      ActionEditor = actionEditor.make({
+        getBindings: bindings,
+        store: actionStore,
+        Picker: { Component: pickerComponent() ?? dropdown, CSS: picker?.CSS },
+      });
+    return jsxs(Fragment(), {
+      children: [
+        group("all", "All projects", "Shown in every thread.", groups.global, groups.global.length ? null : [none]),
+        ...groups.projects.map((p) =>
+          group(
+            p.key,
+            p.name,
+            // Without T3's projects (or before they are loaded) nothing is known about it.
+            p.known || entries.length === 0
+              ? "Shown in this project's threads."
+              : "This project is not in T3 Code now. Its actions are kept: edit one to move it to another project.",
+            p.actions,
+          ),
+        ),
+        groups.nowhere.length
+          ? group("none", "No project", "Not shown anywhere. Edit one to choose its projects.", groups.nowhere)
+          : null,
+        controls,
+        editing ? jsx(ActionEditor, { editing, projects, onChange: setEditing }, "editor") : null,
+      ],
+    });
+  }
+
   // ---- the tabs
   // [id, label, the switches it holds]. The choice is kept on this device.
   const TABS = [
@@ -2044,7 +2159,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 
   // One tab's T3 sections.
   function tabSections(id) {
-    const { jsx, Section, Row } = bindings();
+    const { jsx, Section } = bindings();
     const switchRow = (switchId, more) => jsx(SwitchRow, { id: switchId, more }, switchId);
     const section = (key, title, description, children) =>
       jsx(Section, { id: `${SECTION_ID}-${key}`, title, description, children }, key);
@@ -2061,22 +2176,12 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
         parts.push(safely(ReviewSections, {}, "review-options"));
       return parts;
     }
-    if (id === "quick-actions")
-      return [
-        section("quick-actions", "Quick actions", null, [
-          switchRow("quick-actions"),
-          jsx(
-            Row,
-            {
-              title: "Editing actions",
-              description:
-                "In the thread panel's Quick actions section: the pencil changes an action, + Add action adds one. They're saved on this device and used in every thread.",
-              "data-t3code-extras-info": "quick-actions",
-            },
-            "editing",
-          ),
-        ]),
-      ];
+    if (id === "quick-actions") {
+      const parts = [section("quick-actions", "Quick actions", null, [switchRow("quick-actions")])];
+      if (itemOf("quick-actions")?.available && actionStore && actionEditor)
+        parts.push(safely(ActionSections, {}, "actions"));
+      return parts;
+    }
     if (id === "usage")
       return [
         section("usage", "Usage page", "Extras on T3 Code's Usage page.", [
@@ -2133,6 +2238,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-btn:focus-visible{outline:2px solid var(--ring,var(--primary));outline-offset:1px}
 .t3x-x-btn:disabled{opacity:.6;cursor:default}
 .t3x-x-ico{flex:none}
+.t3x-x-actions{display:flex;flex-wrap:wrap;gap:8px;padding:0 4px}
+.t3x-x-actions-note{flex:1 0 100%;margin:0;font-size:12px;color:var(--muted-foreground)}
+.t3x-x-prompt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .t3x-x-spin{animation:t3x-x-spin 1s linear infinite}
 @keyframes t3x-x-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.t3x-x-spin{animation:none}}
@@ -2239,6 +2347,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       RestartRow,
       VersionRow,
       ReviewSections,
+      ActionSections,
       HoursEditor,
       ProjectRow,
       RepoProviderSelect,
