@@ -519,6 +519,128 @@ test("client: groups, urgency order, threads, hidden and snoozed PRs", () =>
     );
   }));
 
+test("service: a label's color is asked for and kept only as six hex digits, next to the names", () => {
+  const dir = tempDir();
+  try {
+    const { internals } = service(fakeMainProcess({ dir }));
+    assert.match(internals.buildQuery([{ repo: REPO, mine: true }]).query, /labels\(first:20\)\{nodes\{name color\}\}/);
+    const node = fakePullRequest({ requestedAt: "2026-12-01T09:00:00Z" });
+    const bad = ["#d1323f", "d1323", "d1323fff", "red", "d1323f\n", "d1323g", "0;top:0", null, undefined, 123456, {}];
+    node.labels.nodes = [
+      { name: "Hotfix", color: "D1323F" },
+      { name: "", color: "ffffff" },
+      ...bad.map((color, i) => ({ name: `bad ${i}`, color })),
+    ];
+    const pr = internals.normalize(node, false);
+    assert.deepEqual(pr.labels, ["Hotfix", ...bad.map((_, i) => `bad ${i}`)]);
+    assert.deepEqual(pr.labelColors, ["D1323F", ...bad.map(() => null)]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const nodesOf = (node, found = []) => {
+  if (Array.isArray(node)) for (const child of node) nodesOf(child, found);
+  else if (node && typeof node === "object") {
+    found.push(node);
+    nodesOf(node.props?.children, found);
+  }
+  return found;
+};
+const pillsOf = (node) => nodesOf(node).filter((n) => /\bt3x-rr-lab\b/.test(n.props?.className ?? ""));
+const viewsJsx = (type, props, key) => ({ type, props, key });
+const VIEWS_H = { jsx: viewsJsx, jsxs: viewsJsx };
+
+test("views: the label is the same pill in its GitHub color in every row style, before the author", () => {
+  const views = createReviewViews();
+  const model = { ...views.SAMPLES[0], key: "k", label: "P1 Urgent", labelColor: "d97706" };
+  for (const { id } of views.STYLES) {
+    const row = views.row(VIEWS_H, model, id);
+    const pills = pillsOf(row);
+    assert.equal(pills.length, 1, id);
+    assert.deepEqual(pills[0], views.label(VIEWS_H, "P1 Urgent", "d97706"), id);
+    assert.equal(pills[0].props.style["--l"], "#d97706", id);
+    assert.doesNotMatch(textOf(row), /P1 Urgent ?·/, `${id}: no dot after the pill`);
+    assert.match(textOf(row), /alex-m/, id);
+    assert.equal(pillsOf(views.row(VIEWS_H, { ...model, label: null }, id)).length, 0, `${id}: no label, no pill`);
+    const neutral = pillsOf(views.row(VIEWS_H, { ...model, labelColor: undefined }, id));
+    assert.equal(neutral[0].props.style, undefined, `${id}: neutral without a color`);
+  }
+});
+
+test("views: only six hex digits reach the pill's style", () => {
+  const { labelStyle } = createReviewViews();
+  assert.equal(labelStyle("ABCDEF")["--l"], "#abcdef");
+  for (const bad of [
+    "#d1323f",
+    "fff",
+    "d1323fff",
+    "d1323f\n",
+    "red",
+    "0;top:0",
+    "",
+    null,
+    undefined,
+    123456,
+    ["d1323f"],
+  ])
+    assert.equal(labelStyle(bad), null, JSON.stringify(bad));
+});
+
+test("views: a label's text has 4.5:1 on its pill in light and dark, whatever its color", () => {
+  const { labelStyle } = createReviewViews();
+  const mix = (a, b, share) => a.map((v, i) => v * share + b[i] * (1 - share));
+  const luminance = (rgb) =>
+    rgb
+      .map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a, b) => {
+    const [x, y] = [luminance(a), luminance(b)];
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  };
+  // T3's text colors, on its plain sidebar and hover card backgrounds and on a row's urgency tint.
+  const themes = {
+    l: { text: [24, 24, 27], rows: [[255, 255, 255], [250, 250, 250], [236, 236, 236]] }, // prettier-ignore
+    d: { text: [241, 243, 247], rows: [[0, 0, 0], [17, 17, 17], [36, 36, 36]] }, // prettier-ignore
+  };
+  const steps = [0, 51, 102, 153, 204, 255];
+  for (const r of steps)
+    for (const g of steps)
+      for (const b of steps) {
+        const hex = [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+        const style = labelStyle(hex);
+        for (const [theme, { text, rows }] of Object.entries(themes)) {
+          const share = (name) => parseInt(style[`--${theme}${name}`], 10) / 100;
+          for (const row of rows) {
+            const pill = mix(mix([r, g, b], text, share("b")), row, 0.22);
+            const ratio = contrast(mix([r, g, b], text, share("t")), pill);
+            assert.ok(ratio >= 4.5, `${hex} ${theme} on ${row}: ${ratio.toFixed(2)}`);
+          }
+        }
+      }
+});
+
+test("client: the limit's label is matched by name and drawn in its color; answers without colors still work", () =>
+  withPage(() => {
+    const client = makeClient(newT3());
+    const sidebar = fakeSidebar();
+    const answer = fakeAnswer();
+    const pr = answer.byRepo[REPO].requests[0];
+    pr.labels = ["backend", "Hotfix"];
+    pr.labelColors = ["0e8a16", "d1323f"];
+    client.internals.setState({ answer });
+    const pill = () =>
+      pillsOf(client.internals.Reviews(sidebar)).map((p) => [p.props.children, p.props.style?.["--l"]]);
+    assert.deepEqual(pill(), [["Hotfix", "#d1323f"]], "worky.json says hotfix; only the limit's label shows");
+    // From before colors were asked for, or a list that doesn't fit.
+    for (const labelColors of [undefined, null, [], ["0e8a16"], [null, "url(x)"]]) {
+      const old = fakeAnswer();
+      Object.assign(old.byRepo[REPO].requests[0], { labels: ["backend", "Hotfix"], labelColors });
+      client.internals.setState({ answer: old });
+      assert.deepEqual(pill(), [["Hotfix", undefined]], JSON.stringify(labelColors));
+    }
+  }));
+
 test("client: a thread on the PR's worktree counts, by the worktree's branch", () =>
   withPage(() => {
     const client = makeClient(newT3());

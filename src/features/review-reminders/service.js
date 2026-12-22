@@ -364,7 +364,7 @@ export function createReviewService(require, config, host, createReviewRules) {
 
   // ---------------------------------------------------------------- the query
   const PR_FIELDS = `id number title url isDraft createdAt updatedAt headRefName isCrossRepository
-    author{login} repository{nameWithOwner} labels(first:20){nodes{name}}
+    author{login} repository{nameWithOwner} labels(first:20){nodes{name color}}
     reviewRequests(first:20){nodes{requestedReviewer{__typename ...on User{login} ...on Team{slug}}}}
     timelineItems(last:30,itemTypes:[REVIEW_REQUESTED_EVENT,READY_FOR_REVIEW_EVENT]){nodes{__typename
       ...on ReviewRequestedEvent{createdAt requestedReviewer{__typename ...on User{login} ...on Team{slug}}}
@@ -415,9 +415,15 @@ export function createReviewService(require, config, host, createReviewRules) {
 
   const text = (value, max = 4000) => (typeof value === "string" ? value.slice(0, max) : "");
 
+  // GitHub's label color is six hex digits without a "#"; anything else is no color.
+  const labelColor = (value) => (typeof value === "string" && /^[0-9a-f]{6}$/i.test(value) ? value : null);
+
   // GitHub's pull request -> what the sidebar needs (see rules.js).
   function normalize(node, mine) {
     if (!node || typeof node.number !== "number") return null;
+    const labels = (node.labels?.nodes ?? [])
+      .map((l) => ({ name: text(l?.name, 100), color: labelColor(l?.color) }))
+      .filter((l) => l.name);
     const login = (actor) => (typeof actor?.login === "string" ? actor.login : null);
     const reviewer = (r) =>
       r?.__typename === "User" ? { login: login(r) } : r?.__typename === "Team" ? { team: r.slug } : {};
@@ -434,7 +440,9 @@ export function createReviewService(require, config, host, createReviewRules) {
       updatedAt: node.updatedAt ?? null,
       headRefName: text(node.headRefName, 300),
       crossRepository: node.isCrossRepository === true,
-      labels: (node.labels?.nodes ?? []).map((l) => text(l?.name, 100)).filter(Boolean),
+      labels: labels.map((l) => l.name),
+      // Next to the names, in their order: the names alone are what the review-time rules match.
+      labelColors: labels.map((l) => l.color),
       requested: requests.filter((r) => r.login),
       requestedTeams: requests.filter((r) => r.team).map((r) => r.team),
       events: (node.timelineItems?.nodes ?? []).flatMap((e) =>
