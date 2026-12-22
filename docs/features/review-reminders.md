@@ -281,6 +281,11 @@ opus`). ↑/↓ move, Enter picks, Escape or a click outside closes. The list st
 default**, then one group per provider instance with its models; an instance that is off is greyed out and can't
 be picked.
 
+The closed dropdown shows the instance and the model, version included. In a repository's row it uses the free
+space next to the other settings; in a narrow window it goes on a line of its own. If a name still doesn't fit, the
+instance's name is shortened with "…", never the model's, and the tooltip has the whole name. The settings page
+doesn't cut off the open list: it opens above the dropdown when there is too little room below.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-dark.png">
   <img src="../images/new-thread-provider-light.png" width="560" alt="New thread provider: a repository row set to Default, and the global choice open with T3 default and a group per provider instance">

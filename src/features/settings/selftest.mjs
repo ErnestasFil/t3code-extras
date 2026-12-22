@@ -502,6 +502,11 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         assert.equal(globalPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker().props.value, "", "a repository follows the global choice");
         assert.equal(labels(repoPicker())[0], "Default (Claude Work · Opus)");
+        // Too narrow for the whole name: the instance's name is cut, never the model's.
+        const keptOn = (p) =>
+          elements(render(p.type(p.props))).find((e) => e.props.className === "t3x-pk-keep")?.props.children;
+        assert.equal(keptOn(repoPicker()), " · Opus)");
+        assert.equal(keptOn(globalPicker()), " · Opus");
         // One repository with its own: an instance, or T3's default.
         const codex = valueOf(repoPicker(), "Codex");
         repoPicker().props.onChange(codex);
@@ -527,7 +532,11 @@ export async function selfTestReviewOptions(patchedSource, plan) {
         picker = globalPicker();
         assert.equal(picker.props["data-t3code-extras-review-provider"], "unavailable");
         assert.equal(picker.props.options[1].label, "claude-work · opus");
-        assert.match(textOf(render(picker.type(picker.props))), /claude-work · opus/, "shown on the trigger");
+        assert.match(
+          textOf(render(picker.type(picker.props))).replace(/\s+/g, " "),
+          /claude-work · opus/,
+          "shown on the trigger",
+        );
         assert.match(optionRows().newThreadModel.row.props.description, /gets T3's default/);
         assert.match(textOf(repoRows()[0].props.children), /Unavailable: T3 default is used/);
         repoPicker().props.onChange("");

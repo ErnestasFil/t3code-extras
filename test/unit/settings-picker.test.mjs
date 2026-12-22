@@ -32,6 +32,10 @@ const OPTIONS = [
 // A stand-in DOM node for an element with a ref.
 const node = (rect = { left: 100, top: 200, bottom: 228, width: 180 }) => ({
   focused: 0,
+  shown: 0,
+  showPopover() {
+    this.shown += 1;
+  },
   getBoundingClientRect: () => rect,
   contains(target) {
     return target === this;
@@ -269,6 +273,45 @@ test("the popover sits under the trigger, or above it near the bottom, and follo
   assert.ok(listeners.window.has("resize"));
 });
 
+test("open: the popover goes into the browser's top layer, which T3's masked settings page can't clip", () => {
+  fakeDom();
+  const p = mount({ value: "", options: OPTIONS });
+  p.trigger().props.onClick();
+  assert.equal(p.popover().props.popover, "manual", "the browser doesn't close it on its own");
+  assert.equal(p.nodes.get("t3x-pk-pop").shown, 1);
+  p.key("ArrowDown");
+  assert.equal(p.nodes.get("t3x-pk-pop").shown, 1, "once per opening");
+  p.key("Escape");
+  p.trigger().props.onClick();
+  assert.equal(p.nodes.get("t3x-pk-pop").shown, 2);
+  // The browser's own popover style (centred, padded) is undone.
+  const rule = createPicker().CSS.match(/^\.t3x-pk-pop\{(.*)\}$/m)[1];
+  for (const part of ["position:fixed", "inset:auto", "margin:0", "padding:0"])
+    assert.ok(rule.split(";").includes(part), part);
+});
+
+test("too narrow: the part before `keep` is cut, `keep` is not", () => {
+  fakeDom();
+  const options = [
+    { value: "a", label: "Claude Opus 5.6", display: "Claude-Example · Claude Opus 5.6", keep: " · Claude Opus 5.6" },
+    { value: "b", label: "Other", keep: "not its end" },
+  ];
+  const p = mount({ value: "a", options });
+  const parts = () => elements(p.trigger()).find((e) => e.props.className === "t3x-pk-value").props.children;
+  assert.deepEqual(
+    parts().map((e) => [e.props.className, e.props.children]),
+    [
+      ["t3x-pk-cut", "Claude-Example"],
+      ["t3x-pk-keep", " · Claude Opus 5.6"],
+    ],
+  );
+  const css = createPicker().CSS;
+  assert.match(css, /\.t3x-pk-cut\{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis/);
+  assert.match(css, /\.t3x-pk-keep\{flex:none;/);
+  p.rerender({ value: "b" });
+  assert.equal(parts(), "Other", "a `keep` that isn't the end is ignored");
+});
+
 test("without search: the list takes the focus and Home/End move", () => {
   fakeDom();
   const p = mount({ value: "t3", options: OPTIONS, search: false });
@@ -383,6 +426,28 @@ test("keys typed while an input method composes text are left to it", () => {
   assert.deepEqual(changes, []);
   assert.ok(p.popover(), "still open");
   assert.equal(textOf(p.highlighted()), before);
+});
+
+test("New thread provider: every choice keeps its model, in the list, as the default and when it is gone", async () => {
+  const { createSettingsClient } = await import("../../src/features/settings/client.js");
+  const client = createSettingsClient(
+    () => ({ jsx, jsxs: jsx, React: {} }),
+    { isEnabled: () => true, subscribe: () => () => {} },
+    { switches: [], restart: {}, reviews: {} },
+  );
+  const providers = [
+    { instanceId: "ex", name: "Claude-Example", available: true, models: [{ slug: "o56", name: "Claude Opus 5.6" }] },
+  ];
+  const keeps = (state, first) =>
+    client.internals.providerOptions({ state, first }).map((o) => (o.items ? o.items[0].keep : o.keep));
+  const state = { value: "", providers, saved: null, missing: false };
+  const first = [
+    ["", "Default (Claude-Example · Claude Opus 5.6)", " · Claude Opus 5.6)"],
+    ["t3", "T3 default"],
+  ];
+  assert.deepEqual(keeps(state, first), [" · Claude Opus 5.6)", undefined, " · Claude Opus 5.6"]);
+  const gone = { value: "old\u0000x-1", providers, saved: { instanceId: "old", model: "x-1" }, missing: true };
+  assert.deepEqual(keeps(gone, [["", "T3 default"]]), [undefined, " · x-1", " · Claude Opus 5.6"]);
 });
 
 test("a saved choice of an instance that is off is marked in its group, not listed twice", async () => {
