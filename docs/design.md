@@ -26,8 +26,9 @@ Only where T3 has nothing to reuse, build it yourself and match T3:
 - **Colours come from T3's CSS variables**, never hard-coded: `--foreground`, `--muted-foreground`, `--background`,
   `--secondary`, `--border`, `--popover`, `--primary`, `--success`, `--warning`, `--destructive`, `--info`, and in
   the sidebar `--sidebar-foreground`, `--sidebar-muted-foreground`, `--sidebar-row-hover` (with a fallback to the
-  general variable). Tints are `color-mix(in srgb, var(--x) N%, transparent)`. The one exception is the shadow of
-  floating panels.
+  general variable). Tints are `color-mix(in srgb, var(--x) N%, transparent)`. The exceptions are the shadow of
+  floating panels and a GitHub label, which has its own color from GitHub (`label` in `review-reminders/views.js`:
+  checked to be six hex digits, and mixed with the text color until its text has 4.5:1 contrast in both themes).
 - **It must work in the light and the dark theme.** Check both before opening a pull request.
 - **CSS of our own, prefixed.** T3's stylesheet only contains the Tailwind classes T3 itself uses, so use a Tailwind
   class only if T3 already uses it; anything else goes in the feature's own CSS string, rendered once in a
@@ -63,6 +64,7 @@ Only where T3 has nothing to reuse, build it yourself and match T3:
   | Row title                   | 13px     | normal colour, one line with an ellipsis (or two) |
   | Row details (second line)   | 11px     | muted, one line with an ellipsis                  |
   | Small labels and badges     | 9.5–10px | semibold, tinted background of their colour       |
+  | A GitHub label (pill)       | 11px     | normal weight, tinted background of its colour    |
 
 - In Settings, T3's `Section` and `Row` set the sizes; don't override them. Extra text inside a row is 12–12.5px,
   labels muted.

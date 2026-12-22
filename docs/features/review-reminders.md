@@ -8,10 +8,12 @@ lists your own pull requests that need you.
 
 It uses the [GitHub CLI](https://cli.github.com) you are signed in to (`gh auth login`).
 
-<img src="../images/review-reminders-mockup-sidebar.png" width="480" alt="Design mockup of the Reviews section: rows grouped by project, with green, amber and red countdowns">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-sidebar-dark.png">
+  <img src="../images/review-reminders-sidebar-light.png" width="660" alt="The Reviews section: rows grouped by project with green, amber and red countdowns and each label as a pill in its own color; the hover card shows the full title, all labels and the times">
+</picture>
 
-_Design mockup with made-up data. The app follows it closely, but the notes in the picture were written before the
-feature was built: where they differ, this page is right._
+_Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ## Contents
 
@@ -138,11 +140,18 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
 - The stripe is green with time left, amber from **Warn earlier** (default: 1 hour left) and red when overdue.
 - Rows are grouped by project, and the most urgent come first. Collapsed, the header shows the most urgent times.
 - Countdowns are redrawn every minute from what was last fetched. Redrawing asks GitHub nothing.
+- The label that set the limit is a soft pill in the label's own GitHub color, in every timer style and in the hover
+  card. Very light, very dark and pale colors are mixed with more of the text color, so the label stays readable in
+  the light and the dark theme. A label without a usable color is grey.
+- A long label is shortened with "…", so the author stays in the row. The hover card has the full name.
 - Hovering a row shows the full title, all labels and the exact times.
 
-<img src="../images/review-reminders-mockup-timer-styles.png" width="560" alt="Design mockup of the four timer styles: Bar, Deadline clock, Stripe and Filling pill">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-timer-styles-dark.png">
+  <img src="../images/review-reminders-timer-styles-light.png" width="660" alt="The four timer styles with the same rows: Stripe, Deadline clock, Filling pill and Bar">
+</picture>
 
-_Design mockup of the four timer styles, with made-up data._
+_Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 ### Clicking a row
 
@@ -198,10 +207,12 @@ _Design mockup of the four timer styles, with made-up data._
 
 ## My PRs
 
-<img src="../images/review-reminders-mockup-my-prs.png" width="480" alt="Design mockup of My PRs under Reviews, with Changes requested, New comments, Approved and CI failing rows">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-my-prs-dark.png">
+  <img src="../images/review-reminders-my-prs-light.png" width="352" alt="My PRs under Reviews, with Changes requested, Approved and CI failing rows">
+</picture>
 
-_Design mockup with made-up data. Unlike the picture, merged pull requests and those only waiting for a review
-are not listed (see below)._
+_Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 My PRs lists only your open pull requests that need you:
 

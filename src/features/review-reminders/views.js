@@ -55,9 +55,13 @@ export function createReviewViews() {
 @keyframes t3x-rr-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.t3x-rr-spin{animation:none;border-right-color:currentColor;opacity:.6}}
 .t3x-rr-busy{cursor:progress}
-.t3x-rr-lab{font-size:9.5px;border-radius:4px;padding:0 4px;font-weight:600;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c)}
+.t3x-rr-ml{display:flex;align-items:center;gap:5px}.t3x-rr-ml>.t3x-rr-rest{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.t3x-rr-lab{--l:var(--t3x-muted);--lb:100%;--lt:65%;--db:100%;--dt:65%;flex:0 100000 auto;min-width:0;box-sizing:border-box;border-radius:999px;padding:0 7px;font-size:11px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:light-dark(color-mix(in srgb,color-mix(in srgb,var(--l) var(--lb),var(--foreground)) 22%,transparent),color-mix(in srgb,color-mix(in srgb,var(--l) var(--db),var(--foreground)) 22%,transparent));color:light-dark(color-mix(in srgb,var(--l) var(--lt),var(--foreground)),color-mix(in srgb,var(--l) var(--dt),var(--foreground)))}
+.t3x-rr-lab-long{min-width:6em}
+.t3x-rr-labs{display:flex;flex-wrap:wrap;gap:3px;margin:3px 0}.t3x-rr-labs .t3x-rr-lab{flex:none;max-width:100%;border-radius:9px;white-space:normal;overflow-wrap:anywhere}
 .t3x-rr-bar{height:3px;border-radius:2px;background:var(--secondary);margin-top:5px;overflow:hidden}
 .t3x-rr-bar>i{display:block;height:100%;background:var(--c);border-radius:2px}
+.t3x-rr-bar:has(+.t3x-rr-ml),.t3x-rr-bar+.t3x-rr-ml{margin-top:3px}
 .t3x-rr-late .t3x-rr-bar{background:color-mix(in srgb,var(--t3x-late) 30%,transparent)}
 .t3x-rr-due{flex:none;text-align:right;line-height:1.15}
 .t3x-rr-due>b{display:block;font-family:var(--font-mono);font-size:12.5px;color:var(--c);font-weight:600}
@@ -77,7 +81,6 @@ export function createReviewViews() {
 .t3x-rr-tip{position:fixed;z-index:60;background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.3);padding:9px 11px;line-height:1.5;font-size:12px;max-width:320px;pointer-events:none}
 .t3x-rr-tip b{font-weight:600}
 .t3x-rr-k{color:var(--muted-foreground)}
-.t3x-rr-lg{display:inline-block;font-size:10px;border-radius:4px;padding:0 4px;background:var(--secondary);color:var(--muted-foreground);margin:2px 3px 0 0}
 .t3x-rr-menu{position:fixed;z-index:61;background:var(--popover);color:var(--popover-foreground,var(--foreground));border:1px solid var(--border);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.3);padding:4px;min-width:180px;font-size:12.5px}
 .t3x-rr-menu button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:6px 8px;border-radius:5px;cursor:pointer}
 .t3x-rr-menu button:hover{background:var(--secondary)}
@@ -137,8 +140,59 @@ export function createReviewViews() {
 .t3x-rr-sub{color:var(--muted-foreground);font-size:12.5px;margin-bottom:4px}
 `;
 
+  // A label's pill is 22% of GitHub's color for it, its text 65% of that color and 35% of the text
+  // color. For very light, very dark and pale colors that isn't readable in one of the themes, so
+  // more of the text color is mixed in until the text has 4.5:1 on the pill (and until the pill
+  // stands out from the row). `row` is the least favourable row background, with its urgency tint.
+  const THEMES = {
+    l: { text: [24, 24, 27], row: [236, 236, 236] },
+    d: { text: [241, 243, 247], row: [36, 36, 36] },
+  };
+  const mix = (a, b, percent) => a.map((v, i) => (v * percent + b[i] * (100 - percent)) / 100);
+  const luminance = (rgb) => {
+    const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+    return (high + 0.05) / (low + 0.05);
+  };
+
+  // GitHub's color ("d1323f") -> the pill's CSS variables, or null (the neutral look). It goes into
+  // a style, so nothing but six hex digits gets through.
+  function labelStyle(color) {
+    if (typeof color !== "string" || !/^[0-9a-f]{6}$/i.test(color)) return null;
+    const rgb = [0, 2, 4].map((i) => parseInt(color.slice(i, i + 2), 16));
+    const style = { "--l": `#${color.toLowerCase()}` };
+    for (const [theme, { text, row }] of Object.entries(THEMES)) {
+      const pill = (percent) => mix(mix(rgb, text, percent), row, 22);
+      let back = 100;
+      while (back > 0 && contrast(pill(back), row) < 1.12) back -= 5;
+      let front = 65;
+      while (front > 0 && contrast(mix(rgb, text, front), pill(back)) < 4.5) front -= 5;
+      style[`--${theme}b`] = `${back}%`;
+      style[`--${theme}t`] = `${front}%`;
+    }
+    return style;
+  }
+
+  // A pull request's label, the same in every row style and in the hover card.
+  function label(h, name, color) {
+    const style = labelStyle(color);
+    return h.jsx(
+      "span",
+      // A short label keeps its own width; a long one may shrink to make room, but not to nothing.
+      {
+        className: `t3x-rr-lab${name.length > 12 ? " t3x-rr-lab-long" : ""}`,
+        ...(style ? { style } : {}),
+        children: name,
+      },
+      name,
+    );
+  }
+
   // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
-  //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, author,
+  //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, labelColor, author,
   //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge?,
   //     pending? (a new thread's checkout or setup under way: "Preparing…", "Running setup…") }
   // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
@@ -146,12 +200,21 @@ export function createReviewViews() {
     const { jsx, jsxs } = h;
     const span = (className, children, key) => jsx("span", { className, children }, key);
     const title = `#${m.number} ${m.title}`;
-    const meta = (parts) => {
+    // The label's pill first (if any), then the details with a "·" between them.
+    const meta = (parts, withLabel = false) => {
       const children = [];
       for (const part of parts.filter(Boolean)) {
         if (children.length) children.push(" · ");
         children.push(part);
       }
+      if (withLabel && m.label)
+        return jsxs("div", {
+          className: "t3x-rr-m t3x-rr-ml",
+          children: [
+            label(h, m.label, m.labelColor),
+            children.length ? jsxs("span", { className: "t3x-rr-rest", children }) : null,
+          ],
+        });
       return children.length ? jsxs("div", { className: "t3x-rr-m", children }) : null;
     };
     const threadMark = m.pending
@@ -206,10 +269,7 @@ export function createReviewViews() {
           children: [
             jsxs("div", {
               className: "t3x-rr-t",
-              children: [
-                jsx("div", { className: "t3x-rr-t", children: title }),
-                meta([m.label && span("t3x-rr-lab", m.label), m.author, threadMark]),
-              ],
+              children: [jsx("div", { className: "t3x-rr-t", children: title }), meta([m.author, threadMark], true)],
             }),
             team
               ? span("t3x-rr-num", "team")
@@ -242,7 +302,7 @@ export function createReviewViews() {
           ],
         }),
         jsx("div", { className: "t3x-rr-t2", children: m.title }),
-        m.label ? jsx("div", { className: "t3x-rr-m", children: span("t3x-rr-lab", m.label) }) : null,
+        meta([], true),
       ]);
     }
     if (style === "bar") {
@@ -256,7 +316,7 @@ export function createReviewViews() {
           ],
         }),
         team ? null : jsx("div", { className: "t3x-rr-bar", children: jsx("i", { style: { width: `${percent}%` } }) }),
-        meta([m.label && span("t3x-rr-lab", m.label), m.author, m.limitText, threadMark]),
+        meta([m.author, m.limitText, threadMark], true),
       ]);
     }
     // Stripe: one line of title and timer, then the urgency label (only when it set the limit), the
@@ -266,7 +326,7 @@ export function createReviewViews() {
         className: "t3x-rr-line",
         children: [span("t3x-rr-t", title), span("t3x-rr-num", team ? "team" : timer)],
       }),
-      meta([team ? m.teams : m.label, m.author, threadMark]),
+      meta([team && m.teams, m.author, threadMark], !team),
     ]);
   }
 
@@ -279,6 +339,7 @@ export function createReviewViews() {
       title: "Migrate checkout",
       timer: { short: "+1h 05m", clock: "+1:05" },
       label: "P0 Critical",
+      labelColor: "d1323f",
       author: "alex-m",
       thread: false,
       fraction: 1,
@@ -302,5 +363,5 @@ export function createReviewViews() {
     },
   ];
 
-  return { STYLES, CSS, row, SAMPLES };
+  return { STYLES, CSS, row, label, labelStyle, SAMPLES };
 }

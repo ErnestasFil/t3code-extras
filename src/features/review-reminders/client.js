@@ -1564,6 +1564,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     return safely(T3Icon, { project: group.t3, fallbackProjects: [], className: "size-4" }, badge);
   }
 
+  // An answer from a main process still on an older version has names only: no color.
+  const labelColorOf = (pr, name) => pr.labelColors?.[(pr.labels ?? []).indexOf(name)] ?? null;
+
   // The row model views.row() draws.
   function reviewModel(entry, s, now) {
     const { pr, item } = entry;
@@ -1576,6 +1579,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       title: pr.title,
       timer,
       label: item.limit?.label ?? null,
+      labelColor: labelColorOf(pr, item.limit?.label),
       teams: (pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "team",
       author: pr.author,
       thread: Boolean(entry.thread),
@@ -1590,7 +1594,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   function hoverLines(entry, s, now) {
     const { pr, item } = entry;
     const lines = [{ strong: `#${pr.number} ${pr.title}` }];
-    if (pr.labels?.length) lines.push({ labels: pr.labels });
+    if (pr.labels?.length) lines.push({ labels: pr.labels.map((name) => ({ name, color: labelColorOf(pr, name) })) });
     if (item.kind === "team")
       lines.push({
         text: `Requested from ${(pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "a team"} · by ${pr.author}`,
@@ -1717,7 +1721,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                 : line.labels
                   ? jsx(
                       "div",
-                      { children: line.labels.map((l) => jsx("span", { className: "t3x-rr-lg", children: l }, l)) },
+                      {
+                        className: "t3x-rr-labs",
+                        children: line.labels.map((l) => views.label({ jsx, jsxs }, l.name, l.color)),
+                      },
                       i,
                     )
                   : line.parts
