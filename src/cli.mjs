@@ -96,7 +96,7 @@ async function forEachApp(apps, work, log) {
 // update or a skipped feature is worth telling.
 // `mode`: how T3 Code is restarted (Settings: auto | ask | never). "later" and "declined" are
 // answers to the Ask first dialog, which the user has just seen.
-export function appliedNotice({ running, updated, skipped = [], version }, restart, mode = "auto") {
+export function appliedNotice({ running, updated, skipped = [], built = [], version }, restart, mode = "auto") {
   if (["restart", "give-up", "later", "declined"].includes(restart)) return null;
   if (running)
     return `T3 Code Extras is ready: restart T3 Code to load it.${
@@ -106,8 +106,15 @@ export function appliedNotice({ running, updated, skipped = [], version }, resta
           ? " You'll be asked to restart it once nothing runs in it."
           : " It restarts by itself once you are idle."
     }`;
+  const partly = built.some((b) => b.warnings?.length);
   if (updated || skipped.length)
-    return `Re-applied to T3 Code ${version}.${skipped.length ? " Some features were skipped (see apply.log)." : ""}`;
+    return `Re-applied to T3 Code ${version}.${
+      skipped.length
+        ? " Some features were skipped (see apply.log)."
+        : partly
+          ? " Some features work only in part (see apply.log)."
+          : ""
+    }`;
   return null;
 }
 
@@ -216,8 +223,11 @@ const commands = {
         if (!fs.existsSync(source)) throw new Error("it is patched and its backup is missing");
         const { built, skipped } = await buildFeatures(source, features);
         console.log(`${app.name} ${current.version} (${source})`);
-        for (const b of built)
-          console.log(`  ${b.feature.id}: ok (${b.relPath})${b.report.map((r) => `\n    ${r}`).join("")}`);
+        for (const b of built) {
+          const lines = [...b.warnings.map((w) => `WARNING: ${w}`), ...b.report];
+          const how = b.warnings.length ? "works only in part" : "ok";
+          console.log(`  ${b.feature.id}: ${how} (${b.relPath})${lines.map((line) => `\n    ${line}`).join("")}`);
+        }
         for (const s of skipped) console.log(`  ${s.feature.id}: skipped (${s.reason})`);
       },
       console.error,
@@ -251,6 +261,7 @@ const commands = {
         console.log(`${app.name} ${current.version}`);
         console.log(`  patch        ${patch}`);
         if (current.patched) console.log(`  features     ${current.features.join(", ")}`);
+        if (current.patched) for (const line of state.warnings ?? []) console.log(`  WARNING      ${line}`);
         console.log(`  auto-apply   ${autoApply}`);
         console.log(
           `  app          ${running.length === 0 ? "not running" : stale ? "running old code: restart it" : "running"}`,

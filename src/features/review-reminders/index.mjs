@@ -14,6 +14,7 @@ import {
   ROUTE,
   clientPrelude,
   planCheckoutOptions,
+  planPrepareMutation,
   planReviewReminders,
   planReviewService,
   planSetupWatch,
@@ -32,6 +33,23 @@ const isSidebarChunk = (source) => source.includes("data-sidebar-update") && sou
 
 export async function buildReviewRemindersPatch(source, context = {}) {
   const plan = planReviewReminders(source);
+  // What a user would notice missing: shown by `plan`, `apply` and `status` (see patcher.mjs).
+  const warnings = [];
+  // T3's pull request checkout: made in the main chunk by older builds, else in a chunk of its own.
+  if (!plan.bindings.mutation)
+    try {
+      if (!plan.bindings.hook) throw new Error("locate: T3's mutation hook not found");
+      if (!context.archive) throw new Error("locate: T3's other chunks weren't looked at");
+      const prepare = planPrepareMutation(context.archive, source);
+      plan.edits.push(...prepare.edits);
+      plan.bindings.mutation = prepare.mutation;
+    } catch (error) {
+      warnings.push(
+        `T3's pull request checkout was not found (${error.message}): a click on a pull request without a thread makes a worktree on a new branch from its head branch, not on the branch itself`,
+      );
+    }
+  if (!plan.bindings.threadCommands)
+    warnings.push("T3's Rename thread was not found: a new thread doesn't get the pull request's title");
   // T3's own checkout options (serialised per folder, branch state refreshed after), when found.
   let checkoutNote = null;
   if (plan.bindings.mutation && context.archive)
@@ -80,7 +98,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   if (rowNote) report.push(rowNote);
   if (!plan.bindings.providers || !plan.bindings.draftStore)
     report.push("provider: new threads get T3's default (T3's provider list not found)");
-  return { code, plan, report };
+  return { code, plan, report, warnings };
 }
 
 export async function buildReviewServicePatch(source) {

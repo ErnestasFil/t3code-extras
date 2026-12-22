@@ -13,10 +13,11 @@
 // the PR's head branch, the way T3's own "check out pull request" does (T3's server makes the
 // worktree and runs the project's setup script for the thread). The thread opens at once, locked
 // until that script is done (T3's terminal metadata says when; "Use now" unlocks it early). Nothing
-// is sent to an agent.
+// is sent to an agent. The thread is remembered, so the next click opens it again. Without T3's
+// checkout the thread gets a worktree from the head branch, on a branch T3 names.
 //
 // Local state (localStorage, shared by the windows): which PRs were seen, opened, hidden or
-// snoozed, which pop-ups fired, and which lists are collapsed.
+// snoozed, which thread a click made, which pop-ups fired, and which lists are collapsed.
 export function createReviewRemindersClient(getPage, flags, settings, rules, views, config, makeLockStore) {
   const FEATURE = "review-reminders";
   const STATE_KEY = "t3code-extras:reviews:state:v1";
@@ -72,9 +73,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     fired: {},
     collapsed: {},
     baselines: {},
-    // "<environmentId>|<threadId>": { title, at, renamedAt, regenerated, tries }: the pull
+    // "<environmentId>|<threadId>": { title, at, tracked, renamedAt, regenerated, tries }: the pull
     // request's title for a thread made from a row, until T3 has it (see applyTitles).
     titles: {},
+    // <pull request url>: { environmentId, threadId, draftId, branch, worktreePath, checkedOut, at }:
+    // the thread a click made for it (see remember).
+    made: {},
   };
   let local = null;
   const localListeners = new Set();
@@ -107,6 +111,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       next[key] = Object.fromEntries(Object.entries(next[key]).filter(keep));
     next.snoozed = Object.fromEntries(Object.entries(next.snoozed).filter(([, until]) => until > now));
     next.titles = Object.fromEntries(Object.entries(next.titles).filter(([, w]) => w?.at > now - TITLE_KEEP_MS));
+    next.made = Object.fromEntries(Object.entries(next.made).filter(([url, m]) => keep([url, m?.at])));
     local = next;
     try {
       globalThis.localStorage?.setItem(STATE_KEY, JSON.stringify(next));
@@ -264,6 +269,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     globalThis.window?.addEventListener("focus", onFocus);
     globalThis.window?.addEventListener("blur", onBlur);
     globalThis.document?.addEventListener?.("visibilitychange", onVisibility);
+    watchDrafts();
     void refresh({ reason: "focus" });
   }
   function stop() {
@@ -272,6 +278,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     globalThis.window?.removeEventListener("focus", onFocus);
     globalThis.window?.removeEventListener("blur", onBlur);
     globalThis.document?.removeEventListener?.("visibilitychange", onVisibility);
+    unwatchDrafts?.();
+    unwatchDrafts = null;
     globalThis.clearTimeout(timer);
     globalThis.clearTimeout(deferred);
     timer = deferred = null;
@@ -307,13 +315,19 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   // linked to the pull request, or whose worktree (or, without one, the project folder) or branch
   // is the pull request's head branch. The most recently updated one. A branch says nothing for a
   // pull request from a fork (its `main` is not ours) or one whose head is the default branch
-  // (every thread on the project folder would match): those match by their link only.
-  function findThread(pr, group, threads, rootByProject, branches) {
+  // (every thread on the project folder would match): those match by their link only. The thread a
+  // click made for the pull request (`made`) always counts: T3 may have put it on a branch of its own.
+  function findThread(pr, group, threads, rootByProject, branches, made) {
+    const own = made?.[pr.url];
     const head = pr.headRefName;
     const byBranch = Boolean(head) && !pr.crossRepository && head !== group.defaultBranch;
     const matches = [];
     for (const t of threads ?? []) {
       if (!usableThread(t)) continue;
+      if (own && t.id === own.threadId && t.environmentId === own.environmentId) {
+        matches.push(t);
+        continue;
+      }
       const root = rootByProject.get(`${t.environmentId ?? ""}:${t.projectId ?? ""}`);
       if (!root || !group.roots.includes(root)) continue;
       const folder = typeof t.worktreePath === "string" && t.worktreePath ? t.worktreePath : root;
@@ -423,7 +437,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           pr,
           item,
           start,
-          thread: findThread(pr, group, threads, rootByProject, answer.branches),
+          thread: findThread(pr, group, threads, rootByProject, answer.branches, store.made),
           group,
         };
         (direct ? group.items : group.team).push(entry);
@@ -446,7 +460,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             pr,
             status,
             activity,
-            thread: findThread(pr, group, threads, rootByProject, answer.branches),
+            thread: findThread(pr, group, threads, rootByProject, answer.branches, store.made),
             group,
           });
         }
@@ -827,6 +841,107 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
   }
 
+  // ---------------------------------------------------------------- the thread a click made
+  // Remembered per pull request in the local state (so after a restart too), for the next click on
+  // the row. T3's own links aren't enough: without its pull request checkout, T3 puts the thread on
+  // a branch of its own, and links the pull request only once the first message is sent. `branch`
+  // and `worktreePath` are what its draft was given; `checkedOut` false asks for the checkout again on the next click.
+  function remember(pr, environmentId, draft, { branch = null, worktreePath = null, checkedOut = false } = {}) {
+    if (!environmentId || !draft?.threadId) return;
+    const { threadId, draftId = null } = draft;
+    setLocal((s) => {
+      // T3 reuses a project's unsent draft: it is the last pull request's, and no longer another's.
+      s.made = Object.fromEntries(Object.entries(s.made).filter(([, m]) => m.threadId !== threadId));
+      s.made[pr.url] = { environmentId, threadId, draftId, branch, worktreePath, checkedOut, at: Date.now() };
+    });
+  }
+  const draftSession = (draftId) => {
+    try {
+      return (draftId && bindings().draftStore?.getState?.().getDraftSession?.(draftId)) || null;
+    } catch {
+      return null;
+    }
+  };
+  const isDraftOf = (session, m) => session?.threadId === m.threadId && session.promotedTo == null;
+  // Is the unsent draft still on what it was given: the worktree checked out for it (T3 may follow a
+  // branch change in there), or the branch to make one from? Unknown counts as yes.
+  const isOurs = (session, m) =>
+    m.worktreePath
+      ? session.worktreePath === undefined || session.worktreePath === m.worktreePath
+      : !m.branch || session.branch === undefined || session.branch === m.branch;
+  // Keeps what is remembered in step with T3's unsent drafts. One taken for something else (T3's "New
+  // thread" reuses it and takes the branch off, or the user picks another one) is no longer the pull
+  // request's: neither its thread nor its name. One whose first message failed gets a new thread id.
+  function checkDrafts() {
+    const changes = [];
+    for (const [url, m] of Object.entries(getLocal().made)) {
+      const session = draftSession(m.draftId);
+      if (!session || session.promotedTo != null) continue;
+      if (!isOurs(session, m)) changes.push([url, m, null]);
+      else if (typeof session.threadId === "string" && session.threadId !== m.threadId)
+        changes.push([url, m, session.threadId]);
+    }
+    if (!changes.length) return;
+    setLocal((s) => {
+      s.made = { ...s.made };
+      s.titles = { ...s.titles };
+      for (const [url, m, threadId] of changes) {
+        const title = s.titles[titleKey(m.environmentId, m.threadId)];
+        delete s.titles[titleKey(m.environmentId, m.threadId)];
+        delete s.made[url];
+        if (!threadId) continue;
+        s.made[url] = { ...m, threadId };
+        if (title) s.titles[titleKey(m.environmentId, threadId)] = title;
+      }
+    });
+  }
+  let unwatchDrafts = null;
+  function watchDrafts() {
+    try {
+      checkDrafts();
+      unwatchDrafts ??= bindings().draftStore?.subscribe?.(checkDrafts) ?? null;
+    } catch (error) {
+      console.warn("[t3code-extras reviews] T3's drafts can't be watched", error);
+    }
+  }
+  // The pull request's unsent draft, opened again. Not when its checkout failed and can be retried.
+  function openDraft(pr) {
+    checkDrafts();
+    const m = getLocal().made[pr.url];
+    if (!m || !actions.navigate || !isDraftOf(draftSession(m.draftId), m)) return false;
+    if (!m.checkedOut && actions.prepare) return false;
+    setLocal((s) => void (s.opened[pr.url] = Date.now()));
+    try {
+      void Promise.resolve(actions.navigate({ to: "/draft/$draftId", params: { draftId: m.draftId } })).catch(() => {});
+      return true;
+    } catch (error) {
+      console.warn("[t3code-extras reviews] could not open the thread", error);
+      return false;
+    }
+  }
+
+  const fallbackOptions = (pr) =>
+    pr.headRefName && !pr.crossRepository ? { branch: pr.headRefName, envMode: "worktree" } : undefined;
+  // Without T3's checkout: the draft asks T3 for a worktree of the head branch, made when the first
+  // message is sent (T3 names that worktree's branch itself). `checkoutPullRequest` makes T3 link the
+  // pull request to the thread then, as after its own checkout. A fork's branch isn't in this
+  // repository: that draft stays on the project folder. True when the draft asks for the worktree.
+  function fallBack(pr, environmentId, draft) {
+    const branch = pr.headRefName && !pr.crossRepository ? pr.headRefName : null;
+    const state = bindings().draftStore?.getState?.();
+    const asks = Boolean(branch && draft?.draftId && state?.setDraftThreadContext);
+    remember(pr, environmentId, draft, { branch: asks ? branch : null });
+    if (asks)
+      state.setDraftThreadContext(draft.draftId, {
+        branch,
+        worktreePath: null,
+        envMode: "worktree",
+        workspaceExplicit: true,
+        checkoutPullRequest: { url: pr.url, branch },
+      });
+    return asks;
+  }
+
   async function newThreadNow(group, pr) {
     const project = group?.t3;
     setLocal((s) => void (s.opened[pr.url] = Date.now()));
@@ -837,9 +952,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const ref = { environmentId: project.environmentId, projectId: project.id };
     const store = bindings().draftStore;
     if (!actions.prepare) {
-      const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
+      const made = await actions.handleNewThread(ref, fallbackOptions(pr));
       applyModel(project.environmentId, made?.draftId, group?.repo);
       wantTitle(project.environmentId, made?.threadId, pr);
+      fallBack(pr, project.environmentId, made);
       return;
     }
     const id = toast({ type: "loading", title: `Checking out #${pr.number} in a worktree…`, description: pr.title });
@@ -915,6 +1031,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       if (result?._tag !== "Success")
         throw new Error(result?.failure?.message ?? result?.cause?.message ?? "the checkout failed");
       const { branch, worktreePath } = result.value ?? {};
+      remember(pr, project.environmentId, draft, { branch, worktreePath, checkedOut: true });
       store?.getState?.().setDraftThreadContext?.(draft.draftId, {
         branch,
         worktreePath,
@@ -959,34 +1076,23 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     } catch (error) {
       // Unlocked at once, so the error can be read and acted on in the thread.
       unlock();
-      // The draft is not left on the project folder: it asks T3 for a worktree of the branch, made
-      // when the first message is sent (a fork's branch isn't in this repository, so not for those).
       let fallback = false;
-      if (pr.headRefName && !pr.crossRepository)
-        try {
-          if (draft?.draftId && store?.getState?.().setDraftThreadContext) {
-            store.getState().setDraftThreadContext(draft.draftId, {
-              branch: pr.headRefName,
-              worktreePath: null,
-              envMode: "worktree",
-              workspaceExplicit: true,
-            });
-            fallback = true;
-          } else if (!draft) {
-            const made = await actions.handleNewThread(ref, { branch: pr.headRefName, envMode: "worktree" });
-            applyModel(project.environmentId, made?.draftId, group?.repo);
-            wantTitle(project.environmentId, made?.threadId, pr);
-            fallback = true;
-          }
-        } catch {
-          fallback = false;
+      try {
+        if (!draft && fallbackOptions(pr)) {
+          draft = await actions.handleNewThread(ref, fallbackOptions(pr));
+          applyModel(project.environmentId, draft?.draftId, group?.repo);
+          wantTitle(project.environmentId, draft?.threadId, pr);
         }
+        fallback = fallBack(pr, project.environmentId, draft);
+      } catch {
+        fallback = false;
+      }
       updateToast(id, {
         type: "error",
         title: `Could not check out #${pr.number}`,
         description: `${String(error?.message ?? error)}. ${
           fallback
-            ? `The new thread will get a worktree of ${pr.headRefName} when you send the first message.`
+            ? `The new thread will get a worktree from ${pr.headRefName}, on a branch of its own, when you send the first message.`
             : "The new thread is on the project folder."
         }`,
       });
@@ -1020,7 +1126,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   function wantTitle(environmentId, threadId, pr) {
     if (!environmentId || !threadId) return;
     setLocal((s) => {
-      s.titles = { ...s.titles, [titleKey(environmentId, threadId)]: { title: threadTitleOf(pr), at: Date.now() } };
+      s.titles = {
+        ...s.titles,
+        [titleKey(environmentId, threadId)]: { title: threadTitleOf(pr), at: Date.now(), tracked: true },
+      };
     });
   }
   const renaming = new Set();
@@ -1040,6 +1149,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       const [environmentId, threadId] = key.split("|");
       const thread = threads.find((t) => t?.id === threadId && (t.environmentId ?? environmentId) === environmentId);
       if (!thread) continue; // still a draft
+      // Left by a version that could not rename on this T3 build and didn't watch its drafts: by now
+      // the thread may have the user's own name, or never have been the pull request's.
+      if (!want.tracked && !want.renamedAt) {
+        changeTitle(key, null);
+        continue;
+      }
       if (thread.titleRegeneration != null) {
         if (want.renamedAt && !want.regenerated) changeTitle(key, { regenerated: true });
         continue; // T3 is naming it: after that
@@ -1089,7 +1204,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   }
   function draftTitleById(draftId) {
     try {
-      const session = bindings().draftStore?.getState?.().getDraftSession?.(draftId) ?? null;
+      const session = draftSession(draftId);
       if (!session || session.promotedTo != null) return null;
       return draftTitle(session.environmentId, session.threadId);
     } catch {
@@ -1120,7 +1235,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   function openOrCreate(entry) {
     if (isPending(entry.pr)) return openPending(entry.pr);
-    if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
+    if (openThread(entry.thread, entry.pr) || openDraft(entry.pr)) return;
+    void newThread(entry.group, entry.pr);
   }
 
   function snooze(pr) {
@@ -1740,8 +1856,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const router = useRouter ? useRouter() : null;
     const mutation = prepareMutation();
     const prepare = useMutation && mutation ? useMutation(mutation, { reportFailure: false }) : null;
-    // T3's "Rename thread", the same way its sidebar makes it.
-    const renameCommand = useMutation && mutation ? renameMutation() : null;
+    // T3's "Rename thread", the same way its sidebar makes it (with or without its checkout).
+    const renameCommand = useMutation ? renameMutation() : null;
     const rename = renameCommand ? useMutation(renameCommand, { reportFailure: false }) : null;
     actions.handleNewThread = typeof newThreadApi?.handleNewThread === "function" ? newThreadApi.handleNewThread : null;
     actions.navigate = typeof router?.navigate === "function" ? router.navigate.bind(router) : null;
@@ -2034,8 +2150,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                   children: views.row(h, rowModel, "stripe", {
                     onClick: () => {
                       markSeen(entry.pr);
-                      if (isPending(entry.pr)) return openPending(entry.pr);
-                      if (!openThread(entry.thread, entry.pr)) void newThread(entry.group, entry.pr);
+                      openOrCreate(entry);
                     },
                     onContextMenu: (e) => mineMenu(e, entry, model.viewer),
                     ...hoverHandlers(entry.pr.url, () => mineHoverLines(entry, model.viewer, now)),
@@ -2069,6 +2184,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       sendComments,
       newThread,
       openThread,
+      openOrCreate,
+      checkDrafts,
       waitForSetup,
       isPending,
       lockStore,

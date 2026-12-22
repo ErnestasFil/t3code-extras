@@ -17,7 +17,9 @@ test("every feature applies to the installed T3 Code, without warnings", skipWit
     features.map((f) => f.id),
   );
   const warnings = built.flatMap((b) =>
-    b.report.filter((line) => /warning|skipped/.test(line)).map((line) => `${b.feature.id}: ${line}`),
+    [...b.warnings, ...b.report.filter((line) => /warning|skipped/.test(line))].map(
+      (line) => `${b.feature.id}: ${line}`,
+    ),
   );
   assert.deepEqual(warnings, []);
 });

@@ -23,7 +23,8 @@ const sidebar = archive ? archive.readText(reviewRemindersFeature.findTarget(arc
 const mainProcess = archive ? archive.readText(reviewServiceFeature.findTarget(archive)) : "";
 
 test("the sidebar's anchors are found and the self-test passes", skipWithoutApp, async () => {
-  const { plan, report } = await buildReviewRemindersPatch(sidebar);
+  const { plan, report, warnings } = await buildReviewRemindersPatch(sidebar, { archive });
+  assert.deepEqual(warnings, []);
   for (const key of ["useNewThread", "useRouter", "draftStore", "toasts", "ProjectIcon", "ReactDOM"])
     assert.ok(plan.bindings[key], `${key} found`);
   assert.ok(plan.bindings.mutation, "T3's pull request checkout (preparePullRequestThread) can be made");
@@ -70,7 +71,7 @@ test(
 
 test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
   const renamed = renameAll(sidebar);
-  const { plan } = await buildReviewRemindersPatch(renamed);
+  const { plan } = await buildReviewRemindersPatch(renamed, { archive });
   assert.notEqual(plan.bindings.useNewThread, planReviewReminders(sidebar).bindings.useNewThread);
   assert.ok(plan.bindings.mutation);
 });

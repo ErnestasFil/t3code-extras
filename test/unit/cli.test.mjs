@@ -118,6 +118,22 @@ test("status reports every app, also after one that fails", async () => {
   assert.ok(brokenLine >= 0 && healthyLine > brokenLine, output);
 });
 
+test("a feature that works only in part: apply logs it, status keeps saying it while it is applied", async () => {
+  const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
+  const partly = {
+    ...fakeFeature("x", "x"),
+    build: (source) => ({ code: `${source}/* patched */`, warnings: ["the checkout was not found"] }),
+  };
+  const lines = [];
+  const result = await apply(app, [partly], { log: (line) => lines.push(line) });
+  assert.ok(lines.includes("  x: WARNING: the checkout was not found"), lines.join("\n"));
+  assert.match((await run("status")).output, /WARNING +x: the checkout was not found/);
+  const closed = { ...result, running: false, updated: true };
+  assert.match(appliedNotice(closed, "none"), /Some features work only in part/);
+  await run("revert");
+  assert.doesNotMatch((await run("status")).output, /WARNING/);
+});
+
 test("install loads the launch agent, watching the Nightly apps", async () => {
   const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
   const { output } = await run("install");

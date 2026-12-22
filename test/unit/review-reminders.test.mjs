@@ -60,7 +60,8 @@ test("locate: the sidebar's anchors in a made-up chunk", () => {
   assert.equal(plan.bindings.draftStore, "td");
   assert.equal(plan.bindings.toasts, "K");
   assert.equal(plan.bindings.ProjectIcon, "im");
-  assert.deepEqual(plan.bindings.mutation, { factory: "ji", registry: "Nt", tags: "rd", hook: "Cd" });
+  assert.deepEqual(plan.bindings.mutation, { factory: "ji", registry: "Nt", tags: "rd" });
+  assert.equal(plan.bindings.hook, "Cd");
   assert.equal(plan.bindings.threadCommands, "Ji");
   assert.equal(plan.bindings.providers, "Gu", "T3's provider instances, from its default model for a new draft");
 });
@@ -166,11 +167,13 @@ test("locate: without the optional anchors, the feature still builds", async () 
   const bare = CHUNK.replace("K.add({type:`error`,title:`x`});", "")
     .replace("let mm=Cd(hm.x,V);", "")
     .replace("let rn=Cd(Ji.updateMetadata,V);", "");
-  const { plan, report } = await buildReviewRemindersPatch(bare);
+  const { plan, report, warnings } = await buildReviewRemindersPatch(bare);
   assert.equal(plan.bindings.toasts, null);
   assert.equal(plan.bindings.mutation, null);
   assert.ok(report.includes("open and new thread: ok"), report.join("\n"));
   assert.ok(report.some((line) => /without toasts, mutation/.test(line)));
+  assert.match(warnings.join("\n"), /T3's pull request checkout was not found/);
+  assert.match(warnings.join("\n"), /T3's Rename thread was not found/);
 });
 
 test("locate: the service wraps T3's handler, or the update service's wrapper of it", async () => {
@@ -1808,7 +1811,7 @@ test("client: a new thread gets the pull request's title, through T3's rename, o
     actions.rename = async (input) => (renames.push(input), { _tag: "Success" });
     const key = "local|t9";
     const want = (fields = {}) =>
-      setLocal((s) => void (s.titles = { [key]: { title: "#9 Fix it", at: Date.now(), ...fields } }));
+      setLocal((s) => void (s.titles = { [key]: { title: "#9 Fix it", at: Date.now(), tracked: true, ...fields } }));
     const thread = (fields) => ({ id: "t9", environmentId: "local", title: "pnpm", ...fields });
 
     // Still a draft: nothing. T3 naming it: after that.
@@ -1870,4 +1873,263 @@ test("client: the new thread's title is asked for when it is made, from Reviews 
       headRefName: "b6",
     });
     assert.equal(getLocal().titles["local|t6"]?.title, "#6 Other");
+  }));
+
+// ---- T3 build 6574 on: the main chunk makes no such mutation itself
+const CHUNK_6574 = CHUNK.replace(/var hm=ji\(.*\n/, "var hm={x:1};\n");
+const CHECKOUT_6574 = `import{xi as ie,bi as C,gi as T,mk as _,Yi as v,Xj as g}from"./ownerWindow.js";
+function _e(e){return{preparePullRequestThread:_(e,{label:\`environment-data:git:prepare-pull-request-thread\`,tag:g.gitPreparePullRequestThread,scheduler:ie,concurrency:C,onSettled:({environmentId:e,input:t},n)=>T(n,{environmentId:e,cwd:t.cwd})})}}var U=_e(v);export{U};`;
+const ASSETS = "apps/server/dist/client/assets";
+
+test("locate: T3's checkout made in another chunk is imported (T3 build 6574)", async () => {
+  assert.equal(planReviewReminders(CHUNK_6574).bindings.mutation, null);
+  const archive = fakeArchive({
+    [`${ASSETS}/usePullRequestActions.js`]: CHECKOUT_6574,
+    // Only names the tag: not a place that makes the mutation.
+    [`${ASSETS}/ownerWindow.js`]: "var Q={gitPreparePullRequestThread:`git.prepare`},c={concurrency:1};",
+  });
+  const { code, report, warnings } = await buildReviewRemindersPatch(CHUNK_6574, { archive });
+  assert.deepEqual(warnings, []);
+  assert.match(code, /mk as __t3xRrFactory,Yi as __t3xRrMutations,Xj as __t3xRrTags/);
+  assert.match(code, /__t3xRrTags\.gitPreparePullRequestThread\?__t3xRrFactory\(__t3xRrMutations,\{label:/);
+  for (const line of [
+    "checkout: T3's scheduler, concurrency and onSettled",
+    "title: a new thread is named after the pull request",
+  ])
+    assert.ok(report.includes(line), report.join("\n"));
+});
+
+test("locate: a checkout that isn't found is a warning; threads are still named", async () => {
+  const chunks = [
+    null,
+    CHECKOUT_6574.replace("_e(v)", "_e({})"), // the registry isn't an import
+    CHECKOUT_6574.replace("var U=_e(v)", "var U=_e(v),W=_e(g)"), // which one?
+    CHECKOUT_6574.replace("./ownerWindow.js", "./elsewhere.js"), // the main chunk doesn't have it
+    CHECKOUT_6574.replace("gitPreparePullRequestThread", "gitCheckOut"),
+  ];
+  for (const chunk of chunks) {
+    const archive = fakeArchive(chunk ? { [`${ASSETS}/usePullRequestActions.js`]: chunk } : {});
+    const { code, report, warnings } = await buildReviewRemindersPatch(CHUNK_6574, { archive });
+    assert.equal(warnings.length, 1, warnings.join("\n"));
+    assert.match(warnings[0], /^T3's pull request checkout was not found \(locate: /);
+    assert.doesNotMatch(code, /__t3xRrFactory/);
+    assert.ok(report.includes("title: a new thread is named after the pull request"), report.join("\n"));
+  }
+});
+
+// ---- the thread a click made is opened by the next click
+// A T3 with a draft store: one reusable draft per project, as T3's "new thread" does it.
+function fakeT3({ checkout = null } = {}) {
+  const t3 = { ...newT3(), sessions: {}, threads: [], renames: [], listeners: new Set(), made: 0 };
+  const change = (draftId, fields) => {
+    t3.sessions[draftId] = { ...t3.sessions[draftId], ...fields };
+    for (const listener of [...t3.listeners]) listener();
+  };
+  t3.change = change;
+  t3.handleNewThread = async (ref, options) => {
+    t3.newThreads.push({ ref, options });
+    let draftId = Object.keys(t3.sessions).find((id) => t3.sessions[id].promotedTo === null);
+    if (!draftId) {
+      draftId = `draft-${++t3.made}`;
+      t3.sessions[draftId] = { environmentId: "local", threadId: `thread-${t3.made}`, promotedTo: null };
+    }
+    change(draftId, {
+      worktreePath: null,
+      branch: options?.branch ?? null,
+      envMode: options?.envMode ?? "local",
+      checkoutPullRequest: null,
+    });
+    return { draftId, threadId: t3.sessions[draftId].threadId };
+  };
+  // The first message: T3 makes the thread, in a fallback's worktree on a branch of its own.
+  t3.send = (draftId) => {
+    const s = t3.sessions[draftId];
+    const thread = { id: s.threadId, environmentId: "local", projectId: "p1", title: "Branch review" };
+    thread.branch = s.worktreePath ? s.branch : "t3/branch-review";
+    thread.worktreePath = s.worktreePath ?? "/work/wt/t3-1a2b";
+    change(draftId, { promotedTo: { environmentId: "local", threadId: s.threadId } });
+    t3.threads = [...t3.threads, thread];
+    return thread;
+  };
+  // A new window (or T3 restarted): only localStorage and T3's own drafts and threads are left.
+  t3.open = () => {
+    const client = makeClient(t3, {
+      draftStore: {
+        subscribe: (listener) => (t3.listeners.add(listener), () => t3.listeners.delete(listener)),
+        getState: () => ({
+          getDraftSession: (id) => t3.sessions[id] ?? null,
+          setDraftThreadContext: (id, context) => change(id, context),
+        }),
+      },
+    });
+    const { actions, build, getLocal, openOrCreate } = client.internals;
+    Object.assign(actions, {
+      handleNewThread: t3.handleNewThread,
+      navigate: (to) => (t3.navigations.push(to), Promise.resolve()),
+      prepare: checkout,
+      rename: async (input) => (t3.renames.push(input), { _tag: "Success" }),
+    });
+    const { projects } = fakeSidebar();
+    const row = () => {
+      const now = Date.now();
+      const model = build(fakeAnswer(now), projects, t3.threads, PREFS, getLocal(), now);
+      return model.items.find((e) => e.pr.number === 412);
+    };
+    const click = async () => {
+      openOrCreate(row());
+      await sleep(5);
+    };
+    return { ...client.internals, row, click };
+  };
+  return t3;
+}
+const PR_URL = `https://github.com/${REPO}/pull/412`;
+const threadPage = (threadId) => ({ to: "/$environmentId/$threadId", params: { environmentId: "local", threadId } });
+
+test("client: without T3's checkout, a second click opens the first thread, on T3's own branch, after a restart too", () =>
+  withPage(async () => {
+    const t3 = fakeT3();
+    let app = t3.open();
+    await app.click();
+    assert.deepEqual(t3.newThreads[0].options, { branch: "fix/checkout-rounding", envMode: "worktree" });
+    assert.deepEqual(
+      t3.sessions["draft-1"].checkoutPullRequest,
+      { url: PR_URL, branch: "fix/checkout-rounding" },
+      "T3 links the pull request once the first message is sent",
+    );
+    // Still a draft: the same one, also after a restart.
+    await app.click();
+    app = t3.open();
+    await app.click();
+    assert.equal(t3.newThreads.length, 1);
+    assert.deepEqual(t3.navigations.at(-1), { to: "/draft/$draftId", params: { draftId: "draft-1" } });
+    // Sent: the thread is on a branch T3 named, and isn't linked. It gets the pull request's title.
+    const thread = t3.send("draft-1");
+    assert.equal(thread.branch, "t3/branch-review");
+    await app.applyTitles(t3.threads);
+    assert.deepEqual(t3.renames, [
+      { environmentId: "local", input: { threadId: "thread-1", title: "#412 Fix checkout rounding" } },
+    ]);
+    await app.click();
+    assert.deepEqual(t3.navigations.at(-1), threadPage("thread-1"));
+    app = t3.open();
+    await app.click();
+    assert.deepEqual(t3.navigations.at(-1), threadPage("thread-1"), "after a restart");
+    assert.equal(t3.newThreads.length, 1);
+    // Another environment's thread with that id isn't it.
+    t3.threads = [{ ...thread, environmentId: "other" }];
+    assert.equal(app.row().thread, null);
+  }));
+
+test("client: a remembered thread that is archived, deleted or gone isn't opened; a click makes a new one", () =>
+  withPage(async () => {
+    for (const change of [
+      (thread) => [{ ...thread, archivedAt: "2026-12-01T00:00:00Z" }],
+      (thread) => [{ ...thread, deletedAt: "2026-12-01T00:00:00Z" }],
+      () => [],
+    ]) {
+      const t3 = fakeT3();
+      const app = t3.open();
+      await app.click();
+      t3.threads = change(t3.send("draft-1"));
+      assert.equal(app.row().thread, null);
+      await app.click();
+      assert.equal(t3.newThreads.length, 2);
+      const second = t3.send("draft-2");
+      assert.equal(app.row().thread?.id, second.id, "the new one from then on");
+      globalThis.localStorage.removeItem("t3code-extras:reviews:state:v1");
+    }
+  }));
+
+test("client: an unsent draft taken for something else is no longer the pull request's", () =>
+  withPage(async () => {
+    const t3 = fakeT3();
+    const app = t3.open();
+    globalThis.fetch = async () => ({ headers: new Map(), json: async () => null });
+    app.start();
+    await app.click();
+    assert.ok(app.getLocal().made[PR_URL]);
+    // T3's "New thread" in the same project reuses the draft, without the branch.
+    await t3.handleNewThread({ environmentId: "local", projectId: "p1" });
+    assert.equal(app.getLocal().made[PR_URL], undefined);
+    const thread = t3.send("draft-1");
+    assert.equal(app.row().thread, null, "not the pull request's thread");
+    await app.applyTitles([thread]);
+    assert.deepEqual(t3.renames, [], "nor named after it");
+    app.stop();
+    assert.equal(t3.listeners.size, 0);
+  }));
+
+test("client: a first message that failed gives the draft a new thread id: followed, with its title", () =>
+  withPage(async () => {
+    const t3 = fakeT3();
+    const app = t3.open();
+    await app.click();
+    t3.change("draft-1", { threadId: "thread-1b" });
+    await app.click();
+    assert.equal(t3.newThreads.length, 1);
+    const thread = t3.send("draft-1");
+    assert.equal(app.row().thread?.id, "thread-1b");
+    await app.applyTitles([thread]);
+    assert.deepEqual(t3.renames, [
+      { environmentId: "local", input: { threadId: "thread-1b", title: "#412 Fix checkout rounding" } },
+    ]);
+  }));
+
+test("client: a failed checkout is tried again on the unsent draft; its sent thread is opened", () =>
+  withPage(async () => {
+    let checkouts = 0;
+    let works = false;
+    const checkout = async () =>
+      ++checkouts && works
+        ? { _tag: "Success", value: { branch: "fix/checkout-rounding", worktreePath: "/work/wt/412" } }
+        : { _tag: "Failure", failure: { message: "offline" } };
+    const t3 = fakeT3({ checkout });
+    const app = t3.open();
+    await app.click();
+    assert.equal(checkouts, 1);
+    assert.equal(t3.sessions["draft-1"].checkoutPullRequest.url, PR_URL);
+    works = true;
+    await app.click();
+    assert.equal(checkouts, 2, "tried again");
+    assert.equal(t3.sessions["draft-1"].worktreePath, "/work/wt/412");
+    await app.click();
+    assert.equal(checkouts, 2, "checked out: the draft is opened");
+    t3.change("draft-1", { branch: "fix/renamed-in-the-worktree" });
+    await app.click();
+    assert.equal(checkouts, 2, "still its worktree");
+    // Fails, and is sent anyway: T3's own branch, still this pull request's thread.
+    globalThis.localStorage.removeItem("t3code-extras:reviews:state:v1");
+    works = false;
+    const other = fakeT3({ checkout });
+    const again = other.open();
+    await again.click();
+    other.send("draft-1");
+    await again.click();
+    assert.deepEqual(other.navigations.at(-1), threadPage("thread-1"));
+    assert.equal(checkouts, 3);
+  }));
+
+test("client: a fork's draft without T3's checkout stays on the project folder, and is remembered", () =>
+  withPage(async () => {
+    const t3 = fakeT3();
+    const app = t3.open();
+    const entry = app.row();
+    app.openOrCreate({ ...entry, pr: { ...entry.pr, crossRepository: true } });
+    await sleep(5);
+    assert.equal(t3.newThreads[0].options, undefined, "its branch isn't in this repository");
+    const thread = t3.send("draft-1");
+    assert.equal(app.row().thread?.id, thread.id);
+  }));
+
+test("client: a title left by a version that couldn't rename is dropped, not set over the thread's name", () =>
+  withPage(async () => {
+    const t3 = fakeT3();
+    const app = t3.open();
+    app.setLocal((s) => void (s.titles = { "local|t9": { title: "#9 Fix it", at: Date.now() } }));
+    await app.applyTitles([]);
+    assert.ok(app.getLocal().titles["local|t9"], "still a draft: it shows the title");
+    await app.applyTitles([{ id: "t9", environmentId: "local", title: "My own name" }]);
+    assert.deepEqual(t3.renames, []);
+    assert.equal(app.getLocal().titles["local|t9"], undefined);
   }));

@@ -17,8 +17,10 @@
 //               `H(mutation, { reportFailure: false })`. With them the client makes T3's own
 //               "prepare pull request thread" (T.gitPreparePullRequestThread), as T3's pull request
 //               checkout does; without them, a new thread asks T3 for a worktree of the branch.
+//               Since build 6574 the main chunk has no such mutation: F, R and T are then read from
+//               the chunk that makes T3's own one (planPrepareMutation) and imported.
 //   threadCommands (optional) T3's thread commands X of its "Rename thread", H(X.updateMetadata, ...):
-//               a thread made from a row is renamed to the pull request through it (with `mutation`).
+//               a thread made from a row is renamed to the pull request through it (with the hook H).
 //   checkout    (optional) the scheduler, concurrency and onSettled T3's own pull request actions
 //               pass to that mutation (planCheckoutOptions): read from the chunk that defines it,
 //               they are exports of a shared chunk, so they are imported into the main chunk too.
@@ -279,9 +281,11 @@ export function planReviewReminders(source) {
   bindings.toasts = toastName && toastOthers.has(toastName) ? toastName : null;
   bindings.ProjectIcon = icons.top();
   bindings.ReactDOM = domNamespaces.top();
-  const mutation = { factory: factories.top(), registry: registries.top(), tags: tags.top(), hook: hooks.top() };
-  bindings.mutation = Object.values(mutation).every(Boolean) ? mutation : null;
-  bindings.threadCommands = bindings.mutation ? threadCommands.top() : null;
+  bindings.hook = hooks.top();
+  const mutation = { factory: factories.top(), registry: registries.top(), tags: tags.top() };
+  bindings.mutation = bindings.hook && Object.values(mutation).every(Boolean) ? mutation : null;
+  // Not tied to `mutation`: a thread is named after its pull request without the checkout too.
+  bindings.threadCommands = bindings.hook ? threadCommands.top() : null;
   bindings.providers = providersGetter(modelDefaults, moduleNames);
 
   const ns = bindings.jsx;
@@ -341,7 +345,7 @@ export function clientPrelude(
     getter("toasts", bindings.toasts),
     getter("ProjectIcon", bindings.ProjectIcon),
     getter("ReactDOM", bindings.ReactDOM),
-    getter("useMutation", m ? m.hook : null),
+    getter("useMutation", bindings.hook),
     // T3's thread commands: their updateMetadata is T3's "Rename thread".
     getter("threadCommands", bindings.threadCommands),
     // T3's provider instances of an environment (with their models): Labs' "New thread provider".
@@ -442,6 +446,74 @@ function freeNames(arrow) {
   return declares ? null : used;
 }
 
+// The chunks that make T3's "prepare pull request thread" mutation (not those only naming its tag,
+// which are T3's largest).
+const PREPARE_USE = new RegExp(`tag:[^,{}]{1,60}\\.${PREPARE_TAG}\\b`);
+const checkoutChunks = (archive) =>
+  archive.findScripts(CLIENT_ASSETS, (source) => PREPARE_USE.test(source)).map((relPath) => archive.readText(relPath));
+
+// What T3's "prepare pull request thread" mutation is made of, in the chunk that makes it:
+//   function f(e){ return { ..., preparePullRequestThread: F(e, { label, tag: T.gitPreparePullRequestThread, ... }) } }
+//   U = f(R)      (or F(R, { ... }) directly)
+// F, R and T must be imports there, from chunks the main chunk imports too; they are imported into
+// `mainSource` under names of our own. Returns { edits, mutation: { factory, registry, tags } }.
+// Throws "locate: ..." otherwise.
+const MUTATION_NAMES = { factory: "__t3xRrFactory", registry: "__t3xRrMutations", tags: "__t3xRrTags" };
+export function planPrepareMutation(archive, mainSource) {
+  const found = [];
+  for (const source of checkoutChunks(archive)) {
+    const ast = parseModule(source);
+    const imports = importsOf(ast);
+    walk.fullAncestor(ast, (node, _state, ancestors) => {
+      if (node.type !== "CallExpression") return;
+      const tag = getProperty(node.arguments[1], "tag")?.value;
+      if (!isMember(tag, PREPARE_TAG)) return;
+      const imported = (n, at) => (isIdentifier(n) && !isShadowed(n.name, at) ? imports.get(n.name) : undefined);
+      const [first] = node.arguments;
+      found.push({
+        factory: imported(node.callee, ancestors),
+        registry: imported(first, ancestors) ?? passedImport(ast, imports, first, ancestors),
+        tags: imported(tag.object, ancestors),
+      });
+    });
+  }
+  if (found.length !== 1) fail(`T3's pull request checkout (${PREPARE_TAG}) found ${found.length}x (need 1)`);
+  const [specs] = found;
+  for (const what of Object.keys(MUTATION_NAMES))
+    if (!specs[what]) fail(`the ${what} of T3's pull request checkout is not an import`);
+  const ast = parseModule(mainSource);
+  const edits = importEdits(ast, MUTATION_NAMES, specs);
+  return { edits, mutation: { ...MUTATION_NAMES } };
+}
+
+// The import that every call of the module's function around passes for its parameter `param`.
+function passedImport(ast, imports, param, ancestors) {
+  const fn = ancestors.findLast(isFunction);
+  const index = isIdentifier(param) ? (fn?.params ?? []).findIndex((p) => isIdentifier(p, param.name)) : -1;
+  const parent = ancestors[ancestors.indexOf(fn) - 1];
+  const name = fn?.id?.name ?? (parent?.type === "VariableDeclarator" ? parent.id.name : undefined);
+  if (index < 0 || !name || !moduleBindings(ast).has(name)) return undefined;
+  const passed = new Set();
+  walk.fullAncestor(ast, (node, _state, at) => {
+    if (node.type !== "CallExpression" || !isIdentifier(node.callee, name) || isShadowed(name, at)) return;
+    const arg = node.arguments[index];
+    passed.add(isIdentifier(arg) && !isShadowed(arg.name, at) ? arg.name : null);
+  });
+  return passed.size === 1 ? imports.get([...passed][0]) : undefined;
+}
+
+// Edits importing `specs` ({ key: { name, from } }) into the main chunk as `names` ({ key: local }).
+function importEdits(ast, names, specs) {
+  const used = moduleBindings(ast);
+  if (Object.values(names).some((name) => used.has(name))) fail("our import names are taken");
+  return Object.entries(names).map(([key, local]) => {
+    const target = importOf(ast, specs[key].from);
+    if (!target) fail(`the main chunk doesn't import ${specs[key].from.split("/").at(-1)}`);
+    const at = target.specifiers.at(-1).end;
+    return { start: at, end: at, text: `,${specs[key].name} as ${local}` };
+  });
+}
+
 // T3's own options for its "prepare pull request thread" mutation, in the chunk that makes it:
 //   F(R, { label, tag: T.gitPreparePullRequestThread, scheduler: S, concurrency: C,
 //          onSettled: ({ environmentId, input }, result) => O(result, { environmentId, cwd: input.cwd }) })
@@ -449,11 +521,8 @@ function freeNames(arrow) {
 // under names of our own. Returns { edits, checkout: { scheduler, concurrency, onSettled, exports } }
 // (onSettled: T3's function as written, calling our name for O). Throws "locate: ..." otherwise.
 export function planCheckoutOptions(archive, mainSource) {
-  const hits = archive
-    .findScripts(CLIENT_ASSETS, (source) => source.includes(PREPARE_TAG) && source.includes("concurrency:"))
-    .map((relPath) => archive.readText(relPath));
   const found = [];
-  for (const source of hits) {
+  for (const source of checkoutChunks(archive)) {
     const ast = parseModule(source);
     const imports = new Map();
     for (const node of ast.body)
@@ -547,20 +616,8 @@ export function planSetupWatch(archive, mainSource) {
     });
   }
   if (found.size !== 1) fail(`T3's terminal metadata (R.get(T.metadata(...))) found ${found.size}x (need 1)`);
-  const { registry, terminals } = [...found.values()][0];
-  const ast = parseModule(mainSource);
-  const used = moduleBindings(ast);
-  if (Object.values(SETUP_NAMES).some((name) => used.has(name))) fail("our import names are taken");
-  const edits = [];
-  for (const [what, spec] of [
-    ["registry", registry],
-    ["terminals", terminals],
-  ]) {
-    const target = importOf(ast, spec.from);
-    if (!target) fail(`the main chunk doesn't import ${spec.from.split("/").at(-1)}`);
-    const last = target.specifiers.at(-1);
-    edits.push({ start: last.end, end: last.end, text: `,${spec.name} as ${SETUP_NAMES[what]}` });
-  }
+  const [specs] = found.values();
+  const edits = importEdits(parseModule(mainSource), SETUP_NAMES, specs);
   return { edits, setupWatch: { ...SETUP_NAMES } };
 }
 

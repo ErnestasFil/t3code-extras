@@ -149,13 +149,19 @@ _Design mockup of the four timer styles, with made-up data._
 - A click opens the pull request's thread: a thread of any T3 project of that repository (worktree projects
   included) whose folder or branch is the pull request's head branch. With several, the most recently updated one
   opens.
+  - The thread a click made for the pull request always counts, whatever its branch, also after a restart. An unsent
+    draft of it opens again too. If you use that draft for something else (T3 Code's own **New thread** takes it
+    over, or you pick another branch in it), it no longer counts.
   - Archived, deleted and subagent threads don't count.
   - A pull request from a fork matches a thread only by the pull request's link in it.
   - A head branch equal to the repository's default branch never matches the project's main folder.
 - Without a thread, T3 Code checks the branch out into a new worktree, runs the project's setup script and opens a
   new, empty thread on it. This is the same as T3 Code's own pull request checkout, one checkout at a time per
-  folder. If the checkout fails, you get a new worktree draft on the head branch and a message that says so. For
-  a fork, the message only explains.
+  folder. The worktree is on the pull request's head branch.
+  - If the checkout fails, a message says so, and the new thread gets a worktree **from** the head branch when you
+    send the first message. T3 Code always makes a new branch for such a worktree and names it itself
+    ("t3/…"). The thread still gets the pull request's name and link. Click the row again before sending to retry
+    the checkout. For a fork, the message only explains.
 - The new thread opens right away, locked until it's ready: until the checkout is done and, if the project has a
   setup script, until that script has finished.
   - While it's locked, the composer shows **Running setup… You can type once it's done.** Typing and sending are
@@ -183,8 +189,7 @@ _Design mockup of the four timer styles, with made-up data._
     model. Once that is done, the thread is renamed with T3 Code's own **Rename thread**, so later naming leaves
     it alone. If T3 Code's title still arrives afterwards, the name is set again.
   - Rename it yourself and your name stays.
-  - A renamed thread still opens from its row: threads are matched by branch, worktree and pull request link,
-    never by name.
+  - A renamed thread still opens from its row: threads are never matched by name.
 - The new thread uses the provider and model chosen under **New thread provider** in the extras settings: the repository's own
   choice, else the global one. With **T3 default** (the default) it gets what T3 Code picks for any new thread. If
   a chosen provider instance or model is gone or turned off, the next choice is used (repository → global → T3
@@ -386,7 +391,11 @@ These show as a note in the section. The rest of the section keeps working.
 - Only `gh` is used. Without it, or signed out, there is nothing to show.
 - Base-branch `worky.json` files are read from what was last fetched. Run `git fetch` to pick up a change.
 - Clicking a row without a thread relies on T3 Code's own pull request checkout. If a T3 Code build changes it,
-  you get a worktree draft instead.
+  you get a draft that asks for a worktree from the head branch instead, on a branch T3 Code names (see
+  [Clicking a row](#clicking-a-row)), and `status` and `plan` show a `WARNING`.
+- Threads made by version 0.6.5 or older on T3 Code builds 6574 and later, on a branch T3 Code named and without
+  the pull request's link, are not found from their row. Nothing says for sure which pull request they are for.
+  Link the pull request in the thread, and it is found.
 - Naming the new thread relies on T3 Code's **Rename thread**. If a T3 Code build changes it, T3 Code names the
   thread itself.
 - Waiting for the setup script relies on T3 Code's terminal status. If a T3 Code build changes it, the thread

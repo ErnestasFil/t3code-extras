@@ -27,7 +27,8 @@
   - its own folder `~/.t3code-extras`,
   - one launch agent file, `~/Library/LaunchAgents/dev.t3code-extras.apply.plist`.
 - Quick actions, the feature switches and the Review reminders options are saved in T3 Code's own settings
-  storage. The restart setting is in `~/.t3code-extras/config.json`.
+  storage, and so is what Review reminders remembers per pull request (seen, hidden, snoozed, and the thread a click
+  made for it). The restart setting is in `~/.t3code-extras/config.json`.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
 
 ## Privacy
