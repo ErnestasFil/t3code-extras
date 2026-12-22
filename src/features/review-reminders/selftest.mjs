@@ -437,8 +437,10 @@ export function pageStubs(bindings, t3) {
     stubs.set(m.tags, { gitPreparePullRequestThread: "git.preparePullRequestThread" });
     stubs.set(m.registry, { registry: true });
     stubs.set(m.factory, (registry, options) => ({ registry, ...options }));
-    if (bindings.threadCommands) stubs.set(bindings.threadCommands, { updateMetadata: "thread.updateMetadata" });
-    stubs.set(m.hook, (mutation) => async (input) => {
+  }
+  if (bindings.threadCommands) stubs.set(bindings.threadCommands, { updateMetadata: "thread.updateMetadata" });
+  if (bindings.hook)
+    stubs.set(bindings.hook, (mutation) => async (input) => {
       if (mutation === "thread.updateMetadata") {
         (t3.renames ??= []).push(input);
         return { _tag: "Success", value: {} };
@@ -446,7 +448,6 @@ export function pageStubs(bindings, t3) {
       t3.prepared.push({ mutation, input });
       return { _tag: "Success", value: { branch: "fix/checkout-rounding", worktreePath: "/work/storefront-412" } };
     });
-  }
   return stubs;
 }
 
@@ -745,13 +746,14 @@ export async function selfTestReviews(patchedSource, plan) {
 
     // Once T3 has made the thread (named "pnpm" from its setup terminal, say), it gets the pull
     // request's title, through T3's "Rename thread"; and it still matches the pull request.
-    if (plan.bindings.mutation && plan.bindings.threadCommands) {
+    if (plan.bindings.threadCommands) {
       const made = {
         id: "thread-new",
         environmentId: "local",
         projectId: "p1",
         title: "pnpm",
-        branch: "fix/checkout-rounding",
+        // Without T3's checkout, T3 makes a branch of its own for the thread.
+        branch: plan.bindings.mutation ? "fix/checkout-rounding" : "t3/made-up",
         worktreePath: "/work/storefront-412",
       };
       Reviews({ ...sidebar, threads: [...sidebar.threads, { ...made, titleRegeneration: { requestId: "r" } }] });

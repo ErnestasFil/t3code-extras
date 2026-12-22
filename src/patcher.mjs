@@ -58,7 +58,8 @@ export function inspect(archivePath) {
 }
 
 // Locates, builds and self-tests every feature on `archivePath` (an unpatched archive).
-// Returns { built, skipped, files }: per-feature results and the patched files to write.
+// Returns { built, skipped, files }: per-feature results and the patched files to write. A feature
+// that works only in part on this build says so in its `warnings` (plan, apply.log and status).
 export async function buildFeatures(archivePath, features, context = {}) {
   const archive = openArchive(archivePath);
   const outputs = new Map(); // relPath -> { code, features }
@@ -80,7 +81,7 @@ export async function buildFeatures(archivePath, features, context = {}) {
         built: built.map((b) => b.feature.id),
       });
       outputs.set(relPath, { code: result.code, features: featureIds });
-      built.push({ feature, relPath, report: result.report ?? [] });
+      built.push({ feature, relPath, report: result.report ?? [], warnings: result.warnings ?? [] });
     } catch (error) {
       skipped.push({ feature, reason: error.message.split("\n")[0] });
     }
@@ -346,7 +347,10 @@ export async function apply(app, features, { auto = false, log = console.log, se
     }
 
     const { built, skipped, files } = await buildFeatures(source, features, { log });
-    for (const b of built) for (const line of b.report) log(`  ${b.feature.id}: ${line}`);
+    for (const b of built) {
+      for (const line of b.report) log(`  ${b.feature.id}: ${line}`);
+      for (const line of b.warnings) log(`  ${b.feature.id}: WARNING: ${line}`);
+    }
     for (const s of skipped) log(`  ${s.feature.id}: skipped (${s.reason})`);
     if (files.length === 0) return fail("no feature could be applied to this T3 Code version");
 
@@ -374,6 +378,7 @@ export async function apply(app, features, { auto = false, log = console.log, se
       originalSha256: originalSha,
       lastError: null,
       failedFor: null,
+      warnings: built.flatMap((b) => b.warnings.map((line) => `${b.feature.id}: ${line}`)),
     });
     // T3 Code's main process started before the new archive: it runs the old code. Leftover helpers
     // of a closed T3 Code don't count (the same test as status and the automatic restart).
