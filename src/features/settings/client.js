@@ -1244,6 +1244,11 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
     const m = p?.models.find((x) => x.slug === saved.model);
     return p && m ? `${p.name} · ${m.name}` : `${saved.instanceId} · ${saved.model}`;
   };
+  // The end of a choice's name that its dropdown never cuts: the model, which has the version.
+  const modelPart = (saved, providers) => {
+    const p = providers.find((x) => x.instanceId === saved.instanceId);
+    return ` · ${p?.models.find((x) => x.slug === saved.model)?.name ?? saved.model}`;
+  };
   // The global choice (prefs.newThreadModel): { value, saved, missing, text } — text is what a new
   // thread gets with it ("T3 default" when there is none, or it is gone).
   function providerState(prefs, providers = providerChoices()) {
@@ -1274,17 +1279,23 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
       text: missing ? global.text : choiceName(own, providers),
     };
   }
-  // The choices: `first` are the ones above T3's instances ([value, text]); then a saved choice
+  // The choices: `first` are the ones above T3's instances ([value, text, keep]); then a saved choice
   // that can't be used now, then one group per instance with its models. No icons: T3's provider
   // icons aren't reachable from the Labs chunk, and the extras don't draw logos of their own.
   function providerOptions({ state, first }) {
     const { value, providers, saved, missing } = state;
-    const options = first.map(([v, text]) => ({ value: v, label: text }));
+    const options = first.map(([v, text, keep]) => ({ value: v, label: text, keep }));
     // A saved choice whose instance and model are still listed (the instance is off) is marked
     // there; only one that is gone gets a row of its own at the top.
     const listed = (v) => providers.some((p) => p.models.some((m) => `${p.instanceId}${SEP}${m.slug}` === v));
     if (saved && missing && !listed(value))
-      options.push({ value, label: choiceName(saved, providers), hint: "unavailable", invalid: true });
+      options.push({
+        value,
+        label: choiceName(saved, providers),
+        keep: modelPart(saved, providers),
+        hint: "unavailable",
+        invalid: true,
+      });
     for (const p of providers)
       options.push({
         group: p.name,
@@ -1295,6 +1306,7 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
             value: v,
             label: m.name,
             display: `${p.name} · ${m.name}`,
+            keep: ` · ${m.name}`,
             disabled: !p.available,
             invalid: missing && v === value ? true : undefined,
             keywords: [p.instanceId, m.slug],
@@ -1337,14 +1349,17 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
   }
   function RepoProviderSelect({ prefs, repo }) {
     const state = repoProviderState(prefs, repo);
-    const defaultText = `Default (${state.global.text})`;
-    // The trigger has the same width in every row and cuts a long name: the tooltip has all of it.
+    const { saved, missing, providers, text } = state.global;
+    const defaultText = `Default (${text})`;
+    const defaultKeep = saved && !missing ? `${modelPart(saved, providers)})` : undefined;
+    // The trigger has the same width in every row and cuts a long instance name (never the model):
+    // the tooltip has all of it.
     const shown =
       state.value === "" ? defaultText : state.value === "t3" ? T3_DEFAULT : choiceName(state.saved, state.providers);
     return providerSelect({
       state,
       first: [
-        ["", defaultText],
+        ["", defaultText, defaultKeep],
         ["t3", T3_DEFAULT],
       ],
       label: `New thread provider for ${repo}`,
@@ -2109,9 +2124,9 @@ export function createSettingsClient(getPage, flags, config, reviewSettings, rev
 .t3x-x-cols .t3x-x-col-interval{width:13rem;flex-wrap:wrap}
 .t3x-x-cols .t3x-x-col-interval .t3x-rr-min{flex-wrap:wrap}
 .t3x-x-cols .t3x-x-col-mine{width:5.5rem}
-.t3x-x-cols .t3x-x-col-provider{flex:0 1 auto;flex-wrap:wrap;min-width:0}
-.t3x-x-cols .t3x-x-col-provider .t3x-pk{display:inline-flex;min-width:0;max-width:100%}
-.t3x-x-cols .t3x-x-col-provider .t3x-pk-trigger,.t3x-x-cols select.t3x-x-provider{width:15rem;min-width:0;max-width:100%}
+.t3x-x-cols .t3x-x-col-provider{flex:1 1 26rem;flex-wrap:wrap;min-width:0}
+.t3x-x-cols .t3x-x-col-provider .t3x-x-provider{display:flex;flex:1 1 17rem;min-width:0;max-width:22rem}
+.t3x-x-cols .t3x-x-col-provider .t3x-pk-trigger{width:100%;min-width:0;max-width:none}
 .t3x-x-fields-off .t3x-x-col-provider>.t3x-x-label{opacity:.5}
 .t3x-x-btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
 .t3x-x-btn:hover:not(:disabled){background:color-mix(in srgb,var(--foreground) 8%,var(--secondary))}

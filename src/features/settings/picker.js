@@ -7,14 +7,17 @@
 // model picker of T3's composer lives in another chunk, with props of T3's own state. The Labs
 // chunk has no ReactDOM either, so the popover is not portalled: it is `position: fixed`, placed
 // from the trigger's box (below it, or above when there's more room there), and follows scrolling
-// and resizing. Nothing around the settings page transforms or filters it, so it isn't clipped.
+// and resizing. T3's settings page scrolls inside an element with a CSS mask (its fade under the
+// title bar), and a mask cuts off everything drawn outside that element, fixed boxes included. So
+// the popover goes into the browser's top layer (the popover API), which no ancestor clips.
 // The colours are T3's CSS variables and its `dropdown-glass` surface, so light and dark themes
 // both look like T3's own popovers.
 //
 // options: items and groups, in order.
-//   item   { value, label, display?, badge?, hint?, disabled?, invalid?, keywords? }
+//   item   { value, label, display?, keep?, badge?, hint?, disabled?, invalid?, keywords? }
 //          value: a string; label: the row's text; display: the trigger's text when chosen (the
-//          label otherwise); badge: a short text shown in a small rounded square (initials);
+//          label otherwise); keep: the end of that text that is never cut when the trigger is
+//          too narrow (the part before it gets the "…"); badge: a short text shown in a small rounded square (initials);
 //          hint: muted text after the label (e.g. "unavailable"); invalid: a saved choice that
 //          can't be used now (shown in the destructive colour); keywords: more text to search.
 //   group  { group, badge?, hint?, items: [item] }  a header row, then its items.
@@ -72,10 +75,13 @@ export function createPicker() {
 .t3x-pk-trigger[aria-invalid=true]{border-color:color-mix(in srgb,var(--destructive) 45%,var(--input))}
 .t3x-pk-trigger:disabled{opacity:.64;cursor:default;pointer-events:none}
 .t3x-pk-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t3x-pk-value:has(>.t3x-pk-keep){display:flex}
+.t3x-pk-cut{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.t3x-pk-keep{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:pre}
 .t3x-pk-chev{flex:none;width:14px;height:14px;margin-inline-end:-2px;opacity:.7}
 .t3x-pk-badge{flex:none;display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 3px;border-radius:5px;background:var(--secondary,var(--accent));color:var(--muted-foreground);box-shadow:inset 0 0 0 1px var(--border);font-size:9.5px;font-weight:600;letter-spacing:.02em;line-height:1}
 :where(.t3x-pk-pop){background:var(--popover);border:1px solid var(--border)}
-.t3x-pk-pop{position:fixed;z-index:130;display:flex;flex-direction:column;box-sizing:border-box;border-radius:var(--radius-lg,8px);color:var(--popover-foreground,var(--foreground));font-size:13px;overflow:hidden;box-shadow:0 16px 40px -18px rgb(0 0 0/55%);-webkit-app-region:no-drag}
+.t3x-pk-pop{position:fixed;inset:auto;margin:0;padding:0;z-index:130;display:flex;flex-direction:column;box-sizing:border-box;border-radius:var(--radius-lg,8px);color:var(--popover-foreground,var(--foreground));font-size:13px;overflow:hidden;box-shadow:0 16px 40px -18px rgb(0 0 0/55%);-webkit-app-region:no-drag}
 .dark .t3x-pk-pop{box-shadow:0 18px 44px -18px rgb(0 0 0/80%)}
 .t3x-pk-search{display:flex;align-items:center;gap:6px;padding:6px 9px;border-bottom:1px solid var(--border)}
 .t3x-pk-search svg{flex:none;width:14px;height:14px;opacity:.6}
@@ -188,6 +194,16 @@ export function createPicker() {
         close(true);
         if (item.value !== value) onChange?.(item.value);
       }
+
+      // In the top layer while open; removing it takes it out again.
+      useLayout(() => {
+        if (!open) return;
+        try {
+          popRef.current?.showPopover?.();
+        } catch {
+          // Already shown: nothing to do.
+        }
+      }, [open]);
 
       // Placed from the trigger's box while open; follows scrolling and resizing.
       useLayout(() => {
@@ -326,12 +342,23 @@ export function createPicker() {
       });
       if (!listChildren.length) listChildren.push(jsx("div", { className: "t3x-pk-empty", children: empty }, "empty"));
 
+      // The trigger's text, its `keep` end in a part of its own.
+      const shownText = chosen ? String(chosen.display ?? chosen.label) : "—";
+      const keep = chosen?.keep && shownText.endsWith(chosen.keep) ? chosen.keep : "";
+      const valueChildren = keep
+        ? [
+            jsx("span", { className: "t3x-pk-cut", children: shownText.slice(0, -keep.length) }, "cut"),
+            jsx("span", { className: "t3x-pk-keep", children: keep }, "keep"),
+          ]
+        : shownText;
+
       const listId = `${id}-list`;
       const popover = open
         ? jsxs(
             "div",
             {
               ref: popRef,
+              popover: "manual", // opened and closed here, not by the browser
               className: "t3x-pk-pop dropdown-glass",
               "data-t3code-extras-picker-popover": "",
               style: pos
@@ -419,7 +446,7 @@ export function createPicker() {
                 badge(jsx, chosen?.badge ?? chosen?.groupOf?.badge),
                 jsx("span", {
                   className: "t3x-pk-value",
-                  children: chosen ? (chosen.display ?? chosen.label) : "—",
+                  children: valueChildren,
                 }),
                 icon(jsx, "t3x-pk-chev", ["m6 9 6 6 6-6"]),
               ],
