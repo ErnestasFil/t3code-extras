@@ -578,11 +578,18 @@ test("the tool's settings are read and written through the app protocol, validat
     const response = await handle(request);
     return { status: response.status, body: await response.json() };
   };
+  const NOT_BY_ITSELF = { on: false, paused: null, installing: null, attempt: null, installed: null };
   const NOTHING_DUE = { needed: false, pendingSince: null, waiting: null, gaveUp: false, askAgainAt: null };
   const DEFAULTS = createToolConfig(fs, path.join(home, "none.json")).read();
   assert.deepEqual(
     (await settings()).body,
-    { t3codeExtrasSettings: 1, ...DEFAULTS, launchAgent: false, restartState: NOTHING_DUE },
+    {
+      t3codeExtrasSettings: 1,
+      ...DEFAULTS,
+      launchAgent: false,
+      restartState: NOTHING_DUE,
+      autoInstallState: NOT_BY_ITSELF,
+    },
     "never by default; no launch agent installed",
   );
   assert.equal(DEFAULTS.restartMode, "never");
@@ -596,6 +603,7 @@ test("the tool's settings are read and written through the app protocol, validat
     restartIdleMinutes: 10,
     launchAgent: true,
     restartState: NOTHING_DUE,
+    autoInstallState: NOT_BY_ITSELF,
   });
   const file = path.join(home, "config.json");
   const saved = () => JSON.parse(fs.readFileSync(file, "utf8"));

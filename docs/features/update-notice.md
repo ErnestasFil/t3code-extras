@@ -4,7 +4,8 @@
 
 When a new T3 Code Extras release is out, an update button appears at the bottom of the sidebar, next to T3 Code's
 own. Its dialog shows what's new, one click installs the release, and a second one restarts T3 Code to load it.
-Nothing is installed or restarted until you click.
+Nothing is installed or restarted until you click, unless you switch on
+[Install updates automatically](#install-updates-automatically).
 
 <img src="../images/update-notice-sidebar.png" width="300" alt="Update button at the bottom of the sidebar, with the tooltip t3code-extras v2.4.0 available and the first three changes of that made-up release">
 
@@ -14,6 +15,8 @@ Nothing is installed or restarted until you click.
   made at all.
 - **Update check**, in the same section, says when GitHub was last asked and what it found. **Check now** asks
   again right away. See [The update check](#the-update-check).
+- **Install updates automatically**, in the same section, is off by default. See
+  [Install updates automatically](#install-updates-automatically).
 - **Restart T3 Code**, in the same section, is **Never** by default. See [Automatic restart](#automatic-restart).
 
 ## Updating from the sidebar
@@ -55,13 +58,53 @@ Long notes scroll; **Full release notes** below them opens the releases page on 
   [GitHub CLI](https://cli.github.com), if installed, and then also download the update with it.
 - It only asks GitHub for the list of recent releases. Nothing about you is sent.
 
+## Install updates automatically
+
+Off by default (Settings → T3 Code Extras → Updates tab). Switched on, a new release is installed in the background
+and loads the next time T3 Code restarts. It is the same install as a click on **Update**: the same download and the
+same checksum check. The downside: a bad release would reach you without asking too.
+
+**When it installs.** Right after the regular [update check](#the-update-check) finds a newer release, so only while
+T3 Code is open and **Update notice** is on. It asks GitHub nothing extra apart from the download. Switching it on
+while an update already waits installs that one at once.
+
+**When T3 Code restarts.** Installing never restarts T3 Code. [Restart T3 Code](#automatic-restart), right below it,
+decides that:
+
+| Restart T3 Code   | After an automatic install                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------- |
+| **Never**         | A notification says it is installed. It loads when you restart T3 Code.                              |
+| **Ask first**     | A dialog asks, once nothing runs in T3 Code.                                                         |
+| **Automatically** | T3 Code restarts by itself once idle. With both settings on, a new release loads without you at all. |
+
+**What you see.** The update button in the sidebar stays, now with "installed": its dialog says the version was
+installed automatically, shows what's new and has the **Restart T3 Code** button. The Updates tab says which version
+was installed last and when, also after the restart.
+
+**When it doesn't install:**
+
+- **It failed** (no connection, a damaged download, T3 Code's files can't be written): the notice and the Updates tab
+  say why. It is tried again after an hour, then six hours, then once a day; **Try again** in the notice does it
+  right away.
+- **The new version would lose a feature.** Before anything is replaced, the new version is built for your T3 Code. If
+  it can't add a feature you have now, the normal update notice says which one, and **Update** installs it anyway.
+- **You ran `revert`**, or the background job isn't installed: the switch says it is paused.
+- **Another run is working on T3 Code** (a re-apply or a restart): it waits for the next look, about five minutes later.
+- It never installs an older version than the one installed.
+
+Switching it off stops future installs, also one that is still downloading. An install that already runs finishes, and
+nothing is undone.
+
+**Is it safe while agents run?** Yes. A running T3 Code keeps using the files it started with; the new ones are put
+next to them and only read after a restart. The slow part (building the extras) runs at low priority.
+
 ## Automatic restart
 
 T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch agent)
 re-applies the extras and shows a notification: restart T3 Code to load them.
 
 **Restart T3 Code** (Settings → T3 Code Extras → Updates tab) decides what happens to that restart, after a
-re-apply and after an update from the sidebar:
+re-apply and after an update, from the sidebar or installed automatically:
 
 | How               | What happens                                                                                                 |
 | ----------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -71,7 +114,7 @@ re-apply and after an update from the sidebar:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-settings-restart-dark.png">
-  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab: Restart T3 Code set to Automatically, after 5 minutes away, outside working hours, keep trying for 4 hours, with the line Restart pending since 14:57, waiting until your working hours are over">
+  <img src="../images/extras-settings-restart.png" width="600" alt="The Updates tab: Install updates automatically is on and says v2.5.0 was installed automatically and loads when T3 Code restarts; Restart T3 Code is set to Automatically, after 5 minutes away, any time, keep trying for 4 hours, with the line Restart pending since 15:12, waiting for threads to finish">
 </picture>
 
 With **Automatically**, three more options say when:
@@ -127,7 +170,7 @@ How it behaves:
 
 - The restart stops running agents and terminal commands, the same as quitting T3 Code. The automatic restart
   waits for them, the button in the dialog doesn't.
-- The **Restart T3 Code** options are disabled when T3 Code runs in a browser instead of the desktop app.
+- **Install updates automatically** and the **Restart T3 Code** options are disabled when T3 Code runs in a browser instead of the desktop app.
 - The dialog of **Ask first** is shown by the background job, which waits for your answer (up to 10 minutes)
   before it looks at the app again.
 

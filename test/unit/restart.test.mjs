@@ -49,6 +49,7 @@ afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 // ---- the setting
 const DEFAULT_CONFIG = {
+  autoInstall: false,
   autoRestart: false,
   restartMode: "never",
   restartIdleMinutes: 3,

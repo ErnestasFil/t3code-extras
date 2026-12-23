@@ -126,6 +126,8 @@ export async function selfTestService(patchedSource, { version }) {
     await handler(appRequest("status"));
     assert.deepEqual(fake.calls.fetch, [apiUrl()], "checked once, then cached");
     assert.equal(status.notes?.[0]?.version, newer, "with the release's notes");
+    assert.deepEqual(fake.calls.exec, [], "nothing is installed by itself unless that is switched on");
+    assert.equal(status.auto?.on, false);
     report.push("update check: ok");
 
     // Check now: past the cache, then not again within 30 seconds.

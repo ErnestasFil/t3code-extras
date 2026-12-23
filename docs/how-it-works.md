@@ -28,7 +28,8 @@
   - one launch agent file, `~/Library/LaunchAgents/dev.t3code-extras.apply.plist`.
 - Quick actions, the feature switches and the Review reminders options are saved in T3 Code's own settings
   storage, and so is what Review reminders remembers per pull request (seen, hidden, snoozed, and the thread a click
-  made for it). The restart setting is in `~/.t3code-extras/config.json`.
+  made for it). The restart setting and **Install updates automatically** are in `~/.t3code-extras/config.json`; what an
+  automatic install did is in `auto-install.json` next to it.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
 
 ## Privacy
@@ -36,7 +37,8 @@
 Nothing about you leaves your Mac. No telemetry, no accounts. The only network requests are these:
 
 - **Releases from GitHub**: the install and uninstall scripts, the update check (the recent releases and their
-  notes, also when you click **Check now**) and the download when you click Update. See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
+  notes, also when you click **Check now**) and the download when you click Update, or when **Install updates
+  automatically** is on (off by default). See [The update check](features/update-notice.md#the-update-check) for how often. Turn **Update notice**
   off in Settings → T3 Code Extras and no check is made at all.
 - **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
   projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See

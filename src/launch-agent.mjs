@@ -93,9 +93,15 @@ export function uninstall() {
   fs.rmSync(plistPath(), { force: true });
 }
 
+// Loads the job again from its file, after `stop`.
+export function start() {
+  if (fs.existsSync(plistPath()) && !isLoaded()) execFileSync(launchctl(), ["bootstrap", domain(), plistPath()]);
+}
+
 // Unloads the job and waits until launchd reports it gone; throws if it stays loaded, so callers
-// never restore apps while the job could patch them again.
-function stop() {
+// never restore apps while the job could patch them again. Its file stays, so the job is back at the next
+// login even if whoever stopped it never gets to start it again.
+export function stop() {
   if (!isLoaded()) return;
   const result = spawnSync(launchctl(), ["bootout", `${domain()}/${LABEL}`], { encoding: "utf8" });
   for (let waited = 0; isLoaded() && waited < 5000; waited += 250)

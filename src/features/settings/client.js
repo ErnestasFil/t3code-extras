@@ -16,7 +16,8 @@
 //                  row per GitHub repository, with its own interval, My PRs and provider)
 //   Quick actions  its switch, then every action, one T3 section per scope (all projects, each project)
 //   Usage          Usage per account, Custom time ranges
-//   Updates        the installed build, Update notice with Check now, Restart T3 Code (how and when)
+//   Updates        the installed build, Update notice with Check now, Install updates automatically,
+//                  Restart T3 Code (how and when)
 //
 // The tab is remembered on this device. Every feature listens to its switch (the flags announce a
 // change to every patched chunk and to other windows), so a change applies right away; nothing
@@ -69,6 +70,7 @@ export function createSettingsClient(
   // launchAgent: whether the background job that restarts T3 Code is installed; restartState: what
   // it is doing about this T3 Code ({ needed, pendingSince, waiting, gaveUp, askAgainAt }).
   const RESTART_DEFAULTS = {
+    autoInstall: false,
     restartMode: "never",
     restartIdleMinutes: 3,
     restartWindow: "any",
@@ -85,6 +87,9 @@ export function createSettingsClient(
     if (answer && !Object.hasOwn(answer, "restartMode")) values.restartMode = answer.autoRestart ? "auto" : "never";
     return values;
   };
+  // What came of installing by itself: { on, paused, installing, attempt, installed } (service.js).
+  const autoInstallStateOf = (answer) =>
+    answer?.autoInstallState && typeof answer.autoInstallState === "object" ? answer.autoInstallState : null;
   const restartStateOf = (answer) =>
     answer?.restartState && typeof answer.restartState === "object" ? answer.restartState : null;
   let tool = {
@@ -92,6 +97,7 @@ export function createSettingsClient(
     values: { ...RESTART_DEFAULTS },
     launchAgent: true,
     restartState: null,
+    autoInstallState: null,
     unreachable: false,
     error: null,
   };
@@ -127,6 +133,7 @@ export function createSettingsClient(
         values: restartValues(answer),
         launchAgent: answer?.launchAgent !== false,
         restartState: restartStateOf(answer),
+        autoInstallState: autoInstallStateOf(answer),
         unreachable: !answer,
         error: null,
       });
@@ -147,11 +154,21 @@ export function createSettingsClient(
         values: restartValues(answer),
         launchAgent: answer.launchAgent !== false,
         restartState: restartStateOf(answer) ?? before.restartState,
+        autoInstallState: autoInstallStateOf(answer) ?? before.autoInstallState,
         error: null,
       });
     } catch (error) {
       setTool({ ...before, error: `Could not save: ${error?.message ?? error}` });
     }
+  }
+  // Switched on: the main process is asked for its update right away, so one that already waits is
+  // installed now (it starts one only when asked, see service.js), and the sidebar's notice follows.
+  async function saveAutoInstall(on) {
+    await saveRestart({ autoInstall: on });
+    if (!on || tool.error) return;
+    await loadUpdate();
+    tellNotice();
+    await loadTool();
   }
   // The old switch: on is "auto", off is "never".
   const saveAutoRestart = (on) => saveRestart({ restartMode: on ? "auto" : "never" });
@@ -243,6 +260,13 @@ export function createSettingsClient(
     }
   }
 
+  // Has the sidebar's notice ask the main process again.
+  function tellNotice() {
+    const { checkedEvent } = config.update ?? {};
+    if (checkedEvent && typeof globalThis.dispatchEvent === "function" && typeof globalThis.Event === "function")
+      globalThis.dispatchEvent(new globalThis.Event(checkedEvent));
+  }
+
   // "Check now": the update service asks GitHub at once (at most every 30 seconds, see service.js),
   // then the sidebar's notice is told to ask the service again.
   async function checkUpdateNow() {
@@ -266,9 +290,7 @@ export function createSettingsClient(
         checkNow: answer.checkNow === "too-soon" ? "too-soon" : "checked",
         retryAt: Number.isFinite(answer.retryAt) ? answer.retryAt : null,
       });
-      const { checkedEvent } = config.update ?? {};
-      if (checkedEvent && typeof globalThis.dispatchEvent === "function" && typeof globalThis.Event === "function")
-        globalThis.dispatchEvent(new globalThis.Event(checkedEvent));
+      tellNotice();
     } catch {
       setUpdate({ ...update, checking: false, checkNow: "unreachable" });
     }
@@ -1814,10 +1836,86 @@ export function createSettingsClient(
   }
 
   const RESTART_DESCRIPTIONS = {
-    auto: "Quits and reopens T3 Code after the extras are re-applied, once no thread or terminal command is running and you've been away for the time below. Checked every two minutes.",
-    ask: "After the extras are re-applied, a dialog asks: Restart now, Later (asked again in an hour) or Don't ask again. Only while no thread or terminal command is running.",
+    auto: "Quits and reopens T3 Code after the extras are re-applied or updated, once no thread or terminal command is running and you've been away for the time below. Checked every two minutes.",
+    ask: "After the extras are re-applied or updated, a dialog asks: Restart now, Later (asked again in an hour) or Don't ask again. Only while no thread or terminal command is running.",
     never: "T3 Code is never restarted for you; a notification says when a restart is needed to load the extras.",
   };
+
+  // ---- the switch above it: install new versions without a click
+  const AUTO_INSTALL_TITLE = "Install updates automatically";
+  // The two settings together: this one installs, Restart T3 Code decides when it loads.
+  const AUTO_INSTALL_THEN = {
+    auto: "With Restart T3 Code on Automatically, T3 Code then restarts by itself once idle.",
+    ask: "With Restart T3 Code on Ask first, a dialog then asks you.",
+    never: "With Restart T3 Code on Never, you restart it when it suits you.",
+  };
+
+  // What it did last, or why it doesn't: { text, failed } or null.
+  function autoInstallText(state, now = Date.now()) {
+    if (!state) return null;
+    const { attempt, installed } = state;
+    const reason = String(attempt?.reason ?? "").replace(/\.$/, "");
+    if (state.on && state.paused)
+      return {
+        text:
+          state.paused === "reverted"
+            ? "Paused: the extras were reverted. Run the install command to turn it back on."
+            : "Paused: the background job isn't installed. Run the install command again.",
+      };
+    if (state.installing) return { text: `Installing v${state.installing}…` };
+    if (attempt?.state === "failed") {
+      const again = attempt.retryAt > now ? ` Next try at ${timeOf(attempt.retryAt, now)}.` : "";
+      return {
+        text: `Could not install v${attempt.version}: ${reason}.${again} You can also use the update button in the sidebar.`,
+        failed: true,
+      };
+    }
+    if (attempt?.state === "blocked")
+      return {
+        text: `v${attempt.version} was not installed automatically: ${reason}. To install it anyway, use the update button in the sidebar.`,
+      };
+    if (installed)
+      return {
+        text: `v${installed.version} was installed automatically (${timeOf(installed.at, now)})${
+          installed.loaded ? "." : " and loads when T3 Code restarts."
+        }`,
+      };
+    return null;
+  }
+
+  function AutoInstallRow() {
+    const { React, jsx, Row, Switch, scopedSwitch } = bindings();
+    const t = React.useSyncExternalStore(subscribeTool, getTool, getTool);
+    const notice = React.useSyncExternalStore(flags.subscribe, updateUsable, updateUsable);
+    // RestartRow, on the same tab, loads the settings and looks again while the tab is shown.
+    const available = config.restart.available && config.update?.available === true;
+    const loaded = available && t.loaded && !t.unreachable;
+    const state = loaded ? autoInstallText(t.autoInstallState) : null;
+    const status = !available
+      ? unavailableText
+      : t.unreachable
+        ? "Only in the T3 Code desktop app."
+        : !notice
+          ? "Update notice is off, so no new version is found or installed."
+          : state?.failed
+            ? fieldError(jsx, state.text, { as: "span" })
+            : (state?.text ?? null);
+    return jsx(Row, {
+      title: AUTO_INSTALL_TITLE,
+      description: `New versions install in the background and load the next time T3 Code restarts. The download is still checked, but a bad release would reach you without asking. ${
+        AUTO_INSTALL_THEN[t.values.restartMode] ?? AUTO_INSTALL_THEN.never
+      }`,
+      status,
+      control: jsx(Switch, {
+        ...(scopedSwitch ? { settingKeys: [] } : {}),
+        checked: loaded && t.values.autoInstall === true,
+        disabled: !loaded || !notice,
+        onCheckedChange: (checked) => void saveAutoInstall(checked),
+        "aria-label": AUTO_INSTALL_TITLE,
+      }),
+      "data-t3code-extras-switch": "auto-install",
+    });
+  }
 
   function RestartRow() {
     const { React, jsx, jsxs, Row } = bindings();
@@ -2195,6 +2293,7 @@ export function createSettingsClient(
           jsx(VersionRow, {}, "version"),
           switchRow("update-notice"),
           jsx(CheckRow, {}, "check"),
+          jsx(AutoInstallRow, {}, "auto-install"),
           jsx(RestartRow, {}, "auto-restart"),
         ]),
       ];
@@ -2346,6 +2445,9 @@ export function createSettingsClient(
       loadUpdate,
       getUpdate,
       openUpdateDialog,
+      AutoInstallRow,
+      autoInstallText,
+      saveAutoInstall,
       RestartRow,
       VersionRow,
       ReviewSections,

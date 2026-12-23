@@ -1,12 +1,13 @@
 // Command line interface (see USAGE).
 import fs from "./fs.mjs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "./build-info.mjs";
 import { features } from "./features/index.mjs";
 import * as launchAgent from "./launch-agent.mjs";
 import * as macos from "./macos.mjs";
-import { apply, buildFeatures, inspect, integrityProblem, revert } from "./patcher.mjs";
+import { apply, buildFeatures, inspect, integrityProblem, prebuild, revert } from "./patcher.mjs";
 import { afterApply, readToolConfig, restartOptions } from "./restart.mjs";
 import { appStore, homeDir, knownApps } from "./state.mjs";
 
@@ -44,7 +45,8 @@ export function parseArgs(argv) {
   options.command ??= "status";
   if (options.app && !COMMANDS_WITH_APP.has(options.command))
     throw new UsageError(`${options.command} does not take --app`);
-  if (options.auto && options.command !== "apply") throw new UsageError("--auto is only for apply");
+  if (options.auto && !["apply", "install"].includes(options.command))
+    throw new UsageError("--auto is only for apply and install");
   return options;
 }
 
@@ -118,13 +120,13 @@ export function appliedNotice({ running, updated, skipped = [], built = [], vers
   return null;
 }
 
-function applyAll(apps, { auto }) {
+function applyAll(apps, { auto, respectPause = auto, prebuilt = new Map() }) {
   // The launch agent logs to a file: lines get a time, and it stays quiet when nothing changed.
   const log = (line) => console.log(auto ? `[${timestamp()}] ${line}` : line);
   return forEachApp(
     apps,
     async (app) => {
-      const result = await apply(app, features, { auto, log });
+      const result = await apply(app, features, { auto, respectPause, prebuilt: prebuilt.get(app.path), log });
       // Already reported for this T3 Code build and this version of the extras: stays quiet.
       if (result.status === "failed-before") return false;
       if (result.status === "failed") {
@@ -143,6 +145,8 @@ function applyAll(apps, { auto }) {
         if (result.running && restart !== "restart") log(`${app.name} is running: restart it to load the changes.`);
         const notice = auto ? appliedNotice(result, restart, restartOptions(config).mode) : null;
         if (notice) macos.notify("T3 Code Extras", notice);
+      } else if (result.status === "disabled") {
+        if (!auto) log(`${app.name}: left alone, revert was run on it.`);
       } else if (!auto) log(`${app.name}${result.version ? ` ${result.version}` : ""}: already up to date.`);
       return true;
     },
@@ -150,9 +154,119 @@ function applyAll(apps, { auto }) {
   );
 }
 
+// How `install --auto` ends when it changed nothing on purpose; its last line says why. The update
+// service (src/features/update-notice/service.js) reads these, also from releases newer than itself.
+export const UNATTENDED_EXIT = { blocked: 3, paused: 4, busy: 75 };
+
+// The version of the installed copy, from its first lines (see scripts/build.mjs), or null.
+function installedVersion() {
+  try {
+    const head = fs.readFileSync(path.join(homeDir(), "t3code-extras.mjs"), "utf8").slice(0, 400);
+    return head.match(/^\/\/ T3 Code Extras (\d+\.\d+\.\d+) /m)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isNewer(a, b) {
+  const [x, y] = [a, b].map((version) => version.split(".").map(Number));
+  const at = x.findIndex((n, i) => n !== y[i]);
+  return at >= 0 && x[at] > y[at];
+}
+
+// Runs `work` while holding the lock of every app.
+const withLocks = (apps, work) => apps.reduceRight((inner, app) => () => appStore(app.path).withLock(inner), work)();
+
+// `install --auto`: "Install updates automatically" is on and nobody clicked Update, maybe while
+// agents run in T3 Code. The same install, but one that gives way:
+//   - An app that was reverted stays as it is, and without the background job nothing is installed.
+//   - A version that would lose a feature the app has now is not installed; the user can still do it.
+//   - The background job is stopped only while no run holds an app's lock. Stopping it in the middle
+//     of a restart would leave T3 Code closed.
+//   - Everything slow happens before the first change, at low priority. If the app can't be written,
+//     the installed copy and the background job stay on the old version too.
+// Replacing app.asar under a running T3 Code is safe: it is a rename, and T3 Code keeps the old file
+// open until it quits. A helper it starts afterwards reads the new, complete file.
+async function installUnattended() {
+  const stop = (code, reason) => {
+    console.error(reason);
+    return code;
+  };
+  const apps = macos.findApps();
+  if (apps.length === 0) throw new Error("T3 Code Nightly was not found in /Applications or ~/Applications");
+  const installed = installedVersion();
+  if (installed && isNewer(installed, build.version)) {
+    console.log(`Version ${installed} is installed, which is newer than ${build.version}.`);
+    return 0;
+  }
+  if (!launchAgent.isLoaded()) return stop(UNATTENDED_EXIT.paused, "the background job isn't running");
+  const isPaused = (app) => appStore(app.path).load().disabled === true;
+  const targets = apps.filter((app) => !isPaused(app));
+  if (targets.length === 0) return stop(UNATTENDED_EXIT.paused, "the extras were reverted");
+  try {
+    os.setPriority(10);
+  } catch {
+    // only slower for everything else meanwhile
+  }
+  const prebuilt = new Map();
+  try {
+    await withLocks(targets, () => {}); // nothing is built while another run works on an app
+    for (const app of targets) {
+      const result = await prebuild(app, features);
+      if (result.lost.length) {
+        const names = result.lost.map(
+          (id) =>
+            features
+              .find((feature) => feature.id === id)
+              ?.title.split(/[:(]/)[0]
+              .trim() ?? id,
+        );
+        return stop(
+          UNATTENDED_EXIT.blocked,
+          `it can't add this to your T3 Code version: ${[...new Set(names)].join(", ")}`,
+        );
+      }
+      prebuilt.set(app.path, result);
+    }
+    const reverted = await withLocks(targets, () => {
+      if (targets.some(isPaused)) return true;
+      launchAgent.stop();
+      return false;
+    });
+    if (reverted) return stop(UNATTENDED_EXIT.paused, "the extras were reverted");
+  } catch (error) {
+    if (error.code !== "LOCKED") throw error;
+    return stop(UNATTENDED_EXIT.busy, "another run is working on T3 Code");
+  }
+  try {
+    const code = await applyAll(targets, { auto: false, respectPause: true, prebuilt });
+    if (!targets.some((app) => inspect(app.asar).current))
+      return targets.some(isPaused) ? stop(UNATTENDED_EXIT.paused, "the extras were reverted") : code || 1;
+    launchAgent.install({ script: installedScript(), apps });
+    // Noted here, not by T3 Code, which may have quit: the notice and the Updates tab show it.
+    const note = path.join(homeDir(), "auto-install.json");
+    fs.writeFileSync(`${note}.tmp`, JSON.stringify({ installed: { version: build.version, at: Date.now() } }));
+    fs.renameSync(`${note}.tmp`, note);
+    fs.appendFileSync(
+      path.join(homeDir(), "apply.log"),
+      `[${timestamp()}] t3code-extras ${build.version} was installed automatically\n`,
+    );
+    // Automatically and Ask first get their restart, or the question, from the background job.
+    if (code === 0 && restartOptions(readToolConfig()).mode === "never")
+      macos.notify("T3 Code Extras", `Version ${build.version} is installed. It loads the next time T3 Code starts.`);
+    return code;
+  } finally {
+    launchAgent.start(); // does nothing when it runs already
+  }
+}
+
 const commands = {
   // The launch agent re-applies to the Nightly apps it finds, so install takes no --app.
   async install(options) {
+    // T3 Code runs this for the update notice and may quit meanwhile, which closes these pipes. Without
+    // a listener the next line printed would end the install, maybe while the background job is stopped.
+    for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
+    if (options.auto) return installUnattended();
     const apps = macos.findApps();
     if (apps.length === 0) throw new Error("T3 Code Nightly was not found in /Applications or ~/Applications");
     // When updating, the running launch agent would re-apply its older copy as soon as this one

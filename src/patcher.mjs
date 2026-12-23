@@ -267,15 +267,41 @@ async function writeBackup(store, backup, app, originalSha, log) {
 }
 
 // ---- apply
-// settle: options for waitUntilSettled (tests use short times).
-export async function apply(app, features, { auto = false, log = console.log, settle } = {}) {
+// What an install nobody asked for looks at first, without changing anything or taking the lock: this
+// version's features built for the app as it is now, and `lost`, the ids of the features it has that
+// this version can't add to this T3 Code build. `apply` takes the result as `prebuilt`: building
+// takes the longest by far, so it isn't done twice.
+export async function prebuild(app, features, { log = () => {} } = {}) {
+  const current = inspect(app.asar);
+  if (current.current) return { lost: [] };
+  const writeError = macos.bundleWriteError(app);
+  if (writeError)
+    throw new Error(
+      `cannot write into the app (${writeError}). Allow T3 Code in System Settings > Privacy & Security > App Management`,
+    );
+  const backup = appStore(app.path).backup(current.version);
+  const source = current.patched ? backup.archive : app.asar;
+  if (!fs.existsSync(source)) throw new Error(`no backup of version ${current.version}`);
+  const originalSha = current.patched ? firstWord(backup.checksum) : await sha256File(source);
+  const result = await buildFeatures(source, features, { log });
+  const built = new Set(result.built.map((b) => b.feature.id));
+  return { ...result, originalSha, lost: current.features.filter((id) => !built.has(id)) };
+}
+
+// settle: options for waitUntilSettled (tests use short times). respectPause: leave an app alone that
+// was reverted (as `auto` does). prebuilt: from `prebuild`, used when it was built from the same original.
+export async function apply(
+  app,
+  features,
+  { auto = false, respectPause = auto, prebuilt = null, log = console.log, settle } = {},
+) {
   const store = appStore(app.path);
   return store.withLock(async () => {
     if (!fs.existsSync(app.asar)) throw new Error(`archive not found: ${app.asar}`);
     if (auto) await waitUntilSettled(app.asar, settle);
     repairInterruptedSwap(app, log); // also while paused: a half-done revert must not stay broken
     const state = store.load();
-    if (auto && state.disabled) return { status: "disabled" };
+    if (respectPause && state.disabled) return { status: "disabled" };
     if (state.app !== app.path) store.save({ app: app.path }); // lets uninstall find apps patched with --app
 
     const before = bundleFacts(app);
@@ -346,7 +372,10 @@ export async function apply(app, features, { auto = false, log = console.log, se
       originalSha = await sha256File(app.asar);
     }
 
-    const { built, skipped, files } = await buildFeatures(source, features, { log });
+    const { built, skipped, files } =
+      prebuilt?.files && prebuilt.originalSha === originalSha
+        ? prebuilt
+        : await buildFeatures(source, features, { log });
     for (const b of built) {
       for (const line of b.report) log(`  ${b.feature.id}: ${line}`);
       for (const line of b.warnings) log(`  ${b.feature.id}: WARNING: ${line}`);
