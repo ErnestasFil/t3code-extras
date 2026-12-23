@@ -134,6 +134,8 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
 
 ## The Reviews section
 
+- It sits under T3 Code's search field. While the sidebar shows only some projects, T3 Code's button that shows all of
+  them again is between the two. Reviews lists every project's requests either way.
 - Only pull requests that request **your** review count. Drafts don't.
 - Requests that ask only your team are shown without a timer, with a dashed grey stripe. **Team requests** in the extras settings
   shows them as rows, folds them into one line (the default) or hides them.
