@@ -7,12 +7,17 @@
 //   Switch   the control of those rows that is rendered with checked + onCheckedChange. T3's plain
 //            switch is preferred; its scoped switch (which also takes settingKeys, the server
 //            settings it reflects) is the fallback and then gets an empty settingKeys.
-//   site     the page: an element whose only prop is `children`, holding a settings section (the
-//            Beta section). On the Labs page its children become a fragment of that section and
-//            ours, so the extras sit right below T3's own Labs switches, in the same page layout.
-//            Its type (T3's settings page container) is `PageWrapper`, which holds our own page.
-//   useNavigate  optional: T3's navigate hook (`n = N()`, later `n({ to })`), for the Labs page's
-//            link to the extras' own page.
+//   React    the namespace the chunk calls hooks on. Since 0.1.18-nightly.20261223.6656 the chunk calls
+//            none itself: React is then imported from where a neighbour chunk gets it (planReact).
+//   site     the page: the element holding a settings section (the Beta section) whose only prop is
+//            `children`, or which comes from the same T3 module as the section (T3's settings page
+//            container also takes a `banner` since 6656). On the Labs page its children become a
+//            fragment of that section and ours, so the extras sit right below T3's own Labs
+//            switches, in the same page layout; its other props stay as they are. Its type (T3's
+//            settings page container) is `PageWrapper`, which holds our own page, without a banner.
+//   useNavigate, Link  optional: T3's navigate hook (`n = N()`, later `n({ to })`), or else its link
+//            component (JSX props to: "/settings/..." + children), for the Labs page's link to the
+//            extras' own page.
 //   component  the chunk's export `component`: the Labs route's component. For a page of our own it
 //            is wrapped (see planLabsRoute).
 // Every binding must be a module-level name where it is used: the client is created at module level.
@@ -29,8 +34,10 @@ import {
   moduleBindings,
   parseModule,
   propertyKey,
+  stringValue,
   walk,
 } from "../../ast.mjs";
+import { CLIENT_ASSETS } from "../assets.mjs";
 import path from "node:path";
 
 export const CLIENT = "__t3xSettings";
@@ -42,7 +49,16 @@ const fail = (message) => {
 const propsOf = (call) => call.arguments[1];
 const hasProps = (call, ...keys) => keys.every((key) => getProperty(propsOf(call), key));
 
-export function planSettings(source) {
+// Which module each imported name comes from.
+const importedFrom = (ast) =>
+  new Map(
+    ast.body
+      .filter((node) => node.type === "ImportDeclaration")
+      .flatMap((node) => node.specifiers.map((spec) => [spec.local.name, node.source.value])),
+  );
+
+// `archive`: where the chunk's neighbours are, to import React when the chunk doesn't use it itself.
+export function planSettings(source, { archive } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const moduleNames = moduleBindings(ast);
@@ -53,7 +69,8 @@ export function planSettings(source) {
   const rows = new Tally();
   const switches = new Tally();
   const scopedSwitches = new Tally();
-  // Elements whose only prop is `children`: candidates for the page around the sections.
+  const links = new Tally();
+  // Elements with `children`: candidates for the page around the sections.
   const wrappers = [];
   // `n = N()` ... `n({ to: ... })`: T3's navigate hook (optional; the Labs page's link to our page).
   const navigators = new Tally();
@@ -88,6 +105,8 @@ export function planSettings(source) {
     const [type, props] = node.arguments;
     if (!isIdentifier(type) || !atModuleLevel(type.name)) return;
     if (hasProps(node, "id", "title", "children")) sections.add(type.name);
+    if (hasProps(node, "to", "children") && stringValue(getProperty(props, "to").value)?.startsWith("/settings/"))
+      links.add(type.name);
     if (hasProps(node, "description", "control")) {
       rows.add(type.name);
       for (const control of jsxValues(getProperty(props, "control").value, ancestors)) {
@@ -97,12 +116,13 @@ export function planSettings(source) {
         (hasProps(control, "settingKeys") ? scopedSwitches : switches).add(controlType.name);
       }
     }
-    if (props?.type === "ObjectExpression" && props.properties.length === 1 && getProperty(props, "children"))
+    if (props?.type === "ObjectExpression" && getProperty(props, "children"))
       wrappers.push({ call: node, ancestors: [...ancestors] });
   });
 
   const bindings = {
     useNavigate: navigators.top() ?? null,
+    Link: links.top() ?? null,
     jsx: jsxNamespaces.top(),
     React: reactNamespaces.top(),
     Section: sections.top(),
@@ -110,15 +130,24 @@ export function planSettings(source) {
     Switch: switches.top() ?? scopedSwitches.top(),
     scopedSwitch: !switches.top() && Boolean(scopedSwitches.top()),
   };
-  if (!bindings.jsx || !bindings.React) fail("React bindings not found");
+  if (!bindings.jsx) fail("React bindings not found");
+  const imported = bindings.React ? null : planReact(ast, archive);
+  if (imported) bindings.React = REACT;
   if (!bindings.Section) fail("the settings section component (id, title, children) not found");
   if (!bindings.Row) fail("the settings row component (description, control) not found");
   if (!bindings.Switch) fail("the switch of the settings rows (checked, onCheckedChange) not found");
 
   const holdsSection = (call) => isIdentifier(call.arguments[0], bindings.Section);
+  const modules = importedFrom(ast);
+  const sectionModule = modules.get(bindings.Section);
+  const isPage = (call) =>
+    propsOf(call).properties.length === 1 ||
+    (sectionModule !== undefined && modules.get(call.arguments[0].name) === sectionModule);
   const sites = wrappers.filter(
     ({ call, ancestors }) =>
-      !holdsSection(call) && jsxValues(getProperty(propsOf(call), "children").value, ancestors).some(holdsSection),
+      !holdsSection(call) &&
+      isPage(call) &&
+      jsxValues(getProperty(propsOf(call), "children").value, ancestors).some(holdsSection),
   );
   if (sites.length !== 1) fail(`the Labs page around its settings section found ${sites.length}x (need 1)`);
 
@@ -127,11 +156,73 @@ export function planSettings(source) {
   const edits = [
     { start: children.start, end: children.start, text: `(0,${ns}.jsxs)(${ns}.Fragment,{children:[` },
     { start: children.end, end: children.end, text: `,(0,${ns}.jsx)(${CLIENT}.Section,{})]})` },
+    ...(imported?.edits ?? []),
   ];
   const pageType = sites[0].call.arguments[0];
   bindings.PageWrapper =
     isIdentifier(pageType) && isModuleBinding(pageType.name, sites[0].ancestors, moduleNames) ? pageType.name : null;
-  return { edits, bindings, page: text(pageType) };
+  return { edits, bindings, page: text(pageType), declaration: imported?.declaration ?? "" };
+}
+
+// React for a chunk that doesn't use it itself. A chunk it imports from (its neighbour, e.g. T3's
+// settings layout) has `R = interop(load(), 1)` with R.useState(...) calls, and imports `load`, the
+// loader of the React module, from a third chunk. When our chunk imports from that one too, it gets
+// the same loader under a name of our own. Smallest neighbour first: T3's largest chunks take long
+// to parse. Throws "locate: ..." when there is none.
+export const REACT = "__t3xReact";
+const REACT_LOADER = "__t3xReactLoader";
+const HOOKS = ["useState", "useEffect", "useSyncExternalStore"];
+const namedImports = (ast) =>
+  ast.body.filter(
+    (node) =>
+      node.type === "ImportDeclaration" &&
+      /^\.\/[^/]+$/.test(node.source.value) &&
+      node.specifiers.length > 0 &&
+      node.specifiers.every((spec) => spec.type === "ImportSpecifier"),
+  );
+function planReact(ast, archive) {
+  const missing = "React bindings not found";
+  if (!archive) fail(`${missing} (the chunk calls no hooks; its neighbours weren't looked at)`);
+  const own = moduleBindings(ast);
+  if (own.has(REACT) || own.has(REACT_LOADER)) fail("our names for React are taken");
+  const targets = new Map(namedImports(ast).map((node) => [node.source.value, node]));
+  const neighbours = [...targets.keys()]
+    .map((from) => ({ from, source: archive.readText(path.posix.join(CLIENT_ASSETS, from)) }))
+    .sort((a, b) => a.source.length - b.source.length);
+  for (const { source } of neighbours) {
+    if (!HOOKS.some((hook) => source.includes(`.${hook}`))) continue;
+    const other = parseModule(source);
+    const names = moduleBindings(other);
+    const namespaces = new Tally();
+    walk.fullAncestor(other, (node, _state, ancestors) => {
+      if (
+        node.type === "MemberExpression" &&
+        !node.computed &&
+        isIdentifier(node.object) &&
+        HOOKS.includes(node.property.name) &&
+        isModuleBinding(node.object.name, ancestors, names)
+      )
+        namespaces.add(node.object.name);
+    });
+    if (!namespaces.top()) continue;
+    const init = other.body
+      .flatMap((node) => (node.type === "VariableDeclaration" ? node.declarations : []))
+      .find((d) => isIdentifier(d.id, namespaces.top()))?.init;
+    // interop(load(), 1), or load() alone
+    const load = init?.arguments?.[0]?.type === "CallExpression" ? init.arguments[0] : init;
+    if (load?.type !== "CallExpression" || load.arguments.length > 0 || !isIdentifier(load.callee)) continue;
+    for (const node of namedImports(other)) {
+      const spec = node.specifiers.find((s) => s.local.name === load.callee.name);
+      const target = spec && targets.get(node.source.value);
+      if (!target) continue;
+      const at = target.specifiers.at(-1).end;
+      return {
+        edits: [{ start: at, end: at, text: `,${spec.imported.name ?? spec.imported.value} as ${REACT_LOADER}` }],
+        declaration: `\nvar ${REACT}=${REACT_LOADER}();\n`,
+      };
+    }
+  }
+  return fail(`${missing} (neither in the chunk nor in one it imports from)`);
 }
 
 // The route component wrapper for a page of our own: `export { Te as component }` becomes
@@ -226,6 +317,7 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource, conf
     getter("scopedSwitch", String(bindings.scopedSwitch)),
     getter("PageWrapper", bindings.PageWrapper ?? "null"),
     getter("useNavigate", bindings.useNavigate ?? "null"),
+    getter("Link", bindings.Link ?? "null"),
     getter("useProjects", bindings.useProjects ?? "null"),
   ].join(",");
   const extras = extraSources.map((source) => `,(${source})()`).join("");

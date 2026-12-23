@@ -379,6 +379,7 @@ export async function apply(app, features, { auto = false, log = console.log, se
       lastError: null,
       failedFor: null,
       warnings: built.flatMap((b) => b.warnings.map((line) => `${b.feature.id}: ${line}`)),
+      skipped: skipped.map((s) => `${s.feature.id}: ${s.reason}`),
     });
     // T3 Code's main process started before the new archive: it runs the old code. Leftover helpers
     // of a closed T3 Code don't count (the same test as status and the automatic restart).

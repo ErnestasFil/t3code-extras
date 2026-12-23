@@ -358,6 +358,8 @@ repository you haven't had for 30 days are removed. Settings saved by earlier ve
   minutes.
 - When a window comes back to the front after being away for at least the shortest interval, it checks the
   repositories that are at least half way to due.
+- A project T3 Code didn't list at the last check is checked as soon as it appears, also right after a start, when
+  T3 Code draws its sidebar before its projects are loaded.
 - ⟳ in the section header checks now.
 - **Every check is one `gh api graphql` call** for all the repositories that are due. Repositories due soon (within
   the next quarter of their interval) are taken along, so the intervals line up: with three 5-minute and four

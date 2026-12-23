@@ -17,10 +17,12 @@
 //
 // "settings-route" (main chunk) adds the route /settings/t3code-extras, rendered by the Labs route's
 // own component (the Labs chunk tells the two apart by the path, see client.js) with its own remount
-// key, plus its label. On its own it changes nothing visible: no sidebar entry leads there.
+// key, plus its label. It is built only when the Labs chunk can draw the page: without that it would be
+// a route showing the Labs page again. On its own it changes nothing visible: no sidebar entry leads
+// there.
 // "settings-nav" (layout chunk) adds the entry: its icon, its place after Labs, and the path to the
 // environment-free set. It is built only when "settings-route" was and the Labs chunk can take the
-// page (see buildSettingsNavPatch), so the entry never leads nowhere. When either is skipped the
+// page (see assertLabsReady), so the entry never leads nowhere. When either is skipped the
 // extras stay on the Labs page, as before.
 import assert from "node:assert/strict";
 import {
@@ -394,17 +396,20 @@ export function selfTestSettingsNav(code, plan) {
   return report;
 }
 
-// `built`: the route must be there. `labsReady({ archive, built })`: throws unless the Labs chunk can
-// draw the page (index.mjs), so the entry is only added when it will lead somewhere.
+// `labsReady({ archive, built })`: throws unless the Labs chunk can draw the page (index.mjs), so the
+// route and the entry are only added when they will lead somewhere.
+async function assertLabsReady(labsReady, context) {
+  try {
+    await labsReady?.(context);
+  } catch (error) {
+    throw new Error(`the extras page can't be drawn: ${error.message}`, { cause: error });
+  }
+}
+
+// `built`: the route must be there.
 export async function buildSettingsNavPatch(source, { built = [], archive, labsReady } = {}) {
   if (!built.includes("settings-route")) throw new Error("the settings route was not added (settings-route skipped)");
-  if (labsReady) {
-    try {
-      await labsReady({ archive, built });
-    } catch (error) {
-      throw new Error(`the extras page can't be drawn: ${error.message}`, { cause: error });
-    }
-  }
+  await assertLabsReady(labsReady, { archive, built });
   const plan = planSettingsNav(source);
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: navPrelude(plan.bindings) }]);
@@ -412,12 +417,17 @@ export async function buildSettingsNavPatch(source, { built = [], archive, labsR
   return { code, plan, report: selfTestSettingsNav(code, plan) };
 }
 
-export const settingsRouteFeature = {
-  id: "settings-route",
-  title: "A route for the T3 Code Extras settings page",
-  findTarget: (archive) => findClientChunk(archive, "the router's route tree", isRouteTreeChunk),
-  build: (source) => buildSettingsRoutePatch(source),
-};
+export function settingsRouteFeatureFor(labsReady) {
+  return {
+    id: "settings-route",
+    title: "A route for the T3 Code Extras settings page",
+    findTarget: (archive) => findClientChunk(archive, "the router's route tree", isRouteTreeChunk),
+    async build(source, { built, archive }) {
+      await assertLabsReady(labsReady, { archive, built });
+      return buildSettingsRoutePatch(source);
+    },
+  };
+}
 
 export function settingsNavFeature(labsReady) {
   return {

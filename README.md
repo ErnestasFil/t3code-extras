@@ -112,12 +112,12 @@ ELECTRON_RUN_AS_NODE=1 \
 
 If T3 Code is in `~/Applications`, use `"$HOME/Applications/T3 Code (Nightly).app/…"` instead.
 
-| Command  | What it does                                                                  |
-| -------- | ----------------------------------------------------------------------------- |
-| `status` | What is applied, what works only in part, auto-apply, and whether to restart. |
-| `plan`   | Dry run: locate and self-test every feature, write nothing.                   |
-| `apply`  | Apply now.                                                                    |
-| `revert` | Restore the original apps and pause auto-apply until the next `apply`.        |
+| Command  | What it does                                                              |
+| -------- | ------------------------------------------------------------------------- |
+| `status` | What is applied or skipped (and why), auto-apply, and whether to restart. |
+| `plan`   | Dry run: locate and self-test every feature, write nothing.               |
+| `apply`  | Apply now.                                                                |
+| `revert` | Restore the original apps and pause auto-apply until the next `apply`.    |
 
 ## Troubleshooting
 
@@ -152,8 +152,8 @@ the time window you chose. After **Keep trying for** it gives up and sends a not
 <summary><b>A feature is missing</b></summary>
 
 First look in Settings → T3 Code Extras: its switch may be off. If it says it was not added to this T3 Code
-version, or the section isn't there at all, check `status`. If the feature isn't listed under `features`, run
-`plan`: a feature marked `skipped` means that T3 Code build changed something it relies on, and a new T3 Code
+version, or the section isn't there at all, check `status`: a feature marked `skipped` (also in
+`plan`) means that T3 Code build changed something it relies on, and a new T3 Code
 Extras release is needed. A `WARNING` under a feature (also in `status`) means that it works only in part, and says
 what is missing. T3 Code itself is unaffected.
 

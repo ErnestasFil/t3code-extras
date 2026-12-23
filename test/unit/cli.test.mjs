@@ -134,6 +134,22 @@ test("a feature that works only in part: apply logs it, status keeps saying it w
   assert.doesNotMatch((await run("status")).output, /WARNING/);
 });
 
+test("a skipped feature: apply and status name it and say why, until the extras are reverted", async () => {
+  const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
+  const gone = {
+    ...fakeFeature("y", "y"),
+    build: () => {
+      throw new Error("locate: the page found 0x");
+    },
+  };
+  await apply(app, [fakeFeature("x", "x"), gone], { log: () => {} });
+  const { output } = await run("status");
+  assert.match(output, /patch +applied in part/);
+  assert.match(output, /skipped +y: .+/);
+  await run("revert");
+  assert.doesNotMatch((await run("status")).output, /skipped/);
+});
+
 test("install loads the launch agent, watching the Nightly apps", async () => {
   const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
   const { output } = await run("install");

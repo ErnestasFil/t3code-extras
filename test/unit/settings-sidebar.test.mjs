@@ -2,7 +2,7 @@
 // chunks (the real ones are covered by test/app/settings.test.mjs when the app is installed).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSettingsPatch } from "../../src/features/settings/index.mjs";
+import { buildSettingsPatch, isLabsChunk } from "../../src/features/settings/index.mjs";
 import { LABS_ROUTE, planLabsRoute, planSettings } from "../../src/features/settings/locate.mjs";
 import {
   EXTRAS_PATH,
@@ -10,6 +10,7 @@ import {
   buildSettingsNavPatch,
   buildSettingsRoutePatch,
   planSettingsNav,
+  settingsRouteFeatureFor,
   planSettingsRoute,
 } from "../../src/features/settings/sidebar.mjs";
 import { renameAll } from "../helpers/rename.mjs";
@@ -129,6 +130,65 @@ test("the Labs chunk: its page container, navigate hook and route component are 
   const route = planLabsRoute(labsChunk());
   assert.equal(route.component, "Page");
   assert.throws(() => planLabsRoute(labsChunk("export { Page as other };")), /component export found 0x/);
+});
+
+// The Labs chunk since 0.1.18-nightly.20261223.6656: a banner instead of the warning dialog, so it calls no
+// hook of React's namespace and doesn't navigate; T3's link (Y) is there. React comes from the module
+// the settings layout gets it from.
+const LABS_6656 = `
+import { i as e } from "./runtime.js";
+import { MW as i, x as q } from "./vendor.js";
+import { R, B, L } from "./settingsLayout.js";
+import { W, Y } from "./main.js";
+var K = e(i(), 1);
+function A() {
+  return (0, K.jsx)(B, { title: \`A\`, description: (0, K.jsx)(Y, { to: \`/settings/access\`, children: \`x\` }), control: (0, K.jsx)(W, { checked: q.labsWarningAccepted, onCheckedChange: q }) });
+}
+function Page() {
+  return (0, K.jsx)(L, { banner: (0, K.jsx)(A, {}), children: (0, K.jsxs)(R, { id: \`beta\`, title: \`Beta\`, children: [(0, K.jsx)(A, {})] }) });
+}
+export { Page as component };
+`;
+const neighbours = (layout) => ({
+  "runtime.js": "var i=(m)=>m;export{i};",
+  "vendor.js": "var a=()=>({}),b=()=>({}),x={};export{a as MW,b as jW,x};",
+  "main.js": "function W(){}function Y(){}export{W,Y};",
+  "settingsLayout.js": layout,
+});
+const LAYOUT =
+  'import{i as e}from"./runtime.js";import{MW as j,jW as r}from"./vendor.js";var J=e(j(),1),Z=e(r(),1);' +
+  "function R(){let[a]=(0,Z.useState)(0);return a}function B(){}function L(){}export{R,B,L};";
+const archiveOf = (files) => ({
+  readText: (relPath) => files[relPath.split("/").at(-1)],
+  findScripts: (_dir, test) => Object.keys(files).filter((name) => test(files[name])),
+});
+
+test("the Labs chunk with a banner and without hooks: the page of its own, React from its neighbour", async () => {
+  assert.ok(isLabsChunk(LABS_6656), "found without the warning dialog");
+  const archive = archiveOf(neighbours(LAYOUT));
+  const { code, plan, report } = await buildSettingsPatch(LABS_6656, {
+    built: [...ALL, "settings-route", "settings-nav"],
+    archive,
+    relPath: "assets/labs.js",
+  });
+  assert.equal(plan.bindings.PageWrapper, "L");
+  assert.ok(code.includes("{ MW as i, x as q,jW as __t3xReactLoader } from"), "the loader of React, not of the JSX");
+  assert.ok(code.includes("var __t3xReact=__t3xReactLoader();"));
+  assert.ok(code.includes("(L, { banner: (0, K.jsx)(A, {}), children: (0,K.jsxs)("), "T3's banner stays on Labs");
+  assert.ok(report.includes("page: a row on the Labs page leads there"), report.join("\n"));
+});
+
+test("the Labs chunk without hooks is refused when React isn't found next to it", () => {
+  assert.throws(() => planSettings(LABS_6656), /React bindings not found/);
+  const archive = archiveOf(neighbours("function R(){}function B(){}function L(){}export{R,B,L};"));
+  assert.throws(() => planSettings(LABS_6656, { archive }), /React bindings not found \(neither/);
+});
+
+test("no route when the Labs chunk can't draw the page", async () => {
+  const feature = settingsRouteFeatureFor(async () => {
+    throw new Error("locate: nope");
+  });
+  await assert.rejects(feature.build(mainChunk(), { built: [] }), /the extras page can't be drawn: locate: nope/);
 });
 
 const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];

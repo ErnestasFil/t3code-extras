@@ -37,6 +37,7 @@ export function pageStubs(bindings, { projects = [] } = {}) {
     [bindings.Switch, component("Switch")],
     [bindings.PageWrapper, component("PageWrapper")],
     [bindings.useNavigate, () => () => {}],
+    [bindings.Link, component("Link")],
     [bindings.useProjects, () => projects],
   ]);
 }
@@ -103,7 +104,7 @@ export async function withFetch(fetch, fn) {
 // section, row and switch stand-ins and plain elements are left, every prop included.
 // The dropdown (picker.js) is left as it is: its props are what the settings give it. T3's page
 // container holds the extras on their own page.
-const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker", "PageWrapper"]);
+const T3_PARTS = new Set(["Section", "Row", "Switch", "Picker", "PageWrapper", "Link"]);
 export function render(node) {
   if (Array.isArray(node)) return node.map(render);
   if (!node || typeof node !== "object" || !("type" in node) || !("props" in node)) return node;
@@ -710,6 +711,7 @@ export function selfTestOwnPage(patchedSource, plan, route) {
           continue;
         }
         assert.equal(drawn.type.name, "PageWrapper", `${hash || pathname}: in T3's page container`);
+        assert.deepEqual(Object.keys(drawn.props), ["children"], "nothing of the Labs page's own, like its banner");
         const page = render(drawn);
         const sections = elements(page).filter((e) => e.type?.name === "Section");
         assert.equal(sections[0]?.props.id, "t3code-extras", "the header first");
@@ -718,16 +720,20 @@ export function selfTestOwnPage(patchedSource, plan, route) {
       at("#/settings/labs", "/index.html");
       const onLabs = render(client.Section({}));
       const sections = elements(onLabs).filter((e) => e.type?.name === "Section");
-      if (plan.bindings.useNavigate) {
+      const { useNavigate, Link } = plan.bindings;
+      if (useNavigate || Link) {
         assert.deepEqual(
           sections.map((e) => e.props.id),
           ["t3code-extras-link"],
           "only a link on the Labs page",
         );
-        const button = elements(onLabs).find((e) => e.type === "button");
-        button.props.onClick({ preventDefault() {} });
+        if (useNavigate)
+          elements(onLabs)
+            .find((e) => e.type === "button")
+            .props.onClick({ preventDefault() {} });
+        else navigations.push({ to: elements(onLabs).find((e) => e.type?.name === "Link")?.props.to });
         assert.deepEqual(navigations, [{ to: "/settings/t3code-extras" }], "the row opens the extras' page");
-      } else assert.deepEqual(sections, [], "nothing on the Labs page without T3's navigate hook");
+      } else assert.deepEqual(sections, [], "nothing on the Labs page without T3's navigate hook or link");
     } finally {
       if (savedLocation) Object.defineProperty(globalThis, "location", savedLocation);
       else delete globalThis.location;
@@ -735,8 +741,8 @@ export function selfTestOwnPage(patchedSource, plan, route) {
   });
   return [
     "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
-    plan.bindings.useNavigate
+    plan.bindings.useNavigate || plan.bindings.Link
       ? "page: a row on the Labs page leads there"
-      : "page: no link row (navigate hook not found)",
+      : "page: no link row (neither T3's navigate hook nor its link found)",
   ];
 }

@@ -137,7 +137,9 @@ function applyAll(apps, { auto }) {
       const config = auto ? readToolConfig() : null;
       const restart = auto ? await afterApply(app, result, { log, config }) : "none";
       if (result.status === "applied") {
-        log(`${app.name} ${result.version}: applied ${result.built.map((b) => b.feature.id).join(", ")}`);
+        const ids = (list) => list.map((entry) => entry.feature.id).join(", ");
+        const missing = result.skipped.length ? `; NOT applied: ${ids(result.skipped)} (skipped, see above)` : "";
+        log(`${app.name} ${result.version}: applied ${ids(result.built)}${missing}`);
         if (result.running && restart !== "restart") log(`${app.name} is running: restart it to load the changes.`);
         const notice = auto ? appliedNotice(result, restart, restartOptions(config).mode) : null;
         if (notice) macos.notify("T3 Code Extras", notice);
@@ -253,14 +255,18 @@ const commands = {
             : state.disabled
               ? "paused (revert was run; apply turns it back on)"
               : "on";
+        const skipped = (current.patched && state.skipped) || [];
         const patch = !current.patched
           ? "not applied"
           : current.current
-            ? "applied"
+            ? skipped.length
+              ? "applied in part (some features don't fit this T3 Code build)"
+              : "applied"
             : "applied by an older version (run apply)";
         console.log(`${app.name} ${current.version}`);
         console.log(`  patch        ${patch}`);
         if (current.patched) console.log(`  features     ${current.features.join(", ")}`);
+        for (const line of skipped) console.log(`  skipped      ${line}`);
         if (current.patched) for (const line of state.warnings ?? []) console.log(`  WARNING      ${line}`);
         console.log(`  auto-apply   ${autoApply}`);
         console.log(

@@ -2295,11 +2295,16 @@ export function createSettingsClient(
   }
 
   // On the Labs page, when the extras have their own: one row leading there (only where T3's
-  // navigate hook was found; the sidebar entry is there either way).
+  // navigate hook or link was found; the sidebar entry is there either way).
   function LabsLink() {
-    const { jsx, Section, Row, useNavigate } = bindings();
-    if (typeof useNavigate !== "function") return null;
-    const navigate = useNavigate();
+    const { jsx, Section, Row, useNavigate, Link } = bindings();
+    const hook = typeof useNavigate === "function";
+    if (!hook && !Link) return null;
+    const navigate = hook ? useNavigate() : null;
+    const look = {
+      className: "text-sm font-medium text-primary underline-offset-2 hover:underline",
+      children: "Open \u203a",
+    };
     const open = (event) => {
       event?.preventDefault?.();
       void Promise.resolve(navigate({ to: config.page.path })).catch(() => {});
@@ -2311,12 +2316,9 @@ export function createSettingsClient(
         title: "T3 Code Extras settings",
         description: "Usage, Quick actions, Reviews and Updates have their own page in Settings.",
         "data-t3code-extras-page-link": "",
-        control: jsx("button", {
-          type: "button",
-          className: "text-sm font-medium text-primary underline-offset-2 hover:underline",
-          onClick: open,
-          children: "Open \u203a",
-        }),
+        control: hook
+          ? jsx("button", { type: "button", onClick: open, ...look })
+          : jsx(Link, { to: config.page.path, ...look }),
       }),
     });
   }
