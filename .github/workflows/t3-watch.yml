@@ -1,0 +1,203 @@
+name: T3 watch
+run-name: ${{ github.event_name == 'schedule' && 'T3 watch (schedule)' || 'T3 watch' }}
+
+# Looks for a new T3 Code nightly about every 30 minutes and starts the "T3 nightly" workflow for it. GitHub
+# may start a schedule only every few hours, so the runs form a chain: each one starts the next. The logic is
+# in scripts/t3-watch.mjs; docs/t3-nightly-check.md says how to start and stop it.
+#
+#   look     anything new? The same `find` as in T3 nightly.
+#   start    starts T3 nightly.
+#   report   trouble with the look: recorded and told like T3 nightly's own.
+#   next     waits 30 minutes without a runner (the environment's wait timer), then starts the next run.
+#            It stops the chain when the wait didn't happen, so it can never become a fast loop.
+#   stopped  tells the maintainer that the chain stopped.
+#   revive   the schedule's only job: starts the chain again if it isn't running.
+on:
+  schedule:
+    # Not on the hour, when GitHub delays or drops scheduled runs. Whoever changed this line last gets
+    # the emails about failed scheduled runs.
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+
+# Only the run's own GITHUB_TOKEN, no secrets. The jobs that can write run only this repository's script from main.
+permissions: {}
+
+# One chain: one run at a time, and one that waits. A newer waiting run replaces the older one and carries the
+# chain on in its place. Runs outside the chain (schedule, other branches) get their own group, so that they
+# never replace a waiting one.
+concurrency:
+  group: >-
+    t3-watch-${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'chain' ||
+    github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    # The script finds this job by its name (LOOK_JOB).
+    name: Look for a new T3 nightly
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      action: ${{ steps.find.outputs.action }}
+      trouble: ${{ steps.find.outputs.trouble }}
+      permanent: ${{ steps.find.outputs.permanent }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: find
+        run: node scripts/t3-nightly.mjs find
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  start:
+    name: Start the T3 nightly workflow
+    needs: look
+    if: needs.look.outputs.action == 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      started: ${{ steps.start.outputs.started }}
+      trouble: ${{ steps.start.outputs.trouble }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: start
+        run: node scripts/t3-watch.mjs start
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  report:
+    name: Record trouble with the look
+    needs: [look, start]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      needs.look.outputs.action != 'none' && needs.start.outputs.started != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    # T3 nightly writes to the same record.
+    concurrency:
+      group: t3-nightly-record
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: report
+        run: node scripts/t3-nightly.mjs report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ needs.look.outputs.action }}
+          TROUBLE: ${{ needs.look.outputs.trouble || needs.start.outputs.trouble }}
+          PERMANENT: ${{ needs.look.outputs.permanent }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - if: steps.report.outputs.fail == 'true'
+        run: |
+          echo "::error::$TITLE"
+          exit 1
+        env:
+          TITLE: ${{ steps.report.outputs.title }}
+
+  next:
+    name: Pause, then start the next run
+    needs: look
+    # Also after a failed look, but not in a run that someone cancelled.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    # Without the pause. The script tries again for a while when GitHub doesn't answer.
+    timeout-minutes: 25
+    # The wait timer still applies without a deployment entry.
+    environment:
+      name: t3-watch-pause
+      deployment: false
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      trouble: ${{ steps.next.outputs.trouble }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: next
+        run: node scripts/t3-watch.mjs next
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Delete old successful runs of this workflow
+        continue-on-error: true
+        run: node scripts/t3-watch.mjs prune
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  stopped:
+    name: Tell that the watch stopped
+    needs: next
+    if: ${{ !cancelled() && needs.next.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/t3-watch.mjs stopped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TROUBLE: ${{ needs.next.outputs.trouble }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  revive:
+    name: Start the watch again if it stopped
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/t3-watch.mjs revive
+        env:
+          GH_TOKEN: ${{ github.token }}

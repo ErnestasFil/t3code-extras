@@ -200,8 +200,8 @@ output of `status`.
 | Linux    | —               | Planned   |
 
 T3 Code Nightly changes often. A feature that a new build breaks is skipped until a T3 Code Extras release fixes
-it; the rest keep working. Every new build is [checked automatically](docs/t3-nightly-check.md) within minutes of
-its release.
+it; the rest keep working. Every new build is [checked automatically](docs/t3-nightly-check.md), usually within
+an hour of its release.
 
 ## Development
 
