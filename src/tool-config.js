@@ -10,6 +10,8 @@
 //   restartWorkingHours  outside-working-hours: a copy of Review reminders' working hours
 //                        ({ timeZone, workingHours } in Worky's format), or null for the default
 //   restartGiveUpHours   auto: how long it keeps trying before it gives up and asks (1, 4 or 24)
+//   autoInstall          whether a newer t3code-extras release is installed without a click (off by
+//                        default; see src/features/update-notice/service.js)
 //   autoRestart          the old on/off switch, kept in step (restartMode === "auto") for older
 //                        versions; a file without restartMode gets it from here (on: "auto", off:
 //                        "never"), so nothing changes for anyone who never touches the new options
@@ -20,6 +22,7 @@
 // arguments.
 export function createToolConfig(fs, file) {
   const DEFAULTS = {
+    autoInstall: false,
     autoRestart: false,
     restartMode: "never",
     restartIdleMinutes: 3,

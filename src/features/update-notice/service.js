@@ -1,5 +1,5 @@
 // The main-process half of the update notice: checks for a newer t3code-extras release, installs
-// it when the user asks, and restarts T3 Code to load it when they ask again. The sidebar indicator
+// it when the user asks (or by itself, see "installing by itself"), and restarts T3 Code to load it when they ask again. The sidebar indicator
 // (client.js) reaches it through T3 Code's own app protocol: requests to
 // <app origin>/__t3code-extras/update/... are answered here, all others go to T3 Code's handler
 // unchanged. So no network request is made from the page, and the GitHub CLI can
@@ -79,6 +79,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
     ...values,
     launchAgent: fs.existsSync(launchAgentFile()),
     restartState: restartState(),
+    autoInstallState: autoState(),
   });
 
   // Where the launch agent keeps this app's state: ~/.t3code-extras/apps/<id>/state.json, the id
@@ -417,7 +418,130 @@ export function createUpdateService(require, config, host, createToolConfig) {
     }
   }
 
+  // ---- installing by itself
+  // With "Install updates automatically" on (config.json `autoInstall`, off by default), a newer
+  // release is installed without a click. It starts only from the sidebar's or the settings page's
+  // regular question ("status"), which nobody asks while Update notice is off, and only with what
+  // the regular check found: no timer and no GitHub request of its own. From there it is the click's
+  // install (startInstall), except that the tool is told nobody is waiting (`install --auto`,
+  // src/cli.mjs), so it gives way instead of overriding a revert or losing a feature.
+  //
+  // What came of it is kept in auto-install.json, for every window and app and across restarts:
+  //   attempt    { version, state: "failed" | "blocked", reason, attempts, retryAt, archive }: the last
+  //              version that could not be installed. A failure is tried again at retryAt; a blocked one
+  //              (it would lose a feature) once app.asar changed, or when the user clicks Update.
+  //   installed  { version, at }: the last version installed this way, written by `install --auto`
+  const AUTO_RETRY_MS = [60 * 60 * 1000, 6 * 60 * 60 * 1000, 24 * 60 * 60 * 1000];
+  // How `install --auto` ends when it changed nothing on purpose (UNATTENDED_EXIT in src/cli.mjs).
+  const EXIT = { blocked: 3, paused: 4, busy: 75 };
+  const autoFile = () => path.join(home(), "auto-install.json");
+  const autoOn = () => toolConfig().read().autoInstall === true;
+
+  function readAuto() {
+    try {
+      const saved = JSON.parse(fs.readFileSync(autoFile(), "utf8"));
+      const known = (entry) => (entry && VERSION.test(String(entry.version)) ? entry : null);
+      const attempt = known(saved?.attempt);
+      const installed = known(saved?.installed);
+      return {
+        attempt: attempt && typeof attempt.reason === "string" ? attempt : null,
+        installed: installed && Number.isFinite(installed.at) ? installed : null,
+      };
+    } catch {
+      return { attempt: null, installed: null };
+    }
+  }
+  // Kept in memory too: on a disk that can't be written, a failure must not be tried again every few minutes.
+  let autoMemory = null;
+  const auto = () => autoMemory ?? readAuto();
+  function saveAuto(changes) {
+    const next = { ...auto(), ...changes };
+    try {
+      fs.mkdirSync(home(), { recursive: true });
+      const tmp = `${autoFile()}.${host.process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(next));
+      fs.renameSync(tmp, autoFile());
+      autoMemory = null;
+    } catch {
+      autoMemory = next;
+    }
+  }
+
+  function archiveChangedAt() {
+    try {
+      return plainFs.statSync(path.join(host.process.resourcesPath, "app.asar")).mtimeMs;
+    } catch {
+      return null;
+    }
+  }
+
+  // Why nothing may be installed behind the user's back, or null: the extras were reverted (which
+  // pauses re-applying), or there is no background job to keep them applied.
+  function autoPaused() {
+    try {
+      const file = appStateFile();
+      if (file && JSON.parse(fs.readFileSync(file, "utf8")).disabled === true) return "reverted";
+    } catch {
+      // no state yet
+    }
+    return fs.existsSync(launchAgentFile()) ? null : "no-background-job";
+  }
+
+  // The attempt that holds back `version`, or null when it may be tried (again) now.
+  function heldBack(version) {
+    const { attempt } = auto();
+    if (attempt?.version !== version) return null;
+    if (attempt.state === "blocked") return attempt.archive === archiveChangedAt() ? attempt : null;
+    // A time further away than the longest pause (the clock was changed) doesn't count.
+    const wait = attempt.retryAt - Date.now();
+    return wait > 0 && wait <= AUTO_RETRY_MS.at(-1) ? attempt : null;
+  }
+
+  function installByItself() {
+    const release = cache?.release;
+    if (!release || !isNewer(release.version, config.version) || installing || restarting) return;
+    if (!autoOn() || autoPaused()) return;
+    const installed = installedVersion();
+    if (installed && !isNewer(release.version, installed)) return; // waits for a restart, or is newer
+    if (!heldBack(release.version)) void startInstall({ asked: false });
+  }
+
+  function noteFailure(version, reason) {
+    const before = auto().attempt;
+    const attempts = before?.version === version && before.state === "failed" ? before.attempts + 1 || 1 : 1;
+    const retryAt = Date.now() + AUTO_RETRY_MS[Math.min(attempts, AUTO_RETRY_MS.length) - 1];
+    saveAuto({ attempt: { version, state: "failed", reason, attempts, retryAt } });
+  }
+
+  // For the notice and the settings page:
+  //   on, paused ("reverted" | "no-background-job" | null), installing (a version or null)
+  //   attempt    { version, state, reason, retryAt } of the newer release, or null
+  //   installed  { version, at, loaded }: the last version installed this way, or null
+  function autoState() {
+    const on = autoOn();
+    const { attempt, installed } = auto();
+    const latest = cache?.release?.version;
+    const held = on && attempt && attempt.version === latest && isNewer(latest, config.version) ? attempt : null;
+    return {
+      on,
+      paused: on ? autoPaused() : null,
+      installing: installing && !asked ? (latest ?? null) : null,
+      attempt: held && {
+        version: held.version,
+        state: held.state,
+        reason: held.reason,
+        retryAt: Number.isFinite(held.retryAt) ? held.retryAt : null,
+      },
+      installed: installed && {
+        version: installed.version,
+        at: installed.at,
+        loaded: !isNewer(installed.version, config.version),
+      },
+    };
+  }
+
   // ---- installing
+  let asked = false; // did the user ask for the install that is running?
   let install = { state: "idle", error: null }; // state: idle | installing | failed
   let installing = null;
 
@@ -498,28 +622,54 @@ export function createUpdateService(require, config, host, createToolConfig) {
       .slice(0, 300) || error.message;
 
   async function installLatest() {
-    const release = (await check())?.release;
+    // By itself: only what the regular check just found.
+    const release = (asked ? await check() : cache)?.release;
     if (!release || !isNewer(release.version, config.version)) throw new Error("there is no newer release");
+    try {
+      const done = await installRelease(release);
+      if (done) saveAuto({ attempt: null });
+    } catch (error) {
+      if (autoOn()) noteFailure(release.version, String(error?.message ?? error));
+      throw error;
+    }
+  }
+
+  // Resolves to whether it was installed; false only when nobody asked and it gave way.
+  async function installRelease(release) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3code-extras-update-"));
     try {
       await download(release, dir);
       verify(release, dir);
+      // Switched off, or reverted, while it was downloading: nothing is installed. From here on an
+      // install runs to its end.
+      const unattended = !asked;
+      if (unattended && (!autoOn() || autoPaused())) return false;
       // The same as install.sh: T3 Code's own runtime runs `install`, which copies the tool to
       // ~/.t3code-extras, re-applies it to the app and reloads the launch agent.
       try {
-        await run(host.process.execPath, [path.join(dir, BUNDLE), "install"], {
+        await run(host.process.execPath, [path.join(dir, BUNDLE), "install", ...(unattended ? ["--auto"] : [])], {
           env: { ...host.process.env, ELECTRON_RUN_AS_NODE: "1" },
           timeout: INSTALL_TIMEOUT_MS,
         });
+        return true;
       } catch (error) {
-        throw new Error(lastLine(error));
+        const reason = lastLine(error);
+        if (unattended && error.code === EXIT.blocked) {
+          saveAuto({ attempt: { version: release.version, state: "blocked", reason, archive: archiveChangedAt() } });
+          return false;
+        }
+        // Busy or paused: looked at again with the next question. A click meanwhile gets the reason.
+        if (unattended && !asked && [EXIT.busy, EXIT.paused].includes(error.code)) return false;
+        throw new Error(reason);
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  function startInstall() {
+  // One at a time: a click while it installs by itself joins that install.
+  function startInstall({ asked: byUser = true } = {}) {
+    asked = byUser || (Boolean(installing) && asked);
     installing ??= installLatest()
       .then(() => (install = { state: "idle", error: null }))
       .catch((error) => (install = { state: "failed", error: String(error?.message ?? error) }))
@@ -580,6 +730,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
     const latest = release && isNewer(release.version, config.version) ? release.version : null;
     const installed = installedVersion();
     const restart = installed && isNewer(installed, config.version) && (!latest || !isNewer(latest, installed));
+    const byItself = autoState();
+    const failed = install.state === "failed" || byItself.attempt?.state === "failed";
     const status =
       install.state === "installing"
         ? "installing"
@@ -589,7 +741,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
             : "restart"
           : !latest
             ? "none"
-            : install.state === "failed"
+            : failed
               ? "failed"
               : "available";
     return {
@@ -599,7 +751,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
       latest: restart ? installed : latest,
       url: release?.url || null,
       machine: os.hostname().replace(/\.local$/, ""),
-      error: status === "failed" ? install.error : null,
+      error: status === "failed" ? (install.error ?? byItself.attempt?.reason ?? null) : null,
+      auto: byItself,
       notes: notesAfter(restart ? installed : latest),
       releases: RELEASES,
       check: {
@@ -640,7 +793,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (!url.pathname.startsWith(config.route)) return null;
     const action = url.pathname.slice(config.route.length);
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
-    if (action === "status" && request.method === "GET") return check().then(snapshot, snapshot).then(json);
+    if (action === "status" && request.method === "GET")
+      return check().then(installByItself).then(snapshot, snapshot).then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
     if (action === "check" && request.method === "POST")
       return checkNow()
@@ -654,7 +808,13 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (action === "settings" && request.method === "POST")
       return request
         .json()
-        .then((changes) => json(settings(toolConfig().write(changes))))
+        .then((changes) => {
+          const before = autoOn();
+          const saved = toolConfig().write(changes);
+          // Switched on: a release that could not be installed before is tried at once.
+          if (!before && saved.autoInstall) saveAuto({ attempt: null });
+          return json(settings(saved));
+        })
         .catch((error) => json({ error: String(error?.message ?? error) }, 400));
     return Promise.resolve(json({ error: "not found" }, 404));
   }
@@ -681,6 +841,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
       checkNow,
       snapshot,
       startInstall,
+      installByItself,
+      autoState,
       startRestart,
       installedVersion,
       toolConfig,

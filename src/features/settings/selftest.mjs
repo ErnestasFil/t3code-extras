@@ -232,6 +232,7 @@ export async function selfTest(
       for (const row of switchRowsOf(pageOn(client, tab))) where[row.props["data-t3code-extras-switch"]] = tab;
     for (const item of switches) assert.ok(where[item.id], `${item.id} on a tab`);
     assert.equal(where["auto-restart"], "updates", "the restart setting on Updates");
+    assert.equal(where["auto-install"], "updates", "installing by itself, next to it");
     report.push(`tabs: ${TAB_IDS.join(", ")}`);
 
     // Turning one off saves its flag and every row of it follows; the other switches stay on.
@@ -262,13 +263,21 @@ export async function selfTest(
   const service = fakeSettingsService();
   await withFetch(service.fetch, async () => {
     const client = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings));
-    const { RestartRow, loadTool, saveRestart } = client.internals;
+    const { AutoInstallRow, RestartRow, loadTool, saveRestart } = client.internals;
     const mode = (row) => row.props.control.props;
     assert.equal(mode(RestartRow()).disabled, true, "disabled until the main process answered");
     await loadTool();
     assert.equal(mode(RestartRow()).value, "never", "never by default");
     assert.equal(mode(RestartRow()).search, false, "the picker's dropdown, without a search");
     assert.equal(RestartRow().props.children, null, "no timing fields unless it restarts by itself");
+    if (updateAvailable) {
+      assert.equal(switchOf(AutoInstallRow()).props.checked, false, "installing by itself is off by default");
+      assert.match(
+        AutoInstallRow().props.description,
+        /Restart T3 Code on Never/,
+        "says what Restart T3 Code does then",
+      );
+    }
     await saveRestart({ restartMode: "auto" });
     assert.equal(service.saved.restartMode, "auto", "saved by the main process");
     const row = RestartRow();

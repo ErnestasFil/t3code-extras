@@ -6,7 +6,8 @@
 // When a newer t3code-extras release exists, an update button like T3 Code's own sits next to it at
 // the bottom of the sidebar. Clicking it opens a dialog in the style of T3's "Update N machines?";
 // Update asks the main process (service.js) to download, verify and install the release. Nothing is
-// installed without that click. Once installed, the same dialog offers Restart T3 Code, which asks
+// installed without that click, unless "Install updates automatically" is on: then the main process
+// installs it, and the dialog says so (`auto` in its answer). Once installed, the same dialog offers Restart T3 Code, which asks
 // the main process to relaunch the app the way T3 relaunches itself after some settings changes. Page and main
 // process talk through T3's app protocol (`ROUTE`);
 // where it isn't there (T3 Code in a browser, or the service could not be patched in), the requests
@@ -33,6 +34,8 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   // The main process offers Restart again if T3 Code hasn't quit after a minute; look a little later
   // so the button comes back without waiting for the next refresh.
   const RESTART_RECHECK_MS = 65 * 1000;
+  // While the main process installs by itself (or for another window), its end is looked for sooner.
+  const INSTALLING_RECHECK_MS = 10 * 1000;
 
   let page = null;
   const bindings = () => (page ??= getPage());
@@ -69,10 +72,20 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     return body?.t3codeExtrasUpdate === 1 ? body : null;
   }
 
+  let timer = null;
+  let recheck = null;
+  let mounted = 0;
   async function refresh() {
     try {
       const next = await request("status");
       if (next) setState(next);
+      if (next?.status === "installing" && mounted > 0 && recheck === null) {
+        recheck = globalThis.setTimeout(() => {
+          recheck = null;
+          void refresh();
+        }, INSTALLING_RECHECK_MS);
+        recheck?.unref?.();
+      }
     } catch {
       // offline, or not the desktop app: show nothing new
     }
@@ -80,8 +93,6 @@ export function createUpdateNoticeClient(getPage, flags, config) {
 
   // One poll for the page, however many indicators are mounted (T3 may render the sidebar twice,
   // e.g. while switching layouts); it stops when the last one unmounts.
-  let timer = null;
-  let mounted = 0;
   function start() {
     mounted++;
     if (timer !== null) return;
@@ -92,7 +103,8 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     mounted = Math.max(0, mounted - 1);
     if (mounted > 0) return;
     globalThis.clearInterval(timer);
-    timer = null;
+    globalThis.clearTimeout(recheck);
+    timer = recheck = null;
   }
 
   // Only this repository's release pages are linked.
@@ -291,22 +303,40 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   const SHOWN = ["available", "installing", "failed", "restart", "restarting"];
   const RESTART_STATES = ["restart", "restarting"];
 
+  // "at 15:20", or "tomorrow at 15:20" when it isn't today any more.
+  function clockTime(ms, now = Date.now()) {
+    const date = new Date(ms);
+    const two = (n) => String(n).padStart(2, "0");
+    const today = new Date(now).toDateString() === date.toDateString();
+    return `${today ? "" : "tomorrow "}at ${two(date.getHours())}:${two(date.getMinutes())}`;
+  }
+
   // The words for a state: { tooltip, title, message }.
   function texts(s) {
     const latest = `t3code-extras v${s.latest}`;
+    const attempt = s.auto?.on && s.auto.attempt?.version === s.latest ? s.auto.attempt : null;
+    const byItself = s.auto?.installed?.version === s.latest;
     if (RESTART_STATES.includes(s.status))
       return {
         tooltip: s.status === "restarting" ? "Restarting T3 Code…" : `${latest} installed. Restart T3 Code to load it`,
         title: "Restart T3 Code to finish",
-        message: `${latest} is installed. T3 Code loads it the next time it starts, like after a T3 Code update.`,
+        message: `${latest} ${byItself ? "was installed automatically" : "is installed"}. T3 Code loads it the next time it starts, like after a T3 Code update.`,
         // T3's quit stops whatever runs in it; worth saying before the click, not after.
         warning: "Restarting stops running agents and commands in T3 Code's terminals.",
       };
     return {
-      tooltip: s.status === "installing" ? `Installing ${latest}…` : `${latest} available`,
+      tooltip:
+        s.status === "installing"
+          ? `Installing ${latest}…`
+          : attempt?.state === "failed"
+            ? `Could not install ${latest}`
+            : `${latest} available`,
       title: "Update t3code-extras?",
       message:
         "Downloads the release, checks its SHA-256 checksum and reinstalls t3code-extras. T3 Code needs a restart afterwards to load it, like after a T3 Code update.",
+      note: attempt?.state === "blocked" ? `Not installed automatically: ${attempt.reason.replace(/\.$/, "")}.` : null,
+      retry:
+        attempt?.state === "failed" && attempt.retryAt > Date.now() ? ` Next try ${clockTime(attempt.retryAt)}.` : "",
     };
   }
 
@@ -448,7 +478,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
 
   function Dialog({ open, onOpenChange, s }) {
     const { jsx, jsxs, Dialog: D, Button } = bindings();
-    const { title, message, warning } = texts(s);
+    const { title, message, warning, note, retry } = texts(s);
     const busy = s.status === "installing" || s.status === "restarting";
     const restart = RESTART_STATES.includes(s.status);
     const cell = (children, className) => jsx("span", { role: "cell", className, children });
@@ -494,7 +524,10 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       jsx("p", { className: `self-center text-sm max-sm:order-1 max-sm:text-center sm:flex-1 ${className}`, children });
     const status =
       s.status === "failed"
-        ? line("text-destructive", `Could not update: ${s.error ?? "unknown error"}`)
+        ? line(
+            "text-destructive",
+            `Could not update: ${retry ? `${String(s.error).replace(/\.$/, "")}.${retry}` : (s.error ?? "unknown error")}`,
+          )
         : s.status === "restart" && s.error
           ? line("text-destructive", `Could not restart: ${s.error}`)
           : s.status === "installing"
@@ -516,6 +549,9 @@ export function createUpdateNoticeClient(getPage, flags, config) {
         className: "flex flex-col gap-3 px-6 pb-4",
         children: [
           table,
+          note
+            ? jsx("p", { className: "text-sm", role: "status", "data-t3code-extras-blocked": "", children: note })
+            : null,
           jsx(WhatsNew, { s }, "notes"),
           jsx("p", { className: "text-muted-foreground text-sm", children: message }),
           warning ? jsx("p", { className: "text-muted-foreground text-sm", children: warning }) : null,

@@ -71,17 +71,20 @@ Everything is in **Settings → T3 Code Extras**, the entry right under Labs in 
 **Overview** (a switch for each feature), **Reviews**, **Quick actions**, **Usage** and **Updates**. A change
 applies right away, in every window.
 
-| Setting                  | Default | More                                                                         |
-| ------------------------ | ------- | ---------------------------------------------------------------------------- |
-| One switch per feature   | On      | [Extras settings](docs/features/labs-settings.md)                            |
-| Review reminders options |         | [Options in Settings](docs/features/review-reminders.md#options-in-settings) |
-| Restart T3 Code          | Never   | [Automatic restart](docs/features/update-notice.md#automatic-restart)        |
+| Setting                       | Default | More                                                                                          |
+| ----------------------------- | ------- | --------------------------------------------------------------------------------------------- |
+| One switch per feature        | On      | [Extras settings](docs/features/labs-settings.md)                                             |
+| Review reminders options      |         | [Options in Settings](docs/features/review-reminders.md#options-in-settings)                  |
+| Install updates automatically | Off     | [Install updates automatically](docs/features/update-notice.md#install-updates-automatically) |
+| Restart T3 Code               | Never   | [Automatic restart](docs/features/update-notice.md#automatic-restart)                         |
 
 ## Updating
 
 - **From the sidebar:** when a release is out, an update button appears at the bottom of the sidebar. Click it to
   see what's new, then **Update**, then **Restart T3 Code**. Nothing is installed or restarted until you click. See
   [Update notice and restart](docs/features/update-notice.md).
+- **By itself:** switch on **Install updates automatically** in Settings → T3 Code Extras → Updates. New releases then
+  install in the background and load at the next restart. It is off by default.
 - **From Terminal:** run the [install command](#install) again.
 - **After T3 Code updates itself:** the extras are re-applied within a couple of minutes and you get a
   notification to restart T3 Code. **Restart T3 Code** can do the restart for you once T3 Code is idle, or ask

@@ -13,6 +13,7 @@ import {
   pageStubs,
   switchOf,
   withFetch,
+  withStorageAsync,
   withStorage,
 } from "../../src/features/settings/selftest.mjs";
 import { elements } from "../../src/features/review-reminders/selftest.mjs";
@@ -595,4 +596,68 @@ test("working hours choices: a saved time between the steps is kept, offsets rea
     { start: "09:00", end: "12:00" },
     { start: "13:00", end: "17:00" },
   ]);
+});
+
+test("the install switch: off by default, saved by the main process, and says what Restart T3 Code does then", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const service = fakeSettingsService({ restartMode: "never" });
+  const asked = [];
+  const fetch = (url, options) => {
+    if (url.endsWith("/settings")) return service.fetch(url, options);
+    asked.push(url);
+    return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } }));
+  };
+  await withStorageAsync((storage) =>
+    withFetch(fetch, async () => {
+      const load = () => evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+      const client = load();
+      const control = () => client.AutoInstallRow().props.control.props;
+      assert.equal(control().disabled, true, "until the main process answered");
+      await client.loadTool();
+      assert.deepEqual([control().checked, control().disabled], [false, false]);
+      assert.equal(client.AutoInstallRow().props.status, null);
+      for (const [mode, text] of [
+        ["never", /on Never, you restart it/],
+        ["ask", /on Ask first, a dialog then asks/],
+        ["auto", /on Automatically, T3 Code then restarts by itself once idle/],
+      ]) {
+        await client.saveRestart({ restartMode: mode });
+        assert.match(client.AutoInstallRow().props.description, text);
+      }
+      await client.saveAutoInstall(true);
+      assert.equal(service.saved.autoInstall, true);
+      assert.equal(control().checked, true);
+      assert.equal(asked.filter((url) => url.endsWith("/status")).length, 1, "an update that waits is installed now");
+      await client.saveAutoInstall(false);
+      assert.equal(asked.length, 1, "switching off asks for nothing");
+      // Without the update notice nothing is checked, so nothing can be installed.
+      storage.set("t3code-extras:features:v1", JSON.stringify({ "update-notice": false }));
+      const off = load();
+      await off.loadTool();
+      assert.equal(off.AutoInstallRow().props.control.props.disabled, true);
+      assert.match(off.AutoInstallRow().props.status, /Update notice is off/);
+    }),
+  );
+});
+
+test("the install switch says what was installed, why it wasn't, and when it is tried again", async () => {
+  const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
+  const { autoInstallText } = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)).internals;
+  const now = new Date(2026, 11, 18, 15, 30).getTime();
+  const text = (state) => autoInstallText({ on: true, ...state }, now)?.text ?? null;
+  assert.equal(text({}), null);
+  assert.equal(text({ installing: "9.1.0" }), "Installing v9.1.0…");
+  assert.match(
+    text({ installed: { version: "9.1.0", at: now, loaded: false } }),
+    /^v9\.1\.0 was installed automatically \(.*30.*\) and loads when T3 Code restarts\.$/,
+  );
+  assert.match(text({ installed: { version: "9.1.0", at: now, loaded: true } }), /automatically \(.*\)\.$/);
+  const failed = { version: "9.1.0", state: "failed", reason: "no network.", retryAt: now + 60_000 };
+  assert.match(
+    text({ attempt: failed }),
+    /^Could not install v9\.1\.0: no network\. Next try at .*31.*\. You can also/,
+  );
+  assert.match(text({ attempt: { ...failed, state: "blocked" } }), /was not installed automatically: no network\. To/);
+  assert.match(text({ paused: "reverted", installing: null }), /^Paused: the extras were reverted/);
+  assert.match(text({ paused: "no-background-job" }), /^Paused: the background job isn't installed/);
 });
