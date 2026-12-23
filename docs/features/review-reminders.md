@@ -23,6 +23,7 @@ _Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet,
 - [Working hours](#working-hours)
 - [The Reviews section](#the-reviews-section)
 - [My PRs](#my-prs)
+- [What the thread is doing](#what-the-thread-is-doing)
 - [Pop-ups](#pop-ups)
 - [Options in Settings](#options-in-settings)
 - [How often GitHub is asked](#how-often-github-is-asked)
@@ -144,7 +145,8 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
   card. Very light, very dark and pale colors are mixed with more of the text color, so the label stays readable in
   the light and the dark theme. A label without a usable color is grey.
 - A long label is shortened with "…", so the author stays in the row. The hover card has the full name.
-- Hovering a row shows the full title, all labels and the exact times.
+- A pull request with a thread says what the thread is doing: see [What the thread is doing](#what-the-thread-is-doing).
+- Hovering a row shows the full title, all labels, the exact times and the thread.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-timer-styles-dark.png">
@@ -238,6 +240,40 @@ thread's composer as a draft, below anything already there. It is never sent for
 comments are copied to the clipboard instead.
 
 My PRs can be turned off in the extras settings (**Show my PRs**), or per repository.
+
+## What the thread is doing
+
+In Reviews and My PRs, in every timer style, the second line of a row with a thread says how the thread is doing (in
+Filling pill, the first line):
+
+| The row says  | Icon               | Meaning                                                                        |
+| ------------- | ------------------ | ------------------------------------------------------------------------------ |
+| **thread**    | blue dot           | There is a thread, and no result to show: nothing has run, or you stopped it.  |
+| **working**   | blue spinner       | A turn is running or queued, or background work or a subagent hasn't finished. |
+| **done**      | green, check       | The last turn finished and nothing is running.                                 |
+| **needs you** | amber, exclamation | It waits for you: a question, an approval, or something only you can do.       |
+| **failed**    | red, cross         | The last turn stopped with an error or at a usage limit.                       |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-thread-states-dark.png">
+  <img src="../images/review-reminders-thread-states-light.png" width="334" alt="Rows in Reviews whose second line ends with failed, needs you, done, working and thread, each with its icon; a row without a thread shows only the author">
+</picture>
+
+_Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet, not a screenshot of a running app._
+
+- **Done is about the thread, not the pull request.** It doesn't mean that the pull request is approved, reviewed or
+  fine. The hover card says so too.
+- A new message puts the row back to **working**, then to its new result. This needs no check of GitHub.
+- The states are T3 Code's own, the ones its sidebar shows on the thread itself, with these differences:
+  - T3 Code marks a finished or failed thread only until you open it. The row keeps **done** and **failed** until the
+    next turn.
+  - T3 Code's "Waiting" (for background work, a subagent or another thread) is **working** here.
+  - A command left running on its own, such as a dev server, doesn't count as work, as in T3 Code.
+  - A thread T3 Code lost its connection to while it worked says **thread**.
+- With several threads for one pull request, it's the one a click on the row opens.
+- **Preparing…** and **Running setup…** go first.
+- In a narrow sidebar the label and the author are shortened, never the state.
+- In a T3 Code build where its thread status can't be found, the row says **thread** only.
 
 ## Pop-ups
 

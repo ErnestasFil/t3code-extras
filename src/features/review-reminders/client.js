@@ -135,6 +135,31 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   // The newest props, for the poller (it runs outside React).
   const latest = { projects: [], threads: [] };
 
+  // The sidebar's threads as of its last render. T3's sidebar is compiled: the element our section
+  // is in is only made again when T3's own list looks different, so its `threads` prop can be old
+  // while a thread started or finished. The sidebar's component does run on every change of a
+  // thread, and hands them over here (locate.mjs, `sync`); the section subscribes to them. Told
+  // after the render, never during it. null: a T3 build without that place, the prop is used.
+  let liveThreads = null;
+  let liveQueued = false;
+  const liveListeners = new Set();
+  function syncThreads(threads) {
+    if (!Array.isArray(threads)) return;
+    if (liveThreads?.length === threads.length && threads.every((t, i) => t === liveThreads[i])) return;
+    liveThreads = threads;
+    if (liveQueued) return;
+    liveQueued = true;
+    globalThis.queueMicrotask(() => {
+      liveQueued = false;
+      for (const listener of [...liveListeners]) listener();
+    });
+  }
+  const subscribeThreads = (listener) => {
+    liveListeners.add(listener);
+    return () => liveListeners.delete(listener);
+  };
+  const getLiveThreads = () => liveThreads;
+
   const rootOf = (project) => (typeof project?.workspaceRoot === "string" ? project.workspaceRoot : null);
   const projectKey = (project) => `${project.environmentId ?? ""}:${project.id ?? ""}`;
   // Threads that count: not archived or deleted, not a subagent's or a side chat (forks count).
@@ -350,6 +375,50 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
     matches.sort((a, b) => timeOf(b.updatedAt ?? b.createdAt) - timeOf(a.updatedAt ?? a.createdAt));
     return matches[0] ?? null;
+  }
+
+  // What the pull request's thread is doing, for its row: { state, note }. `state` is one of
+  // views.THREAD_STATES, or null for the plain "thread"; `note` says it in the hover card.
+  // The status is T3's own: the function its sidebar rows get theirs from (locate.mjs,
+  // threadStatus), so a turn, a queued one, a subagent or background work count here as they do
+  // there. T3 forgets a failure once the thread was visited after it, and marks a finished thread
+  // only until then; the row keeps both until the next turn, so it's asked as if never visited.
+  // T3's "ready" is anything at rest: the last run's own status tells done from stopped or never run.
+  const THREAD_NOTES = {
+    preparing: ["working", "Working: the thread is being set up"],
+    working: ["working", "Working: a turn is running or queued"],
+    waiting: ["working", "Working: waits for background work or another thread"],
+    approval: ["needs", "Needs you: it asks for your approval"],
+    input: ["needs", "Needs you: it has a question for you"],
+    action: ["needs", "Needs you: it waits for something only you can do"],
+    request: ["needs", "Needs you: a guest's message waits for your OK"],
+    failed: ["failed", "Failed: the last turn stopped with an error"],
+    limited: ["failed", "Failed: the last turn stopped at a usage limit"],
+    connecting: [null, "T3 Code is connecting to it"],
+    reconnecting: [null, "T3 Code is connecting to it"],
+    offline: [null, "T3 Code isn't connected to it now"],
+  };
+  const RUN_NOTES = {
+    completed: ["done", "Done: the thread's last turn finished. It says nothing about the pull request"],
+    failed: THREAD_NOTES.failed,
+    interrupted: [null, "The last turn was stopped"],
+    cancelled: [null, "The last turn was stopped"],
+  };
+  function threadStateOf(thread) {
+    let status = null;
+    try {
+      status = thread ? bindings().threadStatus?.({ ...thread, lastVisitedAt: undefined }) : null;
+    } catch {
+      // Not the fields T3's function reads: the plain "thread".
+    }
+    const known = (notes, key) => (typeof key === "string" && Object.hasOwn(notes, key) ? notes[key] : null);
+    const found =
+      status === "ready"
+        ? thread.latestRun === null
+          ? [null, "Nothing has run in it yet"]
+          : known(RUN_NOTES, thread.latestRun?.status)
+        : known(THREAD_NOTES, status);
+    return { state: found?.[0] ?? null, note: found?.[1] ?? null };
   }
 
   // The working hours: set in Labs, else Worky's VS Code settings when there are any, else the default.
@@ -1597,6 +1666,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       teams: (pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "team",
       author: pr.author,
       thread: Boolean(entry.thread),
+      threadState: threadStateOf(entry.thread).state,
       fraction: c?.fraction ?? 0,
       due: c?.due ? rules.dueText(c.due, now, s.timeZone) : "",
       dueSub: !c?.due ? "" : c.overdueMinutes > 0 ? `${timer.short.slice(1)} ago` : `in ${timer.short}`,
@@ -1637,10 +1707,18 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         ],
       });
     }
-    lines.push({
-      parts: [["Thread", ` ${entry.thread ? entry.thread.title || "untitled" : "none yet: click for a new one"}`]],
-    });
+    lines.push(...threadLines(entry));
     return lines;
+  }
+
+  // The thread's name and, in words, what the row's mark means.
+  function threadLines({ thread, pr }) {
+    const title = thread ? thread.title || "untitled" : "none yet: click for a new one";
+    const { state, note } = isPending(pr) ? {} : threadStateOf(thread);
+    return [
+      { parts: [["Thread", ` ${title}`]] },
+      ...(note ? [{ state, tone: views.THREAD_STATES[state]?.tone, text: note }] : []),
+    ];
   }
 
   function mineHoverLines(entry, viewer, now) {
@@ -1674,28 +1752,34 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         tone: "none",
         text: `"${status.latestComment.body.trim().slice(0, 120)}"${status.latestComment.path ? ` ${status.latestComment.path}${status.latestComment.line ? `:${status.latestComment.line}` : ""}` : ""}`,
       });
+    if (entry.thread) lines.push(...threadLines(entry));
     return lines;
   }
 
   // A hover card next to the row; drawn into document.body when T3's ReactDOM is at hand.
-  let hover = null; // { key, rect, lines }
+  // The lines are made when it's drawn, from the row's last render: an open card follows its thread.
+  let hover = null; // { key, rect }
+  const hoverSources = new Map(); // key -> () => lines
   const hoverListeners = new Set();
   let hoverTimer = null;
   const setHover = (next) => {
     hover = next;
     for (const listener of [...hoverListeners]) listener();
   };
-  const hoverHandlers = (key, lines) => ({
-    onMouseEnter: (event) => {
-      const rect = event.currentTarget?.getBoundingClientRect?.();
-      globalThis.clearTimeout(hoverTimer);
-      hoverTimer = globalThis.setTimeout(() => setHover({ key, rect, lines: lines() }), 350);
-    },
-    onMouseLeave: () => {
-      globalThis.clearTimeout(hoverTimer);
-      if (hover) setHover(null);
-    },
-  });
+  const hoverHandlers = (key, lines) => (
+    hoverSources.set(key, lines),
+    {
+      onMouseEnter: (event) => {
+        const rect = event.currentTarget?.getBoundingClientRect?.();
+        globalThis.clearTimeout(hoverTimer);
+        hoverTimer = globalThis.setTimeout(() => setHover({ key, rect }), 350);
+      },
+      onMouseLeave: () => {
+        globalThis.clearTimeout(hoverTimer);
+        if (hover) setHover(null);
+      },
+    }
+  );
 
   function Floating() {
     const { React, jsx, jsxs, ReactDOM } = bindings();
@@ -1720,7 +1804,8 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       };
     }, [m]);
     const out = [];
-    if (h?.rect) {
+    const lines = h?.rect ? hoverSources.get(h.key)?.() : null;
+    if (lines) {
       const left = Math.min(h.rect.right + 8, (globalThis.window?.innerWidth ?? 1200) - 330);
       out.push(
         jsx(
@@ -1729,7 +1814,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             className: "t3x-rr t3x-rr-tip",
             role: "tooltip",
             style: { left: Math.max(8, left), top: Math.max(8, h.rect.top) },
-            children: h.lines.map((line, i) =>
+            children: lines.map((line, i) =>
               line.strong
                 ? jsx("div", { children: jsx("b", { children: line.strong }) }, i)
                 : line.labels
@@ -1751,7 +1836,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                         },
                         i,
                       )
-                    : line.icon
+                    : line.icon || line.state
                       ? jsxs(
                           "div",
                           {
@@ -1759,7 +1844,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                             children: [
                               jsx("span", {
                                 className: `t3x-rr-tico t3x-rr-${line.tone ?? "none"}`,
-                                children: svgIcon(ICONS[line.icon]),
+                                children: line.state
+                                  ? views.threadIcon({ jsx, jsxs }, line.state)
+                                  : svgIcon(ICONS[line.icon]),
                               }),
                               jsx("span", { children: line.text }),
                             ],
@@ -1870,6 +1957,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const prefs = React.useSyncExternalStore(settings.subscribe, settings.get, settings.get);
     const s = React.useSyncExternalStore(subscribe, getState, getState);
     const store = React.useSyncExternalStore(subscribeLocal, getLocal, getLocal);
+    const live = React.useSyncExternalStore(subscribeThreads, getLiveThreads, getLiveThreads);
     // Rows with a checkout or setup under way say so.
     React.useSyncExternalStore(subscribePending, getPendingVersion, getPendingVersion);
     // T3's own hooks, called on every render in the same order (which ones exist is fixed per build).
@@ -1885,7 +1973,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     actions.prepare = typeof prepare === "function" ? prepare : null;
     actions.rename = typeof rename === "function" ? rename : null;
     latest.projects = Array.isArray(props.projects) ? props.projects : [];
-    latest.threads = Array.isArray(props.threads) ? props.threads : [];
+    latest.threads = live ?? (Array.isArray(props.threads) ? props.threads : []);
     scheduleTitles();
     // Redrawn once a minute, on the minute: the countdowns are whole minutes, from cached due times.
     const [, setTick] = React.useState(0);
@@ -1927,6 +2015,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     const collapsed = store.collapsed.reviews === true;
     const toggle = (key) => () => setLocal((st) => void (st.collapsed[key] = !(st.collapsed[key] === true)));
     const h = { jsx, jsxs };
+    hoverSources.clear();
     const children = [jsx("style", { children: views.CSS }, "css")];
     const allClear = (key, text = "all clear", title = "No reviews waiting") =>
       jsxs("span", { className: "t3x-rr-clear", title, children: [svgIcon(ICONS.check), text] }, key);
@@ -2166,6 +2255,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
               badge: st.badge,
               detail: st.detail,
               thread: Boolean(entry.thread),
+              threadState: threadStateOf(entry.thread).state,
               pending: pendingText(entry.pr),
             };
             children.push(
@@ -2193,6 +2283,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   return {
     Section: (props) => safely(Reviews, props),
+    sync: syncThreads,
     useDraftTitle,
     draftTitle,
     providerChoices,
@@ -2205,6 +2296,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       events,
       notifyChanges,
       findThread,
+      threadStateOf,
+      hoverLines,
+      mineHoverLines,
       reviewCommentsText,
       sendComments,
       newThread,

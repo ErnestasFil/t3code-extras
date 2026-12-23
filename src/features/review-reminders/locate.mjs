@@ -34,6 +34,12 @@
 //               in T3's function that gives a new draft its default model (the one calling
 //               X.getState().setModelSelection(e, c, { replaceOptions: true }) with `{ providers: a }`).
 //               With it a new thread from a row can get the provider chosen in Labs.
+//   live        (optional) the component's own return at the end of its body: the threads are handed to
+//               the client right before it, on every render of the sidebar. The section's element is
+//               inside parts T3's compiler keeps, so its props alone would show a thread's old state.
+//   threadStatus (optional) T3's status of a thread ("working", "input", "failed", "ready", ...), S of
+//               `s = S({ ...thread, lastVisitedAt })` in the function that answers a sidebar row's
+//               { status: s, topStatus, isWoke, isUnread }. Without it a row only says "thread".
 //   ProjectIcon (optional) the component rendered with JSX props project + fallbackProjects
 //   ReactDOM    (optional) for the hover card's portal (createPortal)
 //
@@ -140,6 +146,7 @@ export function planReviewReminders(source) {
   const registries = new Tally();
   const hooks = new Tally();
   const threadCommands = new Tally();
+  const statuses = new Set();
   const modelDefaults = [];
   const sites = [];
 
@@ -171,6 +178,19 @@ export function planReviewReminders(source) {
         if (plain && moduleLevel(call.callee, ancestors)) factories.add(call.callee.name);
         if (moduleLevel(call.arguments[0], ancestors)) registries.add(call.arguments[0].name);
       }
+      // { status: s, topStatus, isWoke, isUnread } with s = S({ ...thread, lastVisitedAt })
+      const status = getProperty(node, "status")?.value;
+      if (isIdentifier(status) && ["topStatus", "isWoke", "isUnread"].every((key) => getProperty(node, key)))
+        for (const made of assignedValues(status.name, ancestors)) {
+          const [thread, ...rest] = made.type === "CallExpression" ? made.arguments : [];
+          if (
+            rest.length === 0 &&
+            getProperty(thread, "lastVisitedAt") &&
+            thread.properties.some((p) => p.type === "SpreadElement") &&
+            moduleLevel(made.callee, ancestors)
+          )
+            statuses.add(made.callee.name);
+        }
       return;
     }
     if (node.type !== "CallExpression") return;
@@ -287,6 +307,7 @@ export function planReviewReminders(source) {
   // Not tied to `mutation`: a thread is named after its pull request without the checkout too.
   bindings.threadCommands = bindings.hook ? threadCommands.top() : null;
   bindings.providers = providersGetter(modelDefaults, moduleNames);
+  bindings.threadStatus = statuses.size === 1 ? [...statuses][0] : null;
 
   const ns = bindings.jsx;
   const value = site.children.value;
@@ -295,7 +316,16 @@ export function planReviewReminders(source) {
     { start: value.start, end: value.start, text: `(0,${ns}.jsxs)(${ns}.Fragment,{children:[${element},` },
     { start: value.end, end: value.end, text: `]})` },
   ];
-  return { edits, bindings, props: { projects, threads }, component: component.id?.name ?? null };
+  // On every render, whatever T3's compiler kept: before the last statement of the component's own
+  // body, its return, where a `threads` declared in that body is in scope.
+  const body = component.body.type === "BlockStatement" ? component.body.body : [];
+  const last = body.at(-1);
+  const declared = body.some(
+    (node) => node.type === "VariableDeclaration" && node.declarations.some((d) => isIdentifier(d.id, threads)),
+  );
+  const live = declared && last?.type === "ReturnStatement";
+  if (live) edits.unshift({ start: last.start, end: last.start, text: `${CLIENT}.sync(${threads});` });
+  return { edits, bindings, live, props: { projects, threads }, component: component.id?.name ?? null };
 }
 
 // G of `a = G(t.environmentId) ?? []`, `a` passed as `{ providers: a }`, in T3's function giving a
@@ -350,6 +380,8 @@ export function clientPrelude(
     getter("threadCommands", bindings.threadCommands),
     // T3's provider instances of an environment (with their models): Labs' "New thread provider".
     getter("providersOf", bindings.providers),
+    // T3's status of a thread, as its sidebar rows show it.
+    getter("threadStatus", bindings.threadStatus),
     // T3's atom registry and terminal atoms: when a new thread's setup script is done.
     getter("atomRegistry", bindings.setupWatch?.registry),
     getter("terminals", bindings.setupWatch?.terminals),

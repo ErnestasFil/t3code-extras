@@ -70,6 +70,12 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     } catch (error) {
       setupNote = `setup: unlocked right after the checkout (${error.message})`;
     }
+  // T3's own thread status, for the rows, and the sidebar's threads as they change.
+  const stateNote = !plan.bindings.threadStatus
+    ? 'thread state: rows only say "thread" (T3\'s thread status not found)'
+    : plan.live
+      ? null
+      : "thread state: follows T3's list only (the end of the sidebar's component not found)";
   // T3's draft row: a draft made from a row shows the pull request's title (draft-title.mjs).
   let rowNote = null;
   try {
@@ -95,6 +101,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   if (missing.length) report.push(`without ${missing.join(", ")}: the closest fallback is used`);
   if (checkoutNote) report.push(checkoutNote);
   if (setupNote) report.push(setupNote);
+  if (stateNote) report.push(stateNote);
   if (rowNote) report.push(rowNote);
   if (!plan.bindings.providers || !plan.bindings.draftStore)
     report.push("provider: new threads get T3's default (T3's provider list not found)");
