@@ -1,6 +1,6 @@
 {
   "name": "t3code-extras",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Extra features for the T3 Code desktop app: per-account usage, custom time ranges, quick actions and more.",
   "license": "MIT",
   "private": true,
