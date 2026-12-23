@@ -76,8 +76,12 @@ export function renameAll(source) {
       }
   }
   const seen = new Set();
-  let out = source;
-  for (const edit of edits.filter((e) => !seen.has(e.start) && seen.add(e.start)).sort((a, b) => b.start - a.start))
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  return out;
+  // Joined once: cutting up the whole source again for every edit takes minutes on T3's chat chunk.
+  const parts = [];
+  let position = 0;
+  for (const edit of edits.filter((e) => !seen.has(e.start) && seen.add(e.start)).sort((a, b) => a.start - b.start)) {
+    parts.push(source.slice(position, edit.start), edit.text);
+    position = edit.end;
+  }
+  return parts.join("") + source.slice(position);
 }

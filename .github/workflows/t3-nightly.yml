@@ -1,0 +1,162 @@
+name: T3 nightly
+
+# Checks every new T3 Code nightly with the latest T3 Code Extras release and with main, and fails when
+# one of them doesn't fully work: the failed run is the notification. The logic, and what counts as
+# broken, is in scripts/t3-nightly.mjs; docs/t3-nightly-check.md explains the results.
+#
+#   find     every ten minutes, seconds: anything new? Usually the run ends here.
+#   check    runs Extras' app tests on T3's archive. They evaluate parts of T3's code, so this job has a
+#            read-only token and T3 Code itself is never started.
+#   report   records the result (the only write token; runs only this repository's script).
+#   verdict  the one job that fails a run. Its name says what is broken: GitHub shows it in the email and
+#            in the run. (A run's own title can't change after it started.)
+#
+# The other jobs have continue-on-error: when the check itself breaks (network, download), the run stays
+# green and the next one tries again. Trouble that lasts an hour fails one run, then one a day.
+on:
+  schedule:
+    # Not on the hour, when GitHub delays or drops scheduled runs. Whoever changed this line last gets
+    # the emails.
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch:
+    inputs:
+      t3-version:
+        description: "T3 version, e.g. 0.1.18-nightly.20261223.6656 (empty: the newest nightly)"
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: t3-nightly
+  cancel-in-progress: false
+  # A run started by hand waits its turn instead of being replaced by the next scheduled one.
+  queue: max
+
+jobs:
+  find:
+    name: Look for a new T3 nightly
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      action: ${{ steps.find.outputs.action }}
+      t3: ${{ steps.find.outputs.t3 }}
+      extras: ${{ steps.find.outputs.extras }}
+      trouble: ${{ steps.find.outputs.trouble }}
+      permanent: ${{ steps.find.outputs.permanent }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: find
+        run: node scripts/t3-nightly.mjs find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          T3_VERSION: ${{ inputs.t3-version }}
+
+  check:
+    name: Check the T3 nightly
+    needs: find
+    if: needs.find.outputs.action == 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+      trouble: ${{ steps.download.outputs.trouble || steps.check.outputs.trouble }}
+      permanent: ${{ steps.check.outputs.permanent }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: main
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ needs.find.outputs.extras }}
+          path: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+        working-directory: main
+      - run: npm ci --ignore-scripts
+        working-directory: release
+      - name: Download T3 Code and verify it
+        id: download
+        run: node main/scripts/t3-nightly.mjs download "$T3" "$RUNNER_TEMP/t3"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          T3: ${{ needs.find.outputs.t3 }}
+      - name: Check the latest release and main
+        id: check
+        run: node main/scripts/t3-nightly.mjs check "$RUNNER_TEMP/t3/app.asar" release main
+
+  report:
+    name: Record the result
+    needs: [find, check]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.find.outputs.action != 'none' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      checks: write
+    outputs:
+      fail: ${{ steps.report.outputs.fail }}
+      title: ${{ steps.report.outputs.title }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: report
+        run: node scripts/t3-nightly.mjs report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          ACTION: ${{ needs.find.outputs.action }}
+          EXTRAS: ${{ needs.find.outputs.extras }}
+          T3: ${{ needs.find.outputs.t3 }}
+          RESULT: ${{ needs.check.outputs.result }}
+          TROUBLE: ${{ needs.find.outputs.trouble || needs.check.outputs.trouble }}
+          PERMANENT: ${{ needs.find.outputs.permanent == 'true' || needs.check.outputs.permanent == 'true' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  verdict:
+    name: ${{ needs.report.outputs.title || 'Result' }}
+    needs: [find, report]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.find.outputs.action != 'none' && needs.report.outputs.fail != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Without a recorded result nothing counts the failures, so the clock limits them: only runs between
+      # 07:00 and 07:20 UTC fail.
+      - run: |
+          if [ "$FAIL" = "true" ]; then
+            echo "::error::$TITLE"
+            exit 1
+          fi
+          echo "::warning::The result couldn't be recorded; the next run tries again."
+          case "$(date -u +%H%M)" in 070?|071?) exit 1 ;; esac
+        env:
+          FAIL: ${{ needs.report.outputs.fail }}
+          TITLE: ${{ needs.report.outputs.title }}
