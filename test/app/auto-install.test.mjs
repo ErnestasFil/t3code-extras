@@ -2,7 +2,7 @@
 // original T3 Code archive, patched by a release bundle of this checkout (v9.0.0). The update service
 // is the one in that patched archive; it finds v9.1.0 on a fake GitHub, and its download, checks and
 // install run as they would in T3 Code (with Node.js as the runtime). Nothing outside temp folders is
-// touched: see test/helpers/isolate.mjs. Skipped without the app.
+// touched: see test/helpers/isolate.mjs. Skipped without the app, and anywhere but on macOS.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
@@ -32,6 +32,12 @@ import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const run = promisify(childProcess.execFile);
 
+// The T3 nightly check runs the app tests on Linux.
+const skipWithoutMacApp =
+  process.platform === "darwin"
+    ? skipWithoutApp
+    : { skip: "needs macOS: the stand-in app and the real install use its plutil" };
+
 // A release bundle of this checkout under another version number.
 async function buildRelease(version) {
   const copy = tempDir();
@@ -54,7 +60,7 @@ function standInApp() {
 
 test(
   "a new release is installed by itself on a stand-in app, and only loads at a restart",
-  skipWithoutApp,
+  skipWithoutMacApp,
   async () => {
     isolate();
     const home = process.env.T3CODE_EXTRAS_HOME;
