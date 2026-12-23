@@ -45,10 +45,10 @@ test("the section goes under Search, before the thread list", skipWithoutApp, as
   const found = code.match(area);
   assert.ok(found, "the section is the first child of the scroll area with the fixed header");
   // A header kept in a variable is still T3's fixed header container (z-[1]; its children are
-  // the search bar, itself a variable in build 6399).
+  // the search bar, itself a variable in build 6399, and since 6683 the project filter button).
   if (found[1]) {
     const name = found[1].replace(/\$/g, "\\$");
-    const header = new RegExp(`[,;\\s(]${name}=\\(0,[\\w$]+\\.jsx\\)\\([\\w$]+,\\{className:\`z-\\[1\\]\``);
+    const header = new RegExp(`[,;\\s(]${name}=\\(0,[\\w$]+\\.jsxs?\\)\\([\\w$]+,\\{className:\`z-\\[1\\]\``);
     assert.match(code, header, `fixedHeader ${found[1]} is T3's fixed header`);
   }
 });

@@ -158,6 +158,49 @@ test("settings: a repository's own provider; saved settings from before keep eve
   }
 });
 
+// The search header as T3's compiler writes it: every part in a variable of its own. Since build 6683
+// "Show all projects" comes after the search field, while the sidebar shows only some projects.
+const INLINE_HEADER =
+  "fixedHeader:(0,Q.jsx)(ZS,{className:`z-[1]`,children:(0,Q.jsx)(nle,{searchInputRef:Re,onNewThread:G})})";
+const memoizedHeader = (group) =>
+  CHUNK.replace(
+    "return(0,Q.jsx)(XS",
+    `let kept=[],Ns;kept[0]!==G?(Ns=(0,Q.jsx)(nle,{searchInputRef:Re,onNewThread:G}),kept[0]=G,kept[1]=Ns):Ns=kept[1];
+let Ps;kept[2]!==o?(Ps=o.length>0&&!Vt?(0,Q.jsx)(\`div\`,{children:(0,Q.jsx)(\`button\`,{children:\`Show all projects\`})}):null,kept[2]=o,kept[3]=Ps):Ps=kept[3];
+let Is;kept[4]!==Ns?(Is=${group},kept[4]=Ns,kept[5]=Is):Is=kept[5];
+return(0,Q.jsx)(XS`,
+  ).replace(INLINE_HEADER, "fixedHeader:Is");
+
+test("locate: the search field alone in the sidebar's header, or next to other parts", async () => {
+  for (const [what, group] of [
+    ["alone (up to build 6670)", "(0,Q.jsx)(ZS,{children:Ns})"],
+    ["before the project filter (build 6683)", "(0,Q.jsxs)(ZS,{children:[Ns,Ps]})"],
+    ["after another part", "(0,Q.jsxs)(ZS,{children:[Ps,Ns]})"],
+    ["shown on a condition", "(0,Q.jsxs)(ZS,{children:[Ps,o?Ns:null,null]})"],
+  ]) {
+    const chunk = memoizedHeader(group);
+    const { code } = await buildReviewRemindersPatch(chunk);
+    // T3's header stays as it is; the section is the first thing under it, in the scroll area.
+    assert.ok(code.includes(`Is=${group},`), what);
+    assert.ok(
+      code.includes(
+        "fixedHeader:Is,children:(0,Q.jsxs)(Q.Fragment,{children:[(0,Q.jsx)(__t3xReviews.Section,{projects:o,threads:Vt}),ls]})",
+      ),
+      what,
+    );
+  }
+});
+
+test("locate: a header without the search field, or two with it, is not taken", () => {
+  const none = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ps,Ps]})");
+  assert.throws(() => planReviewReminders(none), /locate: .*search field found 0x/);
+  const two = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ns,Ps]})").replace(
+    "let ls=",
+    "let other=(0,Q.jsx)(XS,{fixedHeader:Is,children:null}),ls=",
+  );
+  assert.throws(() => planReviewReminders(two), /locate: .*search field found 2x/);
+});
+
 test("locate: a missing anchor aborts cleanly", () => {
   assert.throws(() => planReviewReminders(CHUNK.replace("searchInputRef", "inputRef")), /^Error: locate: /);
   assert.throws(() => planReviewReminders(CHUNK.replace("{handleNewThread:G}=ge,", "")), /locate: .*new-thread/);

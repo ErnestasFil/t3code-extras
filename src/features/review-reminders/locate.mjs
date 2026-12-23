@@ -91,10 +91,12 @@ function rendersWithProps(node, ancestors, keys) {
     if (hasProps(n, ...keys)) found = true;
   });
   if (found) return true;
-  // fixedHeader: (0,Q.jsx)(Z,{children:(0,Q.jsx)(Header,{...})}): look one level through children.
+  // fixedHeader: (0,Q.jsx)(Z,{children:(0,Q.jsx)(Header,{...})}): look one level through children,
+  // one or several (since build 6683 T3's project filter button comes after the search field).
   for (const call of jsxValues(node, ancestors)) {
     const children = getProperty(propsOf(call), "children")?.value;
-    for (const child of jsxValues(children, ancestors)) if (hasProps(child, ...keys)) return true;
+    for (const child of children?.type === "ArrayExpression" ? children.elements : [children])
+      if (jsxValues(child, ancestors).some((element) => hasProps(element, ...keys))) return true;
   }
   return false;
 }
