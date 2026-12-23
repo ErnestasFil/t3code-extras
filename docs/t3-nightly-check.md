@@ -17,6 +17,7 @@ Extras doesn't fully work on it, so the maintainer knows before updating.
    run, says which build and features, and what is needed: a new release (`main` already fixes it) or a fix.
 
 T3 Code itself is never started. The app tests do evaluate parts of its code, in a job with a read-only token.
+The check runs on Linux, so the real install (`test/app/auto-install.test.mjs`) is only tested on a Mac.
 
 | Situation                                 | What happens                                        |
 | ----------------------------------------- | --------------------------------------------------- |
