@@ -31,8 +31,9 @@ npm run test:app  # every feature against a real, unpatched T3 Code archive (rea
 (`scripts/design-lint.mjs`) fails on Unicode glyphs used as icons in `src/features` (see
 [Icons](docs/design.md#icons)).
 
-**App tests.** CI has no T3 Code, so run `npm run test:app` yourself for anything that touches a patch site or the
-code injected into T3 Code. It locates, builds and self-tests every feature against an original `app.asar` and
+**App tests.** CI on pull requests has no T3 Code (only the [T3 nightly check](docs/t3-nightly-check.md) runs them,
+on new T3 builds with the latest release and `main`), so run `npm run test:app` yourself for anything that touches a
+patch site or the code injected into T3 Code. It locates, builds and self-tests every feature against an original `app.asar` and
 fails on any skipped feature or warning. Point it at the T3 builds you test on with a copy of their archive:
 
 ```sh
