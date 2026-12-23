@@ -13,7 +13,7 @@ import { createSettingsClient } from "./client.js";
 import { createPicker } from "./picker.js";
 import { aboutInfo } from "./about.mjs";
 import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate.mjs";
-import { EXTRAS_PATH, settingsNavFeature, settingsRouteFeature } from "./sidebar.mjs";
+import { EXTRAS_PATH, settingsNavFeature, settingsRouteFeatureFor } from "./sidebar.mjs";
 import { selfTest } from "./selftest.mjs";
 import { CHECKED_EVENT, OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
 import { build } from "../../build-info.mjs";
@@ -61,14 +61,17 @@ export const SWITCHES = [
   },
 ];
 
-// The Labs page chunk: its warning dialog is labelled by this id.
-const isLabsChunk = (source) => source.includes("labs-warning-title");
+// The Labs page chunk: the one with the Beta section and the "experimental" warning's flag. The
+// warning was a dialog labelled by this id until 0.1.18-nightly.20261222.6614, then a banner.
+export const isLabsChunk = (source) =>
+  source.includes("labs-warning-title") ||
+  (source.includes("labsWarningAccepted") && /\bid:\s*[`"']beta[`"']/.test(source));
 
 // `built`: ids of the features already built for this archive (this one is built last).
 // `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and
 // `relPath`: where the chunk comes from, to check T3's section takes a titleAction (see planHeader).
 export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath } = {}) {
-  const plan = planSettings(source);
+  const plan = planSettings(source, { archive });
   // A page of its own: the sidebar entry was added (it was only added when this chunk can draw it).
   const ownPage = built.includes("settings-nav");
   const route = ownPage ? planLabsRoute(source) : null;
@@ -117,7 +120,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
   const code = applyEdits(source, [
     ...plan.edits,
     ...(route?.edits ?? []),
-    { start: at, end: at, text: prelude + (route?.declaration ?? "") },
+    { start: at, end: at, text: plan.declaration + prelude + (route?.declaration ?? "") },
   ]);
   parseModule(code); // throws on a syntax error
   const report = await selfTest(code, plan, switches, {
@@ -142,18 +145,18 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
 }
 
 // Whether the Labs chunk can draw a page of its own: the whole patch is built and self-tested as it
-// will be; throws when it can't. The sidebar entry is only added when it can.
+// will be; throws when it can't. The route and the sidebar entry are only added when it can.
 export async function checkLabsPage({ archive, built }) {
   const relPath = findLabsChunk(archive);
   const source = archive.readText(relPath);
-  if (!planSettings(source).bindings.PageWrapper)
+  if (!planSettings(source, { archive }).bindings.PageWrapper)
     throw new Error("locate: T3's settings page container isn't a module binding");
   await buildSettingsPatch(source, { built: [...built, "settings-nav"], archive, relPath });
 }
 
 const findLabsChunk = (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk);
 
-export { settingsRouteFeature };
+export const settingsRouteFeature = settingsRouteFeatureFor(checkLabsPage);
 export const settingsNavigationFeature = settingsNavFeature(checkLabsPage);
 
 export const settingsFeature = {

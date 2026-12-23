@@ -58,6 +58,7 @@ test("the section goes right after T3's Beta section, inside the Labs page", () 
   const { edits, bindings, page } = planSettings(chunk());
   assert.deepEqual(bindings, {
     useNavigate: null,
+    Link: null,
     jsx: "K",
     React: "G",
     Section: "R",
@@ -75,6 +76,20 @@ test("the section goes right after T3's Beta section, inside the Labs page", () 
     ),
     patched,
   );
+});
+
+// 0.1.18-nightly.20261223.6656: the page container takes a banner, and other elements around the section may
+// have more props too, so only a component of the section's own module counts.
+test("T3's page container with another prop (its banner) is the page; the banner stays", () => {
+  const section = "(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })";
+  const page = (type) => chunk({ page: `return (0, K.jsx)(${type}, { banner: n, children: ${section} });` });
+  const source = page("L");
+  const { edits, bindings } = planSettings(source);
+  assert.equal(bindings.PageWrapper, "L");
+  const patched = [...edits].reverse().reduce((s, e) => s.slice(0, e.start) + e.text + s.slice(e.end), source);
+  assert.ok(patched.includes("(0, K.jsx)(L, { banner: n, children: (0,K.jsxs)(K.Fragment,{children:["), patched);
+  for (const other of ["`div`", "W"])
+    assert.throws(() => planSettings(page(other)), /Labs page around its settings section found 0x/, other);
 });
 
 test("a section kept in a local first (memoized) is found too", () => {

@@ -27,6 +27,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   const SNOOZE_MS = 60 * MINUTE;
   const KEEP_MS = 45 * 24 * 60 * MINUTE;
   const MAX_POPUPS = 3;
+  const MAX_PROJECTS = 200; // per check
   const TITLE_MAX = 100; // T3's own thread titles stop at 100 characters
   const TITLE_KEEP_MS = 7 * 24 * 60 * MINUTE; // a draft never sent: forgotten after a week
   const TITLE_WATCH_MS = 10 * MINUTE; // after the rename, T3's first title may still land
@@ -153,7 +154,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   function checkBody(reason = "tick") {
     const prefs = settings.get();
-    const projects = (latest.projects ?? []).filter((p) => rootOf(p)).slice(0, 200);
+    const projects = (latest.projects ?? []).filter((p) => rootOf(p)).slice(0, MAX_PROJECTS);
     const paths = new Set(projects.map(rootOf));
     for (const t of latest.threads ?? [])
       if (usableThread(t) && typeof t.worktreePath === "string") paths.add(t.worktreePath);
@@ -216,7 +217,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     if (inflight) return inflight;
     lastSent = Date.now();
     setState({ checking: true });
-    inflight = request("check", "POST", checkBody(reason))
+    const body = checkBody(reason);
+    askedRoots = new Set(body.projects.map((p) => p.root));
+    inflight = request("check", "POST", body)
       .then((answer) => {
         if (!answer) throw new Error("No answer from T3 Code's main process.");
         liveUrls = new Set(
@@ -239,8 +242,19 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       .finally(() => {
         inflight = null;
         schedule();
+        checkNewProjects();
       });
     return inflight;
+  }
+
+  // Projects the last check didn't have: T3 draws its sidebar before its projects are loaded, so the
+  // check at the start may find none, and the section would stay away until the next one. Asked at
+  // once, or right after the check under way.
+  let askedRoots = new Set();
+  const rootsOf = (projects) => (projects ?? []).map(rootOf).filter(Boolean).slice(0, MAX_PROJECTS);
+  function checkNewProjects() {
+    if (mounted === 0 || inflight) return;
+    if (rootsOf(latest.projects).some((root) => !askedRoots.has(root))) void refresh();
   }
 
   // Back to the front: a "focus" check (every repository at least half way to due) only after
@@ -1897,6 +1911,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         stop();
       };
     }, [on]);
+    const roots = rootsOf(latest.projects).join("\n");
+    React.useEffect(() => {
+      if (on) checkNewProjects();
+    }, [on, roots]);
     if (!on) return null;
 
     const now = Date.now();

@@ -7,9 +7,10 @@ import {
   settingsNavigationFeature,
   settingsRouteFeature,
 } from "../../src/features/settings/index.mjs";
+import { declarationClosure, parseModule, topLevelDeclarations } from "../../src/ast.mjs";
 import { buildFeatures } from "../../src/patcher.mjs";
 import { features } from "../../src/features/index.mjs";
-import { CLIENT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
+import { CLIENT, REACT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
 import { aboutOf, pageStubs, withFetch, withStorageAsync } from "../../src/features/settings/selftest.mjs";
 import { elements } from "../../src/features/update-notice/selftest.mjs";
 import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
@@ -17,17 +18,45 @@ import { CLIENT_ASSETS } from "../../src/features/assets.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
-const labs = archive ? archive.readText(settingsFeature.findTarget(archive)) : "";
+const relPath = archive ? settingsFeature.findTarget(archive) : "";
+const labs = archive ? archive.readText(relPath) : "";
 const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
 
 test("T3's settings section, row and plain switch are found; the self-test passes", skipWithoutApp, async () => {
-  const { plan, report } = await buildSettingsPatch(labs, { built: ALL });
+  const { plan, report } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
   assert.equal(plan.bindings.scopedSwitch, false, "T3's plain switch, not its scoped one");
   assert.ok(report.includes("switching: ok"), report.join("\n"));
 });
 
+// Builds whose Labs chunk calls no hook itself (since 0.1.18-nightly.20261223.6656) get React's loader from
+// another chunk. The self-test only has a stand-in for it, so the real one is run here.
+test("the React imported for the Labs chunk is React", skipWithoutApp, async (t) => {
+  const { code, plan } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
+  if (plan.bindings.React !== REACT) return t.skip("this build's Labs chunk uses React itself");
+  const spec = parseModule(code)
+    .body.filter((node) => node.type === "ImportDeclaration")
+    .flatMap((node) => node.specifiers.map((s) => ({ ...s, from: node.source.value })))
+    .find((s) => s.local.name === "__t3xReactLoader");
+  const source = archive.readText(`${CLIENT_ASSETS}/${spec.from.split("/").at(-1)}`);
+  const ast = parseModule(source);
+  const exported = ast.body
+    .filter((node) => node.type === "ExportNamedDeclaration")
+    .flatMap((node) => node.specifiers)
+    .find((s) => s.exported.name === spec.imported.name);
+  const imports = ast.body.filter((n) => n.type === "ImportDeclaration").flatMap((n) => n.specifiers);
+  const declarations = topLevelDeclarations(ast, source);
+  const names = new Set(imports.map((s) => s.local.name));
+  const closure = declarationClosure(ast, declarations, [exported.local.name], names);
+  assert.equal(closure.imports.size, 1, "only the bundler's CommonJS helper");
+  const commonJs = (load, module) => () => (module || load((module = { exports: {} }).exports, module), module.exports);
+  const body = closure.names.map((name) => declarations.get(name).code).join("\n");
+  const React = new Function(...closure.imports, `${body}\nreturn ${exported.local.name}();`)(commonJs);
+  for (const name of ["useState", "useEffect", "useSyncExternalStore", "useRef", "useId", "Component"])
+    assert.equal(typeof React[name], "function", name);
+});
+
 test("the section follows T3's own Beta section on the Labs page", skipWithoutApp, async () => {
-  const { code } = await buildSettingsPatch(labs, { built: ALL });
+  const { code } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
   assert.match(
     code,
     /\(0,[\w$]+\.jsxs\)\([\w$]+\.Fragment,\{children:\[\(0,[\w$]+\.jsxs\)\([\w$]+,\{id:`beta`,[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
@@ -35,16 +64,15 @@ test("the section follows T3's own Beta section on the Labs page", skipWithoutAp
 });
 
 test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
-  const { plan } = await buildSettingsPatch(renameAll(labs), { built: ALL });
-  assert.notEqual(plan.bindings.Row, planSettings(labs).bindings.Row);
+  const { plan } = await buildSettingsPatch(renameAll(labs), { built: ALL, archive, relPath });
+  assert.notEqual(plan.bindings.Row, planSettings(labs, { archive }).bindings.Row);
 });
 
 // ---- the header: version and links
 const RELEASE = { bundled: true, version: "0.4.0", codeHash: "0123456789ab" };
-const relPath = archive ? settingsFeature.findTarget(archive) : "";
 
 test("the header goes into T3's titleAction, right after the section's title", skipWithoutApp, async () => {
-  const header = planHeader(labs, planSettings(labs).bindings.Section, { archive, relPath });
+  const header = planHeader(labs, planSettings(labs, { archive }).bindings.Section, { archive, relPath });
   assert.deepEqual(header, { slot: "titleAction", reason: null });
   const { report } = await buildSettingsPatch(labs, { built: ALL, buildInfo: RELEASE, archive, relPath });
   assert.ok(report.includes("header: v0.4.0 after the title (T3's titleAction)"), report.join("\n"));
@@ -139,7 +167,11 @@ test("the Labs page row's classes are in T3's stylesheet", skipWithoutApp, async
     .filter((name) => name.endsWith(".css"))
     .map((name) => archive.readText(`${CLIENT_ASSETS}/${name}`))
     .join("\n");
-  const { code, plan } = await buildSettingsPatch(labs, { built: [...ALL, "settings-route", "settings-nav"] });
+  const { code, plan } = await buildSettingsPatch(labs, {
+    built: [...ALL, "settings-route", "settings-nav"],
+    archive,
+    relPath,
+  });
   await withStorageAsync(async () => {
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
     const row = client.internals.LabsLink();

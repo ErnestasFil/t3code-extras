@@ -19,6 +19,7 @@ import {
   fakeAnswer,
   fakeMainProcess,
   fakeProject,
+  fakeReact,
   fakePullRequest,
   fakeSidebar,
   ghOutput,
@@ -765,6 +766,80 @@ test("client: review comments go into the composer as a draft, never sent", () =
     assert.doesNotMatch(t3.prompts[0].text, /- dev-sam/);
     assert.deepEqual(t3.prompts[0].target, { environmentId: "local", threadId: "t1" });
     assert.equal(t3.navigations.length, 1, "the thread is opened to show the draft");
+  }));
+
+// Right after a start T3's sidebar is drawn before its projects are loaded: the check made then finds
+// no projects, and the section used to stay away until the next one (a minute, or 15 in the background).
+test("client: projects that load after the first check are checked at once", () =>
+  withPage(async () => {
+    const effects = [];
+    let at = 0;
+    const React = {
+      ...fakeReact,
+      useEffect(run, deps) {
+        const slot = (effects[at++] ??= {});
+        if (slot.deps && slot.deps.every((dep, i) => Object.is(dep, deps[i]))) return;
+        slot.cleanup?.();
+        slot.deps = deps;
+        slot.pending = run;
+      },
+    };
+    const client = makeClient(newT3(), { React });
+    const draw = (sidebar) => {
+      at = 0;
+      const drawn = client.internals.Reviews(sidebar);
+      for (const slot of effects)
+        if (slot.pending) {
+          const run = slot.pending;
+          slot.pending = null;
+          slot.cleanup = run();
+        }
+      return drawn;
+    };
+    const asked = [];
+    let release = null;
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, { body }) => {
+      const { projects } = JSON.parse(body);
+      asked.push(projects.map((p) => p.root));
+      if (release) await release;
+      const answer = { ...fakeAnswer(Date.now()), ...(projects.length ? {} : { projects: [], byRepo: {} }) };
+      return new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } });
+    };
+    const settled = () => sleep(20);
+    const loaded = fakeSidebar();
+    const empty = { projects: [], threads: [] };
+    try {
+      draw(empty);
+      await settled();
+      assert.deepEqual(asked, [[]], "the first check, without projects");
+      assert.equal(draw(empty), null, "nothing to show yet");
+      draw(loaded);
+      await settled();
+      assert.deepEqual(asked.slice(1), [["/work/storefront"]], "asked again as soon as they are there");
+      assert.match(textOf(draw(loaded)), /Reviews/);
+      // The same projects in a new list, or fewer of them: nothing new to ask.
+      draw({ ...loaded, projects: [...loaded.projects] });
+      draw(empty);
+      draw(loaded);
+      await settled();
+      assert.equal(asked.length, 2);
+      // One more while a check is under way: asked right after it.
+      let finish;
+      release = new Promise((resolve) => (finish = resolve));
+      const add = (id) => ({ ...loaded.projects[0], id, workspaceRoot: `/work/${id}` });
+      draw({ ...loaded, projects: [...loaded.projects, add("p2")] });
+      draw({ ...loaded, projects: [...loaded.projects, add("p2"), add("p3")] });
+      await settled();
+      assert.equal(asked.length, 3, "one check at a time");
+      release = null;
+      finish();
+      await settled();
+      assert.deepEqual(asked.slice(3), [["/work/storefront", "/work/p2", "/work/p3"]]);
+    } finally {
+      for (const slot of effects) slot.cleanup?.();
+      globalThis.fetch = savedFetch;
+    }
   }));
 
 test("client: the request body and the rendered states", () =>

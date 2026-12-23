@@ -37,7 +37,8 @@ the update dialog). The tab you last opened is shown again next time.
 
 T3 Code's settings sidebar is a fixed list in T3's code. t3code-extras adds one entry to it, right after Labs, and
 one route, `/settings/t3code-extras`, drawn in T3's own settings layout (same header, padding and highlight). The
-page doesn't depend on an environment, so it has no environment picker, and it skips the Labs warning.
+page doesn't depend on an environment, so it has no environment picker, and it doesn't show the Labs page's
+warning about experimental features.
 
 | Another settings page open                                                                                                                    | T3 Code Extras open                                                                                                                   |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -52,7 +53,7 @@ T3's Labs page shows its own switches, then one row leading to the extras:
 
 If a T3 Code version changes its sidebar or routes so that the entry can't be added safely, nothing of it is added
 and the extras stay on the **Labs** page instead, below T3's own switches, exactly as before. The
-`status` command then doesn't list `settings-nav` under `features`, and `plan` says why (see
+`status` command then lists `settings-nav` as `skipped` and says why (see
 [Troubleshooting](../../README.md#troubleshooting)). T3's own settings pages keep working either way.
 
 ## The switches
