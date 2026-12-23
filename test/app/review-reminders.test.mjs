@@ -12,6 +12,9 @@ import { buildUpdateNoticePatch, buildUpdateServicePatch } from "../../src/featu
 import { planReviewReminders } from "../../src/features/review-reminders/locate.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
+import { t3Functions } from "../helpers/t3-functions.mjs";
+import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
+import { pageStubs } from "../../src/features/review-reminders/selftest.mjs";
 import { buildSetupLockPatch, reviewSetupLockFeature } from "../../src/features/review-reminders/setup-lock.mjs";
 import { buildQuickActionsPatch, quickActionsFeature } from "../../src/features/quick-actions/index.mjs";
 import {
@@ -135,3 +138,132 @@ test(
     }
   },
 );
+
+// ---- what a row says about its thread
+const sidebarFile = archive ? reviewRemindersFeature.findTarget(archive).split("/").at(-1) : "";
+
+test(
+  "T3's thread status is found, and the threads are handed over on every sidebar render",
+  skipWithoutApp,
+  async () => {
+    const { plan, report, code } = await buildReviewRemindersPatch(sidebar, { archive });
+    assert.ok(plan.bindings.threadStatus, report.join("\n"));
+    assert.ok(plan.live);
+    assert.ok(report.includes("thread state: T3's own status, live"), report.join("\n"));
+    // The section's element is kept by T3's compiler (`t[n]!==...?(...):...`); the hand-over is a
+    // statement of its own, followed by the component's return.
+    const sync = code.match(/;__t3xReviews\.sync\(([\w$]+)\);return [^{}]{0,80}\?/g);
+    assert.equal(sync?.length, 1);
+    assert.ok(sync[0].includes(`sync(${plan.props.threads})`));
+  },
+);
+
+// T3's own code, copied out of its chunks: the function that makes the sidebar's thread from what the
+// server sends, and the one its rows get their status from. The rows follow the second.
+test("a row never says something else than T3's own sidebar row", skipWithoutApp, async () => {
+  const { plan, code } = await buildReviewRemindersPatch(sidebar, { archive });
+  const t3 = t3Functions(archive);
+  const status = t3.valueOf(sidebarFile, plan.bindings.threadStatus);
+  const shell = t3.find("latestRunId===null?null:{runId:");
+  const toThread = t3.valueOf(shell.file, shell.name);
+  const stubs = pageStubs(plan.bindings, {});
+  stubs.set(plan.bindings.threadStatus, status);
+  const { threadStateOf } = evaluatePrelude(code, "__t3xReviews", stubs).internals;
+
+  // T3's dates, as its client decodes them.
+  const time = (iso) => ({ epochMilliseconds: Date.parse(iso) });
+  const at = time("2026-12-01T10:00:00.000Z");
+  const sent = {
+    id: "t1",
+    projectId: "p1",
+    title: "Made-up thread",
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: { relationshipToParent: null, parentThreadId: null, rootThreadId: "t1" },
+    forkedFrom: null,
+    activeProviderThreadId: null,
+    latestRunId: "r1",
+    latestRunRequestedAt: at,
+    latestRunStartedAt: at,
+    latestRunCompletedAt: at,
+    activeRunId: null,
+    status: "completed",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: at,
+    hasActionableProposedPlan: false,
+    pendingBackgroundTasks: [],
+    itemCount: 1,
+    visibleItemCount: 1,
+    createdAt: at,
+    updatedAt: at,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    deletedAt: null,
+  };
+  const task = (kind, more = {}) => ({ taskId: "task-1", kind, startedAt: at, ...more });
+  const request = (kind) => ({ id: "q1", kind, createdAt: at });
+  const thread = (fields) => toThread("local", { ...sent, ...fields });
+  const never = { latestRunId: null, status: "idle", latestRunRequestedAt: null, latestRunCompletedAt: null };
+  const running = { status: "running", activeRunId: "r1", latestRunCompletedAt: null };
+  for (const [what, fields, expected, state] of [
+    ["never run", never, "ready", null],
+    ["queued", { ...running, status: "queued", activeRunId: null }, "working", "working"],
+    ["starting", { ...running, status: "starting" }, "working", "working"],
+    ["running", running, "working", "working"],
+    ["finished", {}, "ready", "done"],
+    ["stopped by the user", { status: "interrupted" }, "ready", null],
+    ["cancelled", { status: "cancelled" }, "ready", null],
+    ["an error", { status: "failed", lastError: "made up" }, "failed", "failed"],
+    [
+      "an error, visited since",
+      { status: "failed", lastVisitedAt: time("2026-12-01T11:00:00.000Z") },
+      "ready",
+      "failed",
+    ],
+    ["a usage limit", { status: "failed", lastErrorClass: "usage_limit" }, "limited", "failed"],
+    ["an approval", { ...running, pendingRuntimeRequest: request("command") }, "approval", "needs"],
+    ["a question", { ...running, pendingRuntimeRequest: request("user_input") }, "input", "needs"],
+    ["a subagent after the turn", { pendingBackgroundTasks: [task("subagent")] }, "waiting", "working"],
+    ["background work after it", { pendingBackgroundTasks: [task("background_task")] }, "waiting", "working"],
+    ["a command it waits for", { pendingBackgroundTasks: [task("command", { awaited: true })] }, "waiting", "working"],
+    ["a dev server left running", { pendingBackgroundTasks: [task("command")] }, "ready", "done"],
+    ["waits for another thread", { ...running, blockedOnThreadWait: true }, "waiting", "working"],
+    ["a new turn after an error", { ...running, lastError: "made up" }, "working", "working"],
+  ]) {
+    const made = thread(fields);
+    assert.equal(status(made), expected, `T3: ${what}`);
+    assert.equal(threadStateOf(made).state, state, what);
+  }
+  // A thread T3 lost its connection to while it worked: T3 says so, the row says nothing.
+  assert.equal(status({ ...thread(running), connectionPhase: "offline" }), "offline");
+  assert.equal(threadStateOf({ ...thread(running), connectionPhase: "offline" }).state, null);
+
+  // Every mix of them: "done" only when T3 has nothing to say and the last turn finished.
+  const RUN = ["idle", "preparing", "queued", "starting", "running", "waiting", "completed", "interrupted", "failed"];
+  let done = 0;
+  for (const runStatus of [...RUN, "cancelled", "rolled_back"])
+    for (const activityRunStatus of [null, "preparing", "starting", "running", "waiting"])
+      for (const blockedOnThreadWait of [false, true])
+        for (const tasks of [[], [task("command")], [task("monitor")], [task("subagent")]])
+          for (const pendingRuntimeRequest of [null, request("command"), request("user_input")]) {
+            const fields = { status: runStatus, activityRunStatus, blockedOnThreadWait, pendingRuntimeRequest };
+            const made = thread({ ...fields, pendingBackgroundTasks: tasks });
+            const t3Says = status(made);
+            const { state } = threadStateOf(made);
+            const what = JSON.stringify({ ...fields, tasks: tasks.map((x) => x.kind), t3Says, state });
+            if (["working", "preparing", "waiting"].includes(t3Says)) assert.equal(state, "working", what);
+            if (state === "working") assert.ok(["working", "preparing", "waiting"].includes(t3Says), what);
+            if (state === "needs") assert.ok(["approval", "input", "action"].includes(t3Says), what);
+            if (state !== "done") continue;
+            done++;
+            assert.equal(t3Says, "ready", what);
+            assert.equal(made.latestRun.status, "completed", what);
+          }
+  assert.ok(done > 0);
+});

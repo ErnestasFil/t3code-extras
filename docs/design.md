@@ -41,6 +41,8 @@ Only where T3 has nothing to reuse, build it yourself and match T3:
   view box), round caps and joins, `aria-hidden`. 12px in the sidebar and in compact rows.
 - Examples in the code: the section chevron in `review-reminders/client.js` (right when collapsed, down when open,
   turning with a short transition) and the pencil in `quick-actions/client.js`.
+- The result of something in a row (done, needs you, failed) is a filled circle in its urgency colour with the sign cut
+  out in `--background`, 12px, next to its word (`threadIcon` in `review-reminders/views.js`).
 - The icon takes its colour from the text around it (`currentColor`), so hover and urgency colours apply to it too.
 - **No Unicode glyphs as icons** (✓ ✕ ⟳ ↻ ▸ ▾ › ● ○ • ↳ ★ …). Use an SVG for refresh, check, chevrons and the
   like. Some older code still has glyphs; replace them when you touch it.

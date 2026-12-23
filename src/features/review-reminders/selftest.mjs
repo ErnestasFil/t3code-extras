@@ -400,6 +400,8 @@ export function pageStubs(bindings, t3) {
     ];
     stubs.set(bindings.providers, (environmentId) => (environmentId === "local" ? t3.providers : undefined));
   }
+  // T3's status of a thread: whatever the made-up thread says it is.
+  if (bindings.threadStatus) stubs.set(bindings.threadStatus, (thread) => thread.madeUpStatus);
   if (bindings.toasts)
     stubs.set(bindings.toasts, {
       add: (options) => (t3.toasts.push(options), `toast-${t3.toasts.length}`),
@@ -805,6 +807,29 @@ export async function selfTestReviews(patchedSource, plan) {
     // Signed out of gh: says how to sign in.
     setState({ answer: { ...fakeAnswer(), status: "auth", byRepo: {} } });
     assert.match(textOf(Reviews(sidebar)), /gh auth login/);
+
+    // A row says what its thread does by T3's own status, from the threads handed over last (`sync`),
+    // whatever old list the section's element still has.
+    if (plan.bindings.threadStatus) {
+      const live = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, newT3()));
+      live.internals.setState({ answer: fakeAnswer() });
+      const rowText = () =>
+        textOf(elements(live.internals.Reviews(sidebar)).find((e) => e.props?.["data-t3x-review"]?.endsWith("/418")));
+      const [thread] = sidebar.threads;
+      const run = (status) => ({ latestRun: { status } });
+      for (const [fields, text] of [
+        [{ madeUpStatus: "working", ...run("running") }, /working/],
+        [{ madeUpStatus: "ready", ...run("completed") }, /done/],
+        [{ madeUpStatus: "input", ...run("running") }, /needs you/],
+        [{ madeUpStatus: "failed", ...run("failed") }, /failed/],
+        [{ madeUpStatus: "ready", ...run("interrupted") }, /thread$/],
+        [{ madeUpStatus: "something new", ...run("completed") }, /thread$/],
+      ]) {
+        live.sync([{ ...thread, ...fields }]);
+        assert.match(rowText(), text, JSON.stringify(fields));
+      }
+      report.push(`thread state: T3's own status${plan.live ? ", live" : ""}`);
+    }
 
     // Switched off: nothing.
     storage.set("t3code-extras:features:v1", JSON.stringify({ "review-reminders": false }));

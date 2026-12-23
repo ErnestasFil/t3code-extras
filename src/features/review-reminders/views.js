@@ -50,12 +50,16 @@ export function createReviewViews() {
 .t3x-rr-num{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--c);flex:none}
 .t3x-rr-m{font-size:11px;color:var(--t3x-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .t3x-rr-thr{color:var(--t3x-info);display:inline-flex;align-items:center;gap:4px}.t3x-rr-thr::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.t3x-rr-ts{color:var(--c);display:inline-flex;align-items:center;gap:4px}
+.t3x-rr-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .t3x-rr-pend{color:var(--t3x-info);display:inline-flex;align-items:center;gap:4px}
 .t3x-rr-spin{width:8px;height:8px;border-radius:50%;border:1.5px solid currentColor;border-right-color:transparent;animation:t3x-rr-spin .8s linear infinite;flex:none}
 @keyframes t3x-rr-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.t3x-rr-spin{animation:none;border-right-color:currentColor;opacity:.6}}
 .t3x-rr-busy{cursor:progress}
-.t3x-rr-ml{display:flex;align-items:center;gap:5px}.t3x-rr-ml>.t3x-rr-rest{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.t3x-rr-ml{display:flex;align-items:center;gap:5px}.t3x-rr-mf{display:flex;align-items:center}.t3x-rr-ml>.t3x-rr-rest,.t3x-rr-mf>.t3x-rr-rest{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.t3x-rr-mf>.t3x-rr-rest{white-space:pre}.t3x-rr-no{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}.t3x-rr-no+.t3x-rr-rest{flex-shrink:100000}
+.t3x-rr-end{flex:none;display:inline-flex;align-items:center;white-space:pre}.t3x-rr-ml>.t3x-rr-rest+.t3x-rr-end{margin-left:-5px}
 .t3x-rr-lab{--l:var(--t3x-muted);--lb:100%;--lt:65%;--db:100%;--dt:65%;flex:0 100000 auto;min-width:0;box-sizing:border-box;border-radius:999px;padding:0 7px;font-size:11px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:light-dark(color-mix(in srgb,color-mix(in srgb,var(--l) var(--lb),var(--foreground)) 22%,transparent),color-mix(in srgb,color-mix(in srgb,var(--l) var(--db),var(--foreground)) 22%,transparent));color:light-dark(color-mix(in srgb,var(--l) var(--lt),var(--foreground)),color-mix(in srgb,var(--l) var(--dt),var(--foreground)))}
 .t3x-rr-lab-long{min-width:6em}
 .t3x-rr-labs{display:flex;flex-wrap:wrap;gap:3px;margin:3px 0}.t3x-rr-labs .t3x-rr-lab{flex:none;max-width:100%;border-radius:9px;white-space:normal;overflow-wrap:anywhere}
@@ -191,17 +195,47 @@ export function createReviewViews() {
     );
   }
 
+  // What the pull request's thread is doing (client.js, threadStateOf): the row's word for it, its
+  // urgency color, and its icon, a filled circle with the sign in the background's color (12px, in
+  // place of the dot of a thread with nothing to tell). "working" has the spinner of "Preparing…".
+  const THREAD_STATES = {
+    working: { text: "working", tone: "info", sign: null },
+    done: { text: "done", tone: "ok", sign: "M4.8 8.2l2.2 2.2 4.2-4.6" },
+    needs: { text: "needs you", tone: "warn", sign: "M8 4.4v4.2M8 11.3v.2" },
+    failed: { text: "failed", tone: "late", sign: "M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" },
+  };
+  function threadIcon({ jsx, jsxs }, state) {
+    const { sign } = THREAD_STATES[state];
+    if (!sign) return jsx("i", { className: "t3x-rr-spin", "aria-hidden": true });
+    return jsxs("svg", {
+      className: "t3x-rr-ico",
+      viewBox: "0 0 16 16",
+      width: 12,
+      height: 12,
+      "aria-hidden": true,
+      fill: "none",
+      strokeWidth: 1.8,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      children: [
+        jsx("circle", { cx: 8, cy: 8, r: 7, fill: "currentColor" }, "circle"),
+        jsx("path", { d: sign, stroke: "var(--background)" }, "sign"),
+      ],
+    });
+  }
+
   // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
   //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, labelColor, author,
-  //     thread, fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge?,
+  //     thread, threadState? (THREAD_STATES; without one the row says "thread"), fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge?,
   //     pending? (a new thread's checkout or setup under way: "Preparing…", "Running setup…") }
   // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
   function row(h, m, style, handlers = {}) {
     const { jsx, jsxs } = h;
     const span = (className, children, key) => jsx("span", { className, children }, key);
     const title = `#${m.number} ${m.title}`;
-    // The label's pill first (if any), then the details with a "·" between them.
-    const meta = (parts, withLabel = false) => {
+    // The label's pill first (if any), then the details with a "·" between them, then the thread's
+    // mark. In a narrow sidebar the label gives way first, then the details; the mark never does.
+    const meta = (parts, withLabel = false, mark = null) => {
       const children = [];
       for (const part of parts.filter(Boolean)) {
         if (children.length) children.push(" · ");
@@ -213,19 +247,41 @@ export function createReviewViews() {
           children: [
             label(h, m.label, m.labelColor),
             children.length ? jsxs("span", { className: "t3x-rr-rest", children }) : null,
+            mark ? end(children.length > 0, mark) : null,
+          ],
+        });
+      if (mark)
+        return jsxs("div", {
+          className: "t3x-rr-m t3x-rr-mf",
+          children: [
+            children.length ? jsxs("span", { className: "t3x-rr-rest", children }) : null,
+            end(children.length > 0, mark),
           ],
         });
       return children.length ? jsxs("div", { className: "t3x-rr-m", children }) : null;
     };
+    const end = (after, mark) =>
+      jsxs("span", { className: "t3x-rr-end", children: [after ? " · " : null, mark] }, "end");
+    const known = THREAD_STATES[m.threadState];
     const threadMark = m.pending
       ? jsxs(
           "span",
           { className: "t3x-rr-pend", children: [jsx("i", { className: "t3x-rr-spin" }), m.pending] },
           "pending",
         )
-      : m.thread
-        ? span("t3x-rr-thr", "thread", "thread")
-        : null;
+      : m.thread && known
+        ? jsxs(
+            "span",
+            {
+              className: `t3x-rr-ts t3x-rr-${known.tone}`,
+              // Read out as "thread done": the thread is, not the pull request.
+              children: [threadIcon(h, m.threadState), span("t3x-rr-sr", "thread "), known.text],
+            },
+            "thread",
+          )
+        : m.thread
+          ? span("t3x-rr-thr", "thread", "thread")
+          : null;
     const team = m.tone === "team";
     const timer = m.timer?.short ?? "";
     const base = `t3x-rr-row t3x-rr-${m.tone}${m.pending ? " t3x-rr-busy" : ""}`;
@@ -257,7 +313,7 @@ export function createReviewViews() {
             span("t3x-rr-st", m.status),
           ],
         }),
-        meta([m.detail, threadMark]),
+        meta([m.detail], false, threadMark),
       ]);
     }
     // A project without review time: always a plain grey stripe with the request's age.
@@ -269,7 +325,7 @@ export function createReviewViews() {
           children: [
             jsxs("div", {
               className: "t3x-rr-t",
-              children: [jsx("div", { className: "t3x-rr-t", children: title }), meta([m.author, threadMark], true)],
+              children: [jsx("div", { className: "t3x-rr-t", children: title }), meta([m.author], true, threadMark)],
             }),
             team
               ? span("t3x-rr-num", "team")
@@ -287,11 +343,10 @@ export function createReviewViews() {
         jsxs("div", {
           className: "t3x-rr-line",
           children: [
-            span("t3x-rr-t t3x-rr-m", [
-              `#${m.number}`,
-              m.author ? ` · ${m.author}` : "",
-              m.thread || m.pending ? " · " : "",
-              threadMark,
+            span("t3x-rr-t t3x-rr-m t3x-rr-mf", [
+              span("t3x-rr-no", `#${m.number}`, "number"),
+              m.author ? span("t3x-rr-rest", ` · ${m.author}`, "rest") : null,
+              threadMark ? end(true, threadMark) : null,
             ]),
             team
               ? span("t3x-rr-num", "team")
@@ -316,7 +371,7 @@ export function createReviewViews() {
           ],
         }),
         team ? null : jsx("div", { className: "t3x-rr-bar", children: jsx("i", { style: { width: `${percent}%` } }) }),
-        meta([m.author, m.limitText, threadMark], true),
+        meta([m.author, m.limitText], true, threadMark),
       ]);
     }
     // Stripe: one line of title and timer, then the urgency label (only when it set the limit), the
@@ -326,7 +381,7 @@ export function createReviewViews() {
         className: "t3x-rr-line",
         children: [span("t3x-rr-t", title), span("t3x-rr-num", team ? "team" : timer)],
       }),
-      meta([team && m.teams, m.author, threadMark], !team),
+      meta([team && m.teams, m.author], !team, threadMark),
     ]);
   }
 
@@ -363,5 +418,5 @@ export function createReviewViews() {
     },
   ];
 
-  return { STYLES, CSS, row, label, labelStyle, SAMPLES };
+  return { STYLES, CSS, row, label, labelStyle, threadIcon, THREAD_STATES, SAMPLES };
 }
