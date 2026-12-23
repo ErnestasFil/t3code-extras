@@ -1,11 +1,13 @@
 // Checks new T3 Code nightlies against T3 Code Extras: the latest release (what people have installed)
-// and main. The "T3 nightly" workflow (.github/workflows/t3-nightly.yml) runs it about every ten
-// minutes, one command per job, so that no job has both a write token and foreign code:
+// and main. The "T3 watch" workflow runs `find` about every 30 minutes and starts the "T3 nightly" workflow
+// for a new build (scripts/t3-watch.mjs). Each job runs one command, so that none has both a write token and
+// foreign code:
 //
 //   find                      is there a T3 build + Extras release that wasn't checked yet?
 //   download <version> <dir>  T3's Mac zip, checksums verified -> <dir>/app.asar
 //   check <asar> <release checkout> <main checkout>   runs their app tests and builds every feature
-//   report                    records the result and decides whether the run fails
+//   report                    records the result, tells the maintainer with an issue, and decides whether
+//                             the run fails
 //
 // `check` also works by hand, on a copy of an original app.asar.
 //
@@ -36,11 +38,14 @@ const RECORD_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const T3_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}-nightly\.(\d{8})\.(\d{1,8})$/;
 const EXTRAS_TAG = /^v\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 
+// Who the workflows' token acts as.
+const BOT = "github-actions[bot]";
+
 const MINUTE = 60 * 1000;
 // A release without its Mac files after this long is trouble (T3 renamed them?), not "not ready yet".
 export const NOT_READY_LIMIT_MS = 2 * 60 * MINUTE;
 // Trouble fails a run once it lasted this many runs in a row (about an hour), then once a day.
-export const TROUBLE_RUNS = 6;
+export const TROUBLE_RUNS = 3;
 export const TROUBLE_REPEAT_MS = 24 * 60 * MINUTE;
 // Results kept; fewer when they are long. A check run holds 65535 characters.
 export const MAX_RESULTS = 20;
@@ -192,6 +197,13 @@ export function titleFor({ t3, extras, ok, broken, fixedOnMain, main }) {
   return `${t3Name(t3)} breaks Extras ${extras}: ${names(broken)} (${next})`;
 }
 
+function nextStep(result) {
+  if (!result.ok && result.fixedOnMain) return "**main already fixes it: a new release is enough.**";
+  if (!result.ok) return "**main doesn't fix it: a fix is needed.**";
+  if (!result.main.ok) return "**The release is fine. Fix main before the next release.**";
+  return "Nothing to do.";
+}
+
 export function summaryFor(result) {
   const part = (heading, { ok, broken }) =>
     ok
@@ -199,13 +211,9 @@ export function summaryFor(result) {
       : `### ${heading}: broken\n\n| Feature | Why |\n| --- | --- |\n${broken
           .map((b) => `| ${md(b.title)} (${md(b.feature)}) | ${md(b.reason)} |`)
           .join("\n")}\n`;
-  let next = "Nothing to do.";
-  if (!result.ok && result.fixedOnMain) next = "**main already fixes it: a new release is enough.**";
-  else if (!result.ok) next = "**main doesn't fix it: a fix is needed.**";
-  else if (!result.main.ok) next = "**The release is fine. Fix main before the next release.**";
   return [
     `## ${md(titleFor(result), 400)}`,
-    next,
+    nextStep(result),
     part(`Extras ${result.extras} (latest release)`, result),
     part(`main (${result.main.commit.slice(0, 7)})`, result.main),
     `T3 Code ${result.t3}, checked ${result.checkedAt}.`,
@@ -229,8 +237,160 @@ export function checkRunFor(doc) {
   };
 }
 
+// ---- issues
+// GitHub notifies the one who started a run, and the watch's runs are started by github-actions[bot]. So the
+// maintainer is told by an issue assigned to them. An issue is recognised by its author and first line:
+//   <!-- t3-nightly: <T3 version> <Extras version> release|main -->   that release, or only main, is broken
+//   <!-- t3-nightly: trouble -->   the check can't finish
+//   <!-- t3-nightly: stopped -->   the watch stopped
+const MARKER = /^<!-- t3-nightly: (?:(trouble|stopped)|(\S+) (\S+) (release|main)) -->/;
+const marker = (text) => `<!-- t3-nightly: ${text} -->\n`;
+
+export function readIssue({ number, state, body, user, pull_request: pull }) {
+  const match = user?.login === BOT && !pull && MARKER.exec(body ?? "");
+  if (!match) return null;
+  const [, kind, t3, extras, what] = match;
+  if (!kind && !(parseT3Version(t3) && EXTRAS_TAG.test(`v${extras}`))) return null;
+  return { number, open: state === "open", kind: kind ?? "broken", t3, extras, what };
+}
+
+// Foreign text in an issue is a code span: GitHub shows it as it is, without mentions, links or markup.
+// (Entities, as in the summary, aren't enough: "&#64;name" still mentions.)
+const code = (text, max) => `\`${clean(text, max).replaceAll("`", "'") || "?"}\``;
+// Issue titles show plain text, so only what could be read as markup or a mention goes.
+const issueTitle = (text) => clean(text.replace(/[`@#<>[\]*~|\\&]/g, ""), 250);
+
+export function brokenIssue(result) {
+  const part = (heading, { ok, broken }) =>
+    ok
+      ? `### ${heading}: works`
+      : `### ${heading}: broken\n\n${broken.map((b) => `- ${code(b.feature, 40)} (${code(b.title, 80)}): ${code(b.reason)}`).join("\n")}`;
+  const { t3, extras, ok, main, run } = result;
+  return {
+    title: issueTitle(titleFor(result)),
+    body: [
+      marker(`${t3} ${extras} ${ok ? "main" : "release"}`) + nextStep(result),
+      part(`Extras ${extras} (latest release)`, result),
+      part(`main (${main.commit.slice(0, 7)})`, main),
+      `T3 Code ${t3}, checked ${result.checkedAt}: [the run](${run}).`,
+      ok
+        ? "Closed automatically once main works on this T3 build or a newer one."
+        : "Closed automatically once a later release works on this T3 build or a newer one.",
+    ].join("\n\n"),
+  };
+}
+
+const extrasOrder = (a, b) => a.localeCompare(b, "en", { numeric: true });
+
+function isSolved(issue, result) {
+  if (newestFirst(result.t3, issue.t3) > 0) return false;
+  if (issue.what === "main") return result.main.ok;
+  const later = extrasOrder(result.extras, issue.extras);
+  return result.ok && (later > 0 || (later === 0 && result.t3 === issue.t3));
+}
+
+// What a result changes: at most one issue is opened or updated, and those it solves are closed.
+// `issues`: readIssue's. One that was closed stays closed.
+export function planIssues(issues, result) {
+  const works = result.ok && result.main.ok;
+  const same = issues.find((i) => i.kind === "broken" && i.t3 === result.t3 && i.extras === result.extras);
+  const plan = { open: null, update: null, close: [] };
+  if (!works && !same) plan.open = brokenIssue(result);
+  if (!works && same?.open) plan.update = { number: same.number, ...brokenIssue(result) };
+  for (const issue of issues.filter((i) => i.open && (works || i !== same))) {
+    if (issue.kind === "trouble") plan.close.push({ number: issue.number, comment: "The check works again." });
+    if (issue.kind !== "broken" || !isSolved(issue, result)) continue;
+    const what = issue.what === "main" ? "main" : `Extras ${result.extras}`;
+    plan.close.push({
+      number: issue.number,
+      comment: `${what} works on ${t3Name(result.t3)}: [the run](${result.run}).`,
+    });
+  }
+  return plan;
+}
+
+export function troubleIssue({ message, runs, since }, run) {
+  const text = `${code(message)}\n\n${runs} runs in a row since ${since}, the last one: [the run](${run}).`;
+  return {
+    title: "The T3 nightly check can't finish",
+    body: `${marker("trouble")}${text}\n\nThis says nothing about Extras. It is tried again about every 30 minutes; a comment follows once a day while it lasts, and the issue is closed automatically once the check works.`,
+    comment: `Still failing: ${text}`,
+  };
+}
+
+export function stoppedIssue(why, run) {
+  return {
+    title: "The T3 watch stopped",
+    body: `${marker("stopped")}The watch for new T3 Code builds didn't start its next run: ${code(why)}\n\n[The run](${run}). The schedule tries again, but GitHub may start it only every few hours. [What to do](https://github.com/${ownRepository()}/blob/main/docs/t3-nightly-check.md#start-stop-and-restart).\n\nClose this issue once it is solved: while it is open, no new one is opened.`,
+  };
+}
+
+const issuesRoute = () => `repos/${ownRepository()}/issues`;
+
+async function ownIssues() {
+  const query = `state=all&creator=${encodeURIComponent(BOT)}&per_page=100`;
+  return (await github(`${issuesRoute()}?${query}`)).map(readIssue).filter(Boolean);
+}
+
+async function openIssue({ title, body }) {
+  const post = (assignees) => github(issuesRoute(), { method: "POST", body: { title, body, assignees } });
+  try {
+    await post([process.env.GITHUB_REPOSITORY_OWNER]);
+  } catch (error) {
+    // An organisation can't be assigned.
+    if (error.status !== 422) throw error;
+    await post([]);
+  }
+}
+
+const comment = (number, body) => github(`${issuesRoute()}/${number}/comments`, { method: "POST", body: { body } });
+
+async function closeIssue({ number, comment: text }) {
+  await github(`${issuesRoute()}/${number}`, { method: "PATCH", body: { state: "closed", state_reason: "completed" } });
+  await comment(number, text);
+}
+
+// In a repository without issues the failed run is all there is.
+async function tell(change) {
+  try {
+    await change(await ownIssues());
+  } catch (error) {
+    if (error.status !== 410) throw error;
+    console.log("::warning::Issues are switched off in this repository, so nobody is told.");
+  }
+}
+
+const tellResult = (result) =>
+  tell(async (issues) => {
+    const { open, update, close } = planIssues(issues, result);
+    if (open) await openIssue(open);
+    if (update) {
+      const { number, ...body } = update;
+      await github(`${issuesRoute()}/${number}`, { method: "PATCH", body });
+    }
+    for (const issue of close) await closeIssue(issue);
+  });
+
+const tellTrouble = (trouble, run) =>
+  tell(async (issues) => {
+    const known = issues.find((i) => i.kind === "trouble" && i.open);
+    const issue = troubleIssue(trouble, run);
+    await (known ? comment(known.number, issue.comment) : openIssue(issue));
+  });
+
+const tellTroubleIsOver = () =>
+  tell(async (issues) => {
+    for (const { number } of issues.filter((i) => i.kind === "trouble" && i.open))
+      await closeIssue({ number, comment: "The check works again." });
+  });
+
+export const tellStopped = (why, run) =>
+  tell(async (issues) => {
+    if (!issues.some((i) => i.kind === "stopped" && i.open)) await openIssue(stoppedIssue(why, run));
+  });
+
 // ---- GitHub
-async function github(route, { method = "GET", body, missing } = {}) {
+export async function github(route, { method = "GET", body, missing } = {}) {
   const token = process.env.GH_TOKEN;
   const response = await fetch(`https://api.github.com/${route}`, {
     method,
@@ -243,11 +403,14 @@ async function github(route, { method = "GET", body, missing } = {}) {
     signal: AbortSignal.timeout(30_000),
   });
   if (response.status === 404 && missing !== undefined) return missing;
-  if (!response.ok) throw new Error(`GitHub answered ${response.status} to ${method} ${route.split("?")[0]}`);
-  return response.json();
+  if (!response.ok) {
+    const error = new Error(`GitHub answered ${response.status} to ${method} ${route.split("?")[0]}`);
+    throw Object.assign(error, { status: response.status });
+  }
+  return response.status === 204 ? null : response.json();
 }
 
-const ownRepository = () => process.env.GITHUB_REPOSITORY;
+export const ownRepository = () => process.env.GITHUB_REPOSITORY;
 
 async function latestExtras() {
   const tag = (await github(`repos/${ownRepository()}/releases/latest`)).tag_name;
@@ -270,14 +433,14 @@ function saveRecord(id, doc) {
 }
 
 // ---- workflow plumbing
-function output(values) {
+export function output(values) {
   for (const [key, value] of Object.entries(values)) {
     const line = String(value).replace(/[\r\n]+/g, " ");
     console.log(`${key}: ${line}`);
     if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${line}\n`);
   }
 }
-function summary(text) {
+export function summary(text) {
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
@@ -463,11 +626,14 @@ export function readResult(json) {
   return { release: side(release), main: side(main) };
 }
 
-async function report() {
+// The maintainer is told before the result is recorded: when telling fails, the next run does both again, and
+// planIssues doesn't open a second issue.
+async function recordOutcome() {
   const { ACTION, EXTRAS, T3, RESULT, TROUBLE, PERMANENT, GITHUB_SHA, RUN_URL } = process.env;
   const manual = process.env.MANUAL === "true";
   const { id, doc } = await loadRecord();
   if (ACTION === "clear") {
+    if (doc.trouble?.reportedAt) await tellTroubleIsOver();
     await saveRecord(id, { ...doc, trouble: null });
     output({ fail: false });
     return;
@@ -483,10 +649,11 @@ async function report() {
   if (outcome) {
     const facts = { t3: T3, extras: EXTRAS.slice(1), mainCommit: GITHUB_SHA, run: RUN_URL };
     const next = recordResult(doc, { ...facts, ...outcome, checkedAt: new Date().toISOString() });
-    await saveRecord(id, next.doc);
     const { result } = next;
     summary(summaryFor(result));
     output({ fail: !(result.ok && result.main.ok), title: clean(titleFor(result), 250) });
+    await tellResult(result);
+    await saveRecord(id, next.doc);
     return;
   }
   const text = `The T3 nightly check couldn't finish: ${clean(trouble)}`;
@@ -497,12 +664,30 @@ async function report() {
     return;
   }
   const counted = recordTrouble(doc, { message: trouble, permanent: PERMANENT === "true" });
+  if (counted.fail) await tellTrouble(counted.doc.trouble, RUN_URL);
   await saveRecord(id, counted.doc);
   const { runs, since } = counted.doc.trouble;
   summary(
     `## ${md(text, 400)}\n\n${runs} runs in a row since ${since}. This says nothing about Extras; the next run tries again.`,
   );
   output({ fail: counted.fail, title: text });
+}
+
+// Without a record nothing counts the failures, so the clock limits them: only runs between 07:00 and 07:40 UTC
+// tell anyone. The workflow's verdict job fails in the same minutes.
+export const isDailyWindow = (now = Date.now()) => /T07:[0-3]/.test(new Date(now).toISOString());
+
+async function report() {
+  try {
+    await recordOutcome();
+  } catch (error) {
+    if (process.env.MANUAL !== "true" && isDailyWindow()) {
+      const now = new Date().toISOString();
+      const trouble = { message: `the result couldn't be recorded: ${error.message}`, runs: 1, since: now };
+      await tellTrouble(trouble, process.env.RUN_URL).catch(console.error);
+    }
+    throw error;
+  }
 }
 
 const COMMANDS = { find, download, check, probe, report };

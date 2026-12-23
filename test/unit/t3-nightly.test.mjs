@@ -12,24 +12,31 @@ import {
   PermanentError,
   TROUBLE_REPEAT_MS,
   TROUBLE_RUNS,
+  brokenIssue,
   checkRunFor,
   clean,
   decide as decideFor,
   evaluate,
   extractAsar,
+  isDailyWindow,
   isReady,
   newestNightly,
   parseT3Version,
+  planIssues,
   readDoc,
+  readIssue,
   readResult,
   recordResult,
   recordTrouble,
+  stoppedIssue,
   summaryFor,
   titleFor,
+  troubleIssue,
   zipFacts,
   zipName,
 } from "../../scripts/t3-nightly.mjs";
 import { tempDir } from "../helpers/fake-app.mjs";
+import { runWithFakeGitHub } from "../helpers/fake-github.mjs";
 
 const OLD = "0.9.1-nightly.20300101.100";
 const NEW = "0.9.1-nightly.20300102.104";
@@ -221,7 +228,7 @@ test("the check run holds the JSON and is never a failure", () => {
 test("a crash is not 'broken'; it fails one run after an hour, then one a day", () => {
   let doc = null;
   const fails = [];
-  const step = 10 * 60_000;
+  const step = 30 * 60_000;
   const runs = TROUBLE_RUNS + TROUBLE_REPEAT_MS / step + 1;
   for (let i = 1; i <= runs; i++) {
     const next = recordTrouble(doc, { message: "HTTP 502", now: NOW + i * step });
@@ -275,4 +282,177 @@ test("the reporter counts skipped tests as skipped, though node exits with 0", (
     .split("\n")
     .map((line) => JSON.parse(line));
   assert.deepEqual(evaluate({ probe, tests }).tests, { passed: 1, failed: 0, skipped: 1 });
+});
+
+// ---- issues
+const BOT = { login: "github-actions[bot]" };
+const issueFor = (result, number = 1, state = "open") => ({ number, state, user: BOT, body: brokenIssue(result).body });
+const resultOf = (t3, release, main, extras) => record(null, t3, release, main, extras).results[0];
+const plan = (issues, result) => planIssues(issues.map(readIssue).filter(Boolean), result);
+const closed = (issues, result) => plan(issues, result).close.map((c) => c.number);
+
+test("an issue says what is broken, whether main fixes it, and where the run is", () => {
+  const fixed = brokenIssue(resultOf(NEW, broken("usage"), works));
+  assert.equal(
+    fixed.title,
+    "T3 Code 0.9.1 build 104 breaks Extras 2.4.0: usage (fixed on main, a new release is enough)",
+  );
+  assert.match(fixed.body, /main already fixes it/);
+  assert.match(fixed.body, /- `usage` \(`usage`\): `gone`/);
+  assert.match(fixed.body, /main \(abcdef1\): works/);
+  assert.match(fixed.body, /\(https:\/\/x\.test\/1\)/);
+  assert.match(brokenIssue(resultOf(NEW, broken("usage"), broken("usage"))).body, /a fix is needed/);
+  assert.match(brokenIssue(resultOf(NEW, works, broken("usage"))).title, /works, but main is broken: usage/);
+});
+
+test("one issue per T3 build and Extras release", () => {
+  const result = resultOf(NEW, broken("usage"), works);
+  assert.ok(plan([], result).open);
+  const again = plan([issueFor(result)], result);
+  assert.equal(again.open, null);
+  assert.equal(again.update.number, 1);
+  assert.deepEqual(again.close, []);
+  assert.deepEqual(plan([issueFor(result, 1, "closed")], result), { open: null, update: null, close: [] });
+  assert.ok(plan([issueFor(result)], resultOf(NEW, broken("usage"), works, "2.5.0")).open);
+  assert.ok(plan([issueFor(resultOf(OLD, broken("usage"), works))], result).open);
+  assert.equal(plan([], resultOf(NEW, works, works)).open, null);
+});
+
+test("an issue is closed when a later release works on that build or a newer one", () => {
+  const issue = issueFor(resultOf(NEW, broken("usage"), works, "2.9.0"));
+  const newer = "0.9.1-nightly.20300103.1";
+  assert.deepEqual(closed([issue], resultOf(NEW, works, works, "2.10.0")), [1]);
+  assert.deepEqual(closed([issue], resultOf(newer, works, broken("x"), "2.10.0")), [1], "main doesn't matter");
+  assert.deepEqual(closed([issue], resultOf(NEW, works, works, "2.9.0")), [1], "checked again");
+  assert.deepEqual(closed([issue], resultOf(newer, works, works, "2.9.0")), [], "the same release, another build");
+  assert.deepEqual(closed([issue], resultOf(OLD, works, works, "2.10.0")), [], "an older build");
+  assert.deepEqual(closed([issue], resultOf(newer, broken("usage"), works, "2.10.0")), []);
+  assert.match(plan([issue], resultOf(NEW, works, works, "2.10.0")).close[0].comment, /^Extras 2\.10\.0 works on/);
+});
+
+test("an issue about main alone is closed when main works", () => {
+  const issue = issueFor(resultOf(OLD, works, broken("usage")));
+  assert.deepEqual(closed([issue], resultOf(NEW, works, broken("usage"))), []);
+  assert.deepEqual(closed([issue], resultOf(NEW, broken("usage"), works)), [1]);
+});
+
+test("a result ends trouble's issue, but not the stopped watch's; other issues are never touched", () => {
+  const bot = (number, body, extra) => ({ number, state: "open", user: BOT, body, ...extra });
+  const trouble = troubleIssue({ message: "x", runs: 6, since: "y" }, "https://x.test/1").body;
+  const { body } = issueFor(resultOf(OLD, broken("usage"), works));
+  const issues = [
+    bot(1, trouble),
+    bot(2, stoppedIssue("x", "https://x.test/1").body),
+    bot(3, body, { user: { login: "someone" } }),
+    bot(4, `Look: ${body}`),
+    bot(5, body, { pull_request: {} }),
+    bot(6, null),
+    bot(7, "<!-- t3-nightly: oops 1.2.3 release -->"),
+  ];
+  assert.deepEqual(closed(issues, resultOf(NEW, works, works, "2.5.0")), [1]);
+  assert.deepEqual(closed(issues, resultOf(NEW, broken("usage"), works, "2.5.0")), [1]);
+});
+
+test("foreign text in an issue stays inside code spans: no mentions, links or markup", () => {
+  const evil = "`@someone` <!-- x --> [a](https://evil.test) #1\n# Big | **b**";
+  const side = { ok: false, broken: [{ feature: "@someone`", title: evil, reason: evil }] };
+  const outside = (text) => text.replace(/`[^`\n]*`/g, "");
+  const { title, body } = brokenIssue(resultOf(NEW, side, side));
+  const trouble = troubleIssue({ message: evil, runs: 6, since: "y" }, "https://x.test/1");
+  for (const text of [body, trouble.body, trouble.comment, stoppedIssue(evil, "https://x.test/1").body]) {
+    assert.match(text, /someone/);
+    assert.doesNotMatch(outside(text), /someone|evil|Big|`/);
+  }
+  assert.doesNotMatch(title, /[@`#<[]/);
+  assert.match(
+    brokenIssue(resultOf(NEW, { ok: false, broken: [{ feature: "", title: "", reason: "" }] }, works)).body,
+    /`\?`/,
+  );
+});
+
+// ---- the report command, against a fake GitHub
+const CHECK_RUNS = "/check-runs?check_name";
+const SAVED = "/check-runs";
+const checkRun = (doc) => ({
+  check_runs: doc
+    ? [{ id: 5, app: { slug: "github-actions" }, started_at: new Date().toISOString(), ...checkRunFor(doc) }]
+    : [],
+});
+const report = (doc, issues, env, routes = {}) =>
+  runWithFakeGitHub("t3-nightly.mjs", ["report"], {
+    env: { RUN_URL: "https://x.test/9", GITHUB_SHA: "abcdef1234", MANUAL: "false", ...env },
+    routes: { [`GET ${CHECK_RUNS}`]: checkRun(doc), "GET /issues?": issues, ...routes },
+  });
+const isIssueWrite = (c) => c.method !== "GET" && c.url.includes("/issues");
+const checked = (release, main) => ({
+  ACTION: "check",
+  T3: NEW,
+  EXTRAS: "v2.4.0",
+  RESULT: JSON.stringify({ release, main }),
+});
+
+test("report: a broken build opens an assigned issue, then records, and fails the run", () => {
+  const { calls, outputs } = report(null, [], checked(broken("usage"), works));
+  const writes = calls.filter((c) => c.method !== "GET");
+  assert.match(writes[0].url, /\/issues$/);
+  assert.deepEqual(writes[0].body.assignees, ["owner"]);
+  assert.ok(writes[1].url.endsWith(SAVED));
+  assert.equal(outputs.fail, "true");
+});
+
+test("report: when the issue can't be opened, nothing is recorded, so the next run tries again", () => {
+  const env = checked(broken("usage"), works);
+  const down = report(null, [], env, { "POST /issues": 502 });
+  assert.equal(down.status, 1);
+  assert.equal(down.outputs.fail, "true");
+  assert.ok(!down.calls.some((c) => c.method === "POST" && c.url.endsWith(SAVED)));
+  const off = report(null, [], env, { "GET /issues?": 410 });
+  assert.equal(off.status, 0, "a repository without issues");
+  assert.ok(off.calls.some((c) => c.method === "POST" && c.url.endsWith(SAVED)));
+});
+
+test("report: a build that works closes the older release's issue with a comment", () => {
+  const issue = issueFor(resultOf(OLD, broken("usage"), works, "2.3.0"), 7);
+  const { calls, outputs } = report(null, [issue], checked(works, works));
+  const writes = calls.filter(isIssueWrite);
+  assert.deepEqual(
+    writes.map((c) => c.method),
+    ["PATCH", "POST"],
+  );
+  assert.equal(writes[0].body.state, "closed");
+  assert.match(writes[1].url, /\/issues\/7\/comments$/);
+  assert.equal(outputs.fail, "false");
+});
+
+test("report: trouble is quiet for an hour, then opens one issue, comments once a day, and closes it", () => {
+  const trouble = (runs, reportedAt) => ({
+    schema: 1,
+    results: [],
+    trouble: { message: "x", runs, since: ago(0), reportedAt },
+  });
+  const env = { ACTION: "", TROUBLE: "HTTP 502" };
+  const quiet = report(trouble(1, null), [], env);
+  assert.equal(quiet.calls.filter(isIssueWrite).length, 0);
+  assert.equal(quiet.outputs.fail, "false");
+  const loud = report(trouble(TROUBLE_RUNS - 1, null), [], env);
+  assert.match(loud.calls.find(isIssueWrite).body.title, /can't finish/);
+  assert.equal(loud.outputs.fail, "true");
+
+  const body = troubleIssue({ message: "x", runs: 6, since: "y" }, "https://x.test/1").body;
+  const open = [{ number: 3, state: "open", user: BOT, body }];
+  const dayAgo = new Date(Date.now() - TROUBLE_REPEAT_MS).toISOString();
+  const daily = report(trouble(150, dayAgo), open, env).calls.filter(isIssueWrite);
+  assert.deepEqual(
+    daily.map((c) => c.url.split("/repo/")[1]),
+    ["issues/3/comments"],
+  );
+  const over = report(trouble(150, dayAgo), open, { ACTION: "clear" }).calls.filter(isIssueWrite);
+  assert.equal(over[0].body.state, "closed");
+});
+
+test("without a record, only one short window a day tells anyone", () => {
+  assert.equal(isDailyWindow(Date.parse("2030-01-02T07:39:59Z")), true);
+  // As in the workflow's verdict job.
+  for (const time of ["06:59", "07:40", "17:05"])
+    assert.equal(isDailyWindow(Date.parse(`2030-01-02T${time}:00Z`)), false);
 });
