@@ -2,19 +2,20 @@
 // approach). The extras either get a page of their own (Settings > T3 Code Extras, see sidebar.mjs),
 // drawn by the Labs route's component, or sit on the Labs page below T3's own switches.
 //
-//   Section  T3's settings section: the component rendered with JSX props id + title + children
+//   Section  T3's settings section: the component of its Beta section (JSX props id "beta" + title +
+//            children)
 //   Row      T3's settings row: the component rendered with JSX props description + control
 //   Switch   the control of those rows that is rendered with checked + onCheckedChange. T3's plain
 //            switch is preferred; its scoped switch (which also takes settingKeys, the server
 //            settings it reflects) is the fallback and then gets an empty settingKeys.
 //   React    the namespace the chunk calls hooks on. Since 0.1.18-nightly.20261223.6656 the chunk calls
 //            none itself: React is then imported from where a neighbour chunk gets it (planReact).
-//   site     the page: the element holding a settings section (the Beta section) whose only prop is
-//            `children`, or which comes from the same T3 module as the section (T3's settings page
-//            container also takes a `banner` since 6656). On the Labs page its children become a
-//            fragment of that section and ours, so the extras sit right below T3's own Labs
-//            switches, in the same page layout; its other props stay as they are. Its type (T3's
-//            settings page container) is `PageWrapper`, which holds our own page, without a banner.
+//   site     the element right around the Beta section, whatever its other props and however the section
+//            gets there (see drawnElements in ../lookups.mjs). On the Labs page its children become a
+//            fragment of them and ours, so the extras sit right below T3's own Labs switches, in the
+//            same page layout; its other props stay as they are (T3's page has a `banner` since 6656).
+//   PageWrapper  T3's settings page container, which holds our own page: the element around the Beta
+//            section that comes from the same T3 module as the section, or else the only one there is.
 //   useNavigate, Link  optional: T3's navigate hook (`n = N()`, later `n({ to })`), or else its link
 //            component (JSX props to: "/settings/..." + children), for the Labs page's link to the
 //            extras' own page.
@@ -30,7 +31,6 @@ import {
   isIdentifier,
   isModuleBinding,
   jsxCall,
-  jsxValues,
   moduleBindings,
   parseModule,
   propertyKey,
@@ -38,6 +38,7 @@ import {
   walk,
 } from "../../ast.mjs";
 import { CLIENT_ASSETS } from "../assets.mjs";
+import { drawnElements, draws, hasProps, innermost, only, propsOf } from "../lookups.mjs";
 import path from "node:path";
 
 export const CLIENT = "__t3xSettings";
@@ -46,8 +47,9 @@ const fail = (message) => {
   throw new Error(`locate: ${message}`);
 };
 
-const propsOf = (call) => call.arguments[1];
-const hasProps = (call, ...keys) => keys.every((key) => getProperty(propsOf(call), key));
+// T3's Beta section, which is on the Labs page only.
+const isBeta = (call) =>
+  hasProps(call, "id", "title", "children") && stringValue(getProperty(propsOf(call), "id").value) === "beta";
 
 // Which module each imported name comes from.
 const importedFrom = (ast) =>
@@ -65,12 +67,12 @@ export function planSettings(source, { archive } = {}) {
 
   const jsxNamespaces = new Tally();
   const reactNamespaces = new Tally();
-  const sections = new Tally();
-  const rows = new Tally();
-  const switches = new Tally();
-  const scopedSwitches = new Tally();
+  const sections = new Set();
+  const rows = new Set();
+  const switches = new Set();
+  const scopedSwitches = new Set();
   const links = new Tally();
-  // Elements with `children`: candidates for the page around the sections.
+  // Elements with `children`: candidates for the page around the Beta section.
   const wrappers = [];
   // `n = N()` ... `n({ to: ... })`: T3's navigate hook (optional; the Labs page's link to our page).
   const navigators = new Tally();
@@ -103,65 +105,69 @@ export function planSettings(source, { archive } = {}) {
     if (!jsx || !atModuleLevel(jsx.ns)) return;
     if (jsx.fn === "jsx") jsxNamespaces.add(jsx.ns);
     const [type, props] = node.arguments;
+    if (hasProps(node, "children")) wrappers.push({ call: node, ancestors: [...ancestors] });
     if (!isIdentifier(type) || !atModuleLevel(type.name)) return;
-    if (hasProps(node, "id", "title", "children")) sections.add(type.name);
+    if (isBeta(node)) sections.add(type.name);
     if (hasProps(node, "to", "children") && stringValue(getProperty(props, "to").value)?.startsWith("/settings/"))
       links.add(type.name);
     if (hasProps(node, "description", "control")) {
       rows.add(type.name);
-      for (const control of jsxValues(getProperty(props, "control").value, ancestors)) {
-        const [controlType] = control.arguments;
-        if (!hasProps(control, "checked", "onCheckedChange") || !isIdentifier(controlType)) continue;
-        if (!atModuleLevel(controlType.name)) continue;
-        (hasProps(control, "settingKeys") ? scopedSwitches : switches).add(controlType.name);
+      for (const { call, ancestors: around } of drawnElements(getProperty(props, "control").value, ancestors)) {
+        const [controlType] = call.arguments;
+        if (!hasProps(call, "checked", "onCheckedChange") || !isIdentifier(controlType)) continue;
+        if (!isModuleBinding(controlType.name, around, moduleNames)) continue;
+        (hasProps(call, "settingKeys") ? scopedSwitches : switches).add(controlType.name);
       }
     }
-    if (props?.type === "ObjectExpression" && getProperty(props, "children"))
-      wrappers.push({ call: node, ancestors: [...ancestors] });
   });
 
+  const jsx = jsxNamespaces.top();
+  const React = reactNamespaces.top();
+  if (!jsx) fail("React bindings not found");
+  const imported = React ? null : planReact(ast, archive);
+  const Section = only(sections, "the settings section component (T3's Beta section: id, title, children)");
+  // Other components may take the same props: those from the section's module, T3's settings layout, count first.
+  const modules = importedFrom(ast);
+  const ofLayout = (names) => {
+    const same = [...names].filter((name) => modules.has(Section) && modules.get(name) === modules.get(Section));
+    return same.length ? same : [...names];
+  };
   const bindings = {
     useNavigate: navigators.top() ?? null,
     Link: links.top() ?? null,
-    jsx: jsxNamespaces.top(),
-    React: reactNamespaces.top(),
-    Section: sections.top(),
-    Row: rows.top(),
-    Switch: switches.top() ?? scopedSwitches.top(),
-    scopedSwitch: !switches.top() && Boolean(scopedSwitches.top()),
+    jsx,
+    React: React ?? REACT,
+    Section,
+    Row: only(ofLayout(rows), "the settings row component (description, control)"),
+    Switch: only(
+      switches.size ? switches : scopedSwitches,
+      "the switch of the settings rows (checked, onCheckedChange)",
+    ),
+    scopedSwitch: switches.size === 0,
   };
-  if (!bindings.jsx) fail("React bindings not found");
-  const imported = bindings.React ? null : planReact(ast, archive);
-  if (imported) bindings.React = REACT;
-  if (!bindings.Section) fail("the settings section component (id, title, children) not found");
-  if (!bindings.Row) fail("the settings row component (description, control) not found");
-  if (!bindings.Switch) fail("the switch of the settings rows (checked, onCheckedChange) not found");
 
-  const holdsSection = (call) => isIdentifier(call.arguments[0], bindings.Section);
-  const modules = importedFrom(ast);
-  const sectionModule = modules.get(bindings.Section);
-  const isPage = (call) =>
-    propsOf(call).properties.length === 1 ||
-    (sectionModule !== undefined && modules.get(call.arguments[0].name) === sectionModule);
-  const sites = wrappers.filter(
-    ({ call, ancestors }) =>
-      !holdsSection(call) &&
-      isPage(call) &&
-      jsxValues(getProperty(propsOf(call), "children").value, ancestors).some(holdsSection),
-  );
-  if (sites.length !== 1) fail(`the Labs page around its settings section found ${sites.length}x (need 1)`);
-
-  const children = getProperty(propsOf(sites[0].call), "children").value;
+  const childrenOf = (call) => getProperty(propsOf(call), "children").value;
+  const around = wrappers.filter(({ call, ancestors }) => !isBeta(call) && draws(childrenOf(call), ancestors, isBeta));
+  const site = only(innermost(around), "the Labs page around its settings section").call;
+  const children = childrenOf(site);
   const ns = bindings.jsx;
   const edits = [
     { start: children.start, end: children.start, text: `(0,${ns}.jsxs)(${ns}.Fragment,{children:[` },
     { start: children.end, end: children.end, text: `,(0,${ns}.jsx)(${CLIENT}.Section,{})]})` },
     ...(imported?.edits ?? []),
   ];
-  const pageType = sites[0].call.arguments[0];
-  bindings.PageWrapper =
-    isIdentifier(pageType) && isModuleBinding(pageType.name, sites[0].ancestors, moduleNames) ? pageType.name : null;
-  return { edits, bindings, page: text(pageType), declaration: imported?.declaration ?? "" };
+  // Our own page needs T3's page container itself. When it can't be told which element that is, there
+  // is no page of our own and the extras stay on the Labs page.
+  const pages = ofLayout(
+    new Set(
+      around.map(({ call, ancestors }) => {
+        const [type] = call.arguments;
+        return isIdentifier(type) && isModuleBinding(type.name, ancestors, moduleNames) ? type.name : null;
+      }),
+    ),
+  );
+  bindings.PageWrapper = pages.length === 1 ? pages[0] : null;
+  return { edits, bindings, page: text(site.arguments[0]), declaration: imported?.declaration ?? "" };
 }
 
 // React for a chunk that doesn't use it itself. A chunk it imports from (its neighbour, e.g. T3's

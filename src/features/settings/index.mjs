@@ -61,11 +61,8 @@ export const SWITCHES = [
   },
 ];
 
-// The Labs page chunk: the one with the Beta section and the "experimental" warning's flag. The
-// warning was a dialog labelled by this id until 0.1.18-nightly.20261222.6614, then a banner.
-export const isLabsChunk = (source) =>
-  source.includes("labs-warning-title") ||
-  (source.includes("labsWarningAccepted") && /\bid:\s*[`"']beta[`"']/.test(source));
+// The Labs page chunk: the route's chunk (it exports `component`) with the Beta section.
+export const isLabsChunk = (source) => /\bid:\s*[`"']beta[`"']/.test(source) && /\bas component\b/.test(source);
 
 // `built`: ids of the features already built for this archive (this one is built last).
 // `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and

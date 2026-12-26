@@ -79,18 +79,62 @@ test("the section goes right after T3's Beta section, inside the Labs page", () 
   );
 });
 
-// 0.1.18-nightly.20261223.6656: the page container takes a banner, and other elements around the section may
-// have more props too, so only a component of the section's own module counts.
-test("T3's page container with another prop (its banner) is the page; the banner stays", () => {
-  const section = "(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })";
-  const page = (type) => chunk({ page: `return (0, K.jsx)(${type}, { banner: n, children: ${section} });` });
-  const source = page("L");
-  const { edits, bindings } = planSettings(source);
-  assert.equal(bindings.PageWrapper, "L");
-  const patched = [...edits].reverse().reduce((s, e) => s.slice(0, e.start) + e.text + s.slice(e.end), source);
-  assert.ok(patched.includes("(0, K.jsx)(L, { banner: n, children: (0,K.jsxs)(K.Fragment,{children:["), patched);
-  for (const other of ["`div`", "W"])
-    assert.throws(() => planSettings(page(other)), /Labs page around its settings section found 0x/, other);
+// Applies planSettings' edits, for looking at where our section goes.
+const placed = (source, { edits } = planSettings(source)) =>
+  [...edits].reverse().reduce((s, e) => s.slice(0, e.start) + e.text + s.slice(e.end), source);
+const SECTION = "(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })";
+const WITH_OURS = `(0,K.jsxs)(K.Fragment,{children:[${SECTION},(0,K.jsx)(${CLIENT}.Section,{})]})`;
+
+// T3's page container takes a banner since 0.1.18-nightly.20261223.6656.
+test("small changes around T3's Beta section: ours still goes right after it, in T3's page", () => {
+  for (const [what, page] of [
+    ["another prop", "(0, K.jsx)(L, { banner: n, children: HERE })"],
+    ["the props in another order", "(0, K.jsx)(L, { children: HERE, banner: n })"],
+    ["a wrapper inside the page", "(0, K.jsx)(L, { children: (0, K.jsx)(`div`, { className: `x`, children: HERE }) })"],
+    ["a wrapper around the page", "(0, K.jsx)(W, { fallback: n, children: (0, K.jsx)(L, { children: HERE }) })"],
+  ]) {
+    const source = chunk({ page: `return ${page.replace("HERE", SECTION)};` });
+    assert.equal(planSettings(source).bindings.PageWrapper, "L", what);
+    assert.ok(placed(source).includes(page.replace("HERE", WITH_OURS)), what);
+  }
+});
+
+test("when T3's page container can't be told for sure, the extras have no page of their own", () => {
+  const pageOf = (page) => {
+    const source = chunk({ page: `return ${page.replace("HERE", SECTION)};` });
+    assert.ok(placed(source).includes(WITH_OURS), "still on the Labs page, right after the Beta section");
+    return planSettings(source).bindings.PageWrapper;
+  };
+  // The only element around the section is the page, from whichever module.
+  assert.equal(pageOf("(0, K.jsx)(W, { banner: n, children: HERE })"), "W");
+  assert.equal(pageOf("(0, K.jsx)(`div`, { banner: n, children: HERE })"), null);
+  // Two of the settings layout's components, or two of other modules: not guessed between.
+  assert.equal(pageOf("(0, K.jsx)(L, { children: (0, K.jsx)(B, { children: HERE }) })"), null);
+  assert.equal(pageOf("(0, K.jsx)(W, { children: (0, K.jsx)(F, { children: HERE }) })"), null);
+});
+
+test("two candidates for a settings part: the settings layout's own counts, otherwise skip", () => {
+  const extra = (body) => chunk().replace("function Page()", `function Extra() { ${body} }\nfunction Page()`);
+  const row = (type) => `return (0, K.jsx)(${type}, { description: \`x\`, control: null });`;
+  assert.equal(planSettings(extra(row("W"))).bindings.Row, "B", "a component of another module isn't T3's row");
+  assert.throws(() => planSettings(extra(row("L"))), /locate: the settings row component .* found 2x/);
+  const control = "(0, K.jsx)(F, { checked: true, onCheckedChange: x })";
+  assert.throws(
+    () => planSettings(extra(`return (0, K.jsx)(B, { description: \`x\`, control: ${control} });`)),
+    /locate: the switch of the settings rows .* found 2x/,
+  );
+  const section = "return (0, K.jsx)(L, { id: `beta`, title: `x`, children: null });";
+  assert.throws(() => planSettings(extra(section)), /locate: the settings section component .* found 2x/);
+  // Another component with an id and a title is not the Beta section.
+  assert.equal(planSettings(extra(section.replace("beta", "other"))).bindings.Section, "R");
+});
+
+test("a switch inside another element of the row's control is found", () => {
+  const wrapped = chunk().replace(
+    "(0, K.jsx)(W, { checked: on, onCheckedChange: set })",
+    "(0, K.jsxs)(`div`, { children: [null, (0, K.jsx)(W, { checked: on, onCheckedChange: set })] })",
+  );
+  assert.equal(planSettings(wrapped).bindings.Switch, "W");
 });
 
 test("a section kept in a local first (memoized) is found too", () => {
