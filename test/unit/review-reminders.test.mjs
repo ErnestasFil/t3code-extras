@@ -191,6 +191,59 @@ test("locate: the search field alone in the sidebar's header, or next to other p
   }
 });
 
+// Since 0.1.18 build 6800 T3's compiler writes the whole scroll area where it is used: the header is no
+// variable any more, and has a handler and the project filter besides the search field.
+test("locate: T3's sidebar since build 6800, and with small changes to it", async () => {
+  const SEARCH = "(0,Q.jsx)(nle,{searchInputRef:Re,onNewThread:G})";
+  const FILTER = "(0,Q.jsx)(`div`,{children:`Show all projects`})";
+  const header = `(0,Q.jsxs)(ZS,{className:\`z-[1]\`,onBlur:d,children:[${SEARCH},${FILTER}]})`;
+  const section = "(0,Q.jsx)(__t3xReviews.Section,{projects:o,threads:Vt})";
+  const wrapped = header.replace(SEARCH, `(0,Q.jsx)(\`div\`,{children:(0,Q.jsx)(ZS,{children:${SEARCH}})})`);
+  for (const [what, before, list, after = ""] of [
+    ["6800", `fixedHeader:${header},`, "ls"],
+    ["the props in another order", "", "ls", `,fixedHeader:${header}`],
+    ["other props", `ref:d,fixedHeader:${header},footer:null,`, "ls"],
+    ["wrappers around the search field", `fixedHeader:${wrapped},`, "ls"],
+    ["the list on a condition", `fixedHeader:${header},`, "o?ls:null"],
+  ]) {
+    const chunk = CHUNK.replace(`${INLINE_HEADER},children:ls`, `${before}children:${list}${after}`);
+    assert.notEqual(chunk, CHUNK, what);
+    const { code } = await buildReviewRemindersPatch(chunk);
+    // Everything of T3's stays; the section comes first in the scroll area.
+    const ours = `(0,Q.jsxs)(Q.Fragment,{children:[${section},${list}]})`;
+    assert.ok(code.includes(`(XS,{${before}children:${ours}${after}})`), what);
+  }
+});
+
+test("locate: the router hook also by x.state.location; two different hooks are not guessed between", () => {
+  const NAVIGATE = "const go=()=>h.navigate({to:`/projects/$projectKey`});";
+  const hoisted = CHUNK.replace(NAVIGATE, "let go=Go(h),at=h.state.location.pathname;").replace(
+    "export{hue}",
+    "function Go(e){return()=>e.navigate({to:`/projects/$projectKey`})}export{hue}",
+  );
+  assert.equal(planReviewReminders(hoisted).bindings.useRouter, "eu");
+  assert.throws(() => planReviewReminders(CHUNK.replace(NAVIGATE, "")), /locate: the router hook .* found 0x/);
+  const two = CHUNK.replace(NAVIGATE, `${NAVIGATE}let k=im();k.navigate({to:\`/\`});`);
+  assert.throws(() => planReviewReminders(two), /locate: the router hook .* found 2x/);
+});
+
+test("locate: two project lists, thread lists or new-thread hooks mean skip", () => {
+  for (const [from, to, message] of [
+    ["ge=r2(),", "ge=r2(),{projects:o2}=im(),", /project list .* found 2x/],
+    ["activeThreads:[]});", "activeThreads:[]});let V2=[];qle({threads:V2,activeThreads:[]});", /threads .* found 2x/],
+    ["ge=r2(),", "ge=r2(),{handleNewThread:G2}=im(),", /new-thread hook .* found 2x/],
+  ])
+    assert.throws(() => planReviewReminders(CHUNK.replace(from, to)), message);
+  // The same hook used twice is still one, and a project list kept in a local first is found.
+  const kept = CHUNK.replace(
+    "let{projects:o}=uue(),ge=r2(),",
+    "let pl=uue(),{projects:o}=pl,ge=r2(),{handleNewThread:G2}=ge,",
+  );
+  assert.notEqual(kept, CHUNK);
+  assert.equal(planReviewReminders(kept).props.projects, "o");
+  assert.equal(planReviewReminders(kept).bindings.useNewThread, "r2");
+});
+
 test("locate: a header without the search field, or two with it, is not taken", () => {
   const none = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ps,Ps]})");
   assert.throws(() => planReviewReminders(none), /locate: .*search field found 0x/);

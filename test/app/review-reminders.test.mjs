@@ -10,6 +10,18 @@ import {
 } from "../../src/features/review-reminders/index.mjs";
 import { buildUpdateNoticePatch, buildUpdateServicePatch } from "../../src/features/update-notice/index.mjs";
 import { planReviewReminders } from "../../src/features/review-reminders/locate.mjs";
+import { drawnElements, hasProps, propsOf } from "../../src/features/lookups.mjs";
+import {
+  getProperty,
+  isIdentifier,
+  isMember,
+  jsxCall,
+  parseModule,
+  propertyKey,
+  stringValue,
+  topLevelDeclarations,
+  walk,
+} from "../../src/ast.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 import { t3Functions } from "../helpers/t3-functions.mjs";
@@ -36,21 +48,54 @@ test("the sidebar's anchors are found and the self-test passes", skipWithoutApp,
   assert.ok(!report.some((line) => line.startsWith("without")), report.join("\n"));
 });
 
+// By what T3's scroll area draws, not by how its compiler writes it: since 0.1.18 build 6399 the header is
+// kept in a variable, since 6800 it is inline again, with more props.
 test("the section goes under Search, before the thread list", skipWithoutApp, async () => {
   const { code } = await buildReviewRemindersPatch(sidebar);
-  // The sidebar's scroll area: T3's search header as its fixed header (inline in older builds,
-  // a memoised variable from 0.1.17 build 6399 on), and the section first in its children.
-  const area =
-    /fixedHeader:(?:\(0,[\w$]+\.jsx\)\([\w$]+,\{className:`z-\[1\]`,children:[\s\S]{0,4000}?|([\w$]+),)children:\(0,([\w$]+)\.jsxs\)\(\2\.Fragment,\{children:\[\(0,\2\.jsx\)\(__t3xReviews\.Section,\{projects:[\w$]+,threads:[\w$]+\}\),[\w$]+\]\}\)/;
-  const found = code.match(area);
-  assert.ok(found, "the section is the first child of the scroll area with the fixed header");
-  // A header kept in a variable is still T3's fixed header container (z-[1]; its children are
-  // the search bar, itself a variable in build 6399, and since 6683 the project filter button).
-  if (found[1]) {
-    const name = found[1].replace(/\$/g, "\\$");
-    const header = new RegExp(`[,;\\s(]${name}=\\(0,[\\w$]+\\.jsxs?\\)\\([\\w$]+,\\{className:\`z-\\[1\\]\``);
-    assert.match(code, header, `fixedHeader ${found[1]} is T3's fixed header`);
-  }
+  const ast = parseModule(code);
+  const sections = [];
+  const areas = [];
+  walk.fullAncestor(ast, (node, _state, ancestors) => {
+    if (!jsxCall(node)) return;
+    if (isMember(node.arguments[0], "Section") && isIdentifier(node.arguments[0].object, "__t3xReviews"))
+      sections.push(node);
+    if (hasProps(node, "fixedHeader", "children")) areas.push({ call: node, ancestors: [...ancestors] });
+  });
+  assert.equal(sections.length, 1, "one section");
+  assert.equal(areas.length, 1, "one scroll area with a fixed header");
+  const [{ call: area, ancestors }] = areas;
+  const drawn = (key) => drawnElements(getProperty(propsOf(area), key).value, ancestors).map(({ call }) => call);
+  const isSearch = (call) => hasProps(call, "searchInputRef", "onNewThread");
+  const isThreadList = (call) => hasProps(call, "items", "settledOrder", "routeThreadKey");
+
+  // The section is the first child of the scroll area, T3's own children come after it.
+  const fragment = getProperty(propsOf(area), "children").value;
+  assert.ok(isMember(fragment.arguments[0], "Fragment"));
+  const { elements } = getProperty(propsOf(fragment), "children").value;
+  assert.equal(elements.length, 2);
+  assert.equal(elements[0], sections[0], "the section is the first child of the scroll area with the fixed header");
+  const list = drawn("children");
+  assert.equal(list.filter(isThreadList).length, 1, "T3's thread list is in the scroll area");
+  assert.ok(list.indexOf(sections[0]) < list.findIndex(isThreadList), "the section is before the thread list");
+
+  // The fixed header is T3's own, with the search field, which is nowhere in the scroll area.
+  const header = drawn("fixedHeader");
+  assert.equal(stringValue(getProperty(propsOf(header[0]), "className")?.value), "z-[1]", "T3's fixed header");
+  assert.equal(header.filter(isSearch).length, 1, "the search field is in the fixed header");
+  assert.ok(!list.some(isSearch) && !header.includes(sections[0]));
+
+  // T3's scroll area draws the fixed header above the part that scrolls.
+  const { node: component } = topLevelDeclarations(ast, code).get(area.arguments[0].name);
+  let headerName;
+  walk.full(component, (node) => {
+    if (node.type !== "ObjectPattern") return;
+    headerName ??= node.properties.find((p) => propertyKey(p) === "fixedHeader")?.value.name;
+  });
+  const last = component.body.body.at(-1);
+  const parts = drawnElements(last.argument, [ast, component, component.body, last]).map(({ call }) => call);
+  const headerAt = parts.findIndex((c) => isIdentifier(getProperty(propsOf(c), "children")?.value, headerName));
+  const contentAt = parts.findIndex((c) => stringValue(getProperty(propsOf(c), "data-sidebar")?.value) === "content");
+  assert.ok(headerName && headerAt >= 0 && headerAt < contentAt, "the fixed header is drawn above the scroll area");
 });
 
 test("the same chunk also takes the update notice, in either order", skipWithoutApp, async () => {

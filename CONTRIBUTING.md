@@ -62,6 +62,8 @@ pattern of the existing features (`src/features/*/locate.mjs`, `selftest.mjs`, `
 - **Anchored.** `locate.mjs` finds the patch site by things that stay stable (UI strings, JSX prop names, object
   shapes, module names; see `src/ast.mjs`), never by minified names or offsets. It must find **exactly one** site
   and throw a `locate: …` error otherwise (none, or more than one).
+  Don't spell out the exact shape around it: `src/features/lookups.mjs` finds an element however T3 wraps, orders or
+  shows it, and still takes it only when exactly one fits.
 - **Self-tested.** `selftest.mjs` runs the patched code (with stand-ins for React and T3's stores) before anything
   is written. `apply` writes nothing for a feature whose self-test fails.
 - **Skips gracefully.** When a T3 build changed and the site can't be found, the feature is skipped, the other

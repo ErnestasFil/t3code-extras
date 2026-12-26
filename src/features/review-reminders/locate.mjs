@@ -1,15 +1,17 @@
 // Finds where "Review reminders" goes (see src/ast.mjs for the approach). Two files are patched.
 //
 // T3 Code's main web chunk, the one with the sidebar (planReviewReminders):
-//   site        the sidebar's scroll area: the element with a `fixedHeader` prop whose header holds
-//               the search field (the element with JSX props searchInputRef + onNewThread). Its
+//   site        the sidebar's scroll area: the element with a `fixedHeader` prop whose header draws
+//               the search field (the element with JSX props searchInputRef + onNewThread), at any
+//               depth and next to anything else (see drawnElements in ../lookups.mjs). Its
 //               `children` (the thread list) become a fragment of our section and them, so the
 //               section sits under Search and above the threads, and scrolls with them.
-//   projects    the sidebar component's project list: `{ projects: x } = useSidebarProjects()`
+//   projects    the sidebar component's project list: `{ projects: x } = useSidebarProjects(...)`
 //   threads     the sidebar's threads: the `threads` value passed with `activeThreads`
 //   useNewThread  the hook whose result has `handleNewThread` (T3's "new thread" for a project,
 //               which takes { branch, worktreePath, envMode } and opens a draft thread)
-//   useRouter   the hook whose result is used as x.navigate({ to: "/..." })
+//   useRouter   the hook whose result is used as x.navigate({ to: "/..." }) or x.state.location (T3's
+//               compiler moves many of the former into functions that get x passed)
 //   draftStore  (optional) the composer draft store: X.getState().getComposerDraft(...)
 //   toasts      (optional) T3's toast manager: X.add({ type, title, ... }) / X.add(f({ ... }))
 //   mutation    (optional) T3's environment mutations: the factory F, its registry R and its tags T
@@ -59,13 +61,13 @@ import {
   isModuleBinding,
   isShadowed,
   jsxCall,
-  jsxValues,
   moduleBindings,
   parseModule,
   propertyKey,
   stringValue,
   walk,
 } from "../../ast.mjs";
+import { draws, hasProps, only } from "../lookups.mjs";
 
 export const CLIENT = "__t3xReviews";
 export const SERVICE = "__t3xReviewService";
@@ -79,27 +81,6 @@ const CHECKOUT_NAMES = { scheduler: "__t3xRrScheduler", concurrency: "__t3xRrCon
 const fail = (message) => {
   throw new Error(`locate: ${message}`);
 };
-
-const propsOf = (call) => call.arguments[1];
-const hasProps = (call, ...keys) => keys.every((key) => getProperty(propsOf(call), key));
-
-// Does the subtree hold a JSX call with all these props (directly, or through locals it renders)?
-function rendersWithProps(node, ancestors, keys) {
-  let found = false;
-  walk.full(node, (n) => {
-    if (found || !jsxCall(n)) return;
-    if (hasProps(n, ...keys)) found = true;
-  });
-  if (found) return true;
-  // fixedHeader: (0,Q.jsx)(Z,{children:(0,Q.jsx)(Header,{...})}): look one level through children,
-  // one or several (since build 6683 T3's project filter button comes after the search field).
-  for (const call of jsxValues(node, ancestors)) {
-    const children = getProperty(propsOf(call), "children")?.value;
-    for (const child of children?.type === "ArrayExpression" ? children.elements : [children])
-      if (jsxValues(child, ancestors).some((element) => hasProps(element, ...keys))) return true;
-  }
-  return false;
-}
 
 // `{ key: name } = <init>` in `fn` (not in nested functions): [{ name, init }].
 function destructured(fn, key) {
@@ -130,6 +111,13 @@ function initOf(fn, name) {
   return init;
 }
 
+// `{ key: name } = Hook(...)` in `fn`, directly or through a local (`x = Hook(...)`, `{ key: name } = x`):
+// [{ name, call }].
+const fromCalls = (fn, key) =>
+  destructured(fn, key)
+    .map(({ name, init }) => ({ name, call: isIdentifier(init) ? initOf(fn, init.name) : init }))
+    .filter(({ call }) => call?.type === "CallExpression");
+
 export function planReviewReminders(source) {
   const ast = parseModule(source);
   const moduleNames = moduleBindings(ast);
@@ -138,7 +126,7 @@ export function planReviewReminders(source) {
   const jsxNamespaces = new Tally();
   const reactNamespaces = new Tally();
   const domNamespaces = new Tally();
-  const routers = new Tally();
+  const routers = new Set();
   const draftStores = new Tally();
   const toastAdds = new Tally();
   const toastOthers = new Set();
@@ -152,6 +140,13 @@ export function planReviewReminders(source) {
   const modelDefaults = [];
   const sites = [];
 
+  // `x = Y()` for a local x: Y is the router hook.
+  const addRouter = (x, ancestors) => {
+    for (const init of assignedValues(x.name, ancestors))
+      if (init.type === "CallExpression" && init.arguments.length === 0 && moduleLevel(init.callee, ancestors))
+        routers.add(init.callee.name);
+  };
+
   walk.fullAncestor(ast, (node, _state, ancestors) => {
     const atModuleLevel = (name) => isModuleBinding(name, ancestors, moduleNames);
     if (node.type === "MemberExpression" && !node.computed && isIdentifier(node.object)) {
@@ -159,6 +154,8 @@ export function planReviewReminders(source) {
       if (["useState", "useEffect", "useSyncExternalStore"].includes(name) && atModuleLevel(node.object.name))
         reactNamespaces.add(node.object.name);
       if (name === "createPortal" && atModuleLevel(node.object.name)) domNamespaces.add(node.object.name);
+      // x.state.location with x = Y()
+      if (name === "state" && isMember(ancestors.at(-2), "location")) addRouter(node.object, ancestors);
       if ((name === "update" || name === "close") && atModuleLevel(node.object.name)) toastOthers.add(node.object.name);
       return;
     }
@@ -207,12 +204,12 @@ export function planReviewReminders(source) {
       if (moduleLevel(store, ancestors)) draftStores.add(store.name);
     }
     // x.navigate({ to: "/..." }) with x = Y()
-    if (isMember(callee, "navigate") && isIdentifier(callee.object)) {
-      const to = stringValue(getProperty(node.arguments[0], "to")?.value);
-      const init = to?.startsWith("/") ? assignedValues(callee.object.name, ancestors)[0] : null;
-      if (init?.type === "CallExpression" && init.arguments.length === 0 && moduleLevel(init.callee, ancestors))
-        routers.add(init.callee.name);
-    }
+    if (
+      isMember(callee, "navigate") &&
+      isIdentifier(callee.object) &&
+      stringValue(getProperty(node.arguments[0], "to")?.value)?.startsWith("/")
+    )
+      addRouter(callee.object, ancestors);
     // X.add({ type, title }) or X.add(f({ type, title }))
     if (isMember(callee, "add") && moduleLevel(callee.object, ancestors)) {
       let arg = node.arguments[0];
@@ -255,48 +252,50 @@ export function planReviewReminders(source) {
     if (hasProps(node, "project", "fallbackProjects") && moduleLevel(type, ancestors)) icons.add(type.name);
     const fixedHeader = getProperty(props, "fixedHeader")?.value;
     const children = getProperty(props, "children");
-    if (fixedHeader && children && rendersWithProps(fixedHeader, ancestors, ["searchInputRef", "onNewThread"]))
+    if (
+      fixedHeader &&
+      children &&
+      draws(fixedHeader, ancestors, (call) => hasProps(call, "searchInputRef", "onNewThread"))
+    )
       sites.push({ call: node, children, ancestors: [...ancestors] });
   });
 
   const bindings = { jsx: jsxNamespaces.top(), React: reactNamespaces.top() };
   if (!bindings.jsx || !bindings.React) fail("React bindings not found");
-  if (sites.length !== 1) fail(`the sidebar's scroll area under its search field found ${sites.length}x (need 1)`);
-  const site = sites[0];
+  const site = only(sites, "the sidebar's scroll area under its search field");
   const component = site.ancestors.findLast(isFunction);
   if (!component) fail("the sidebar is not inside a component");
   // Names used where the section is inserted must be locals in scope there (not module-level names).
   const local = (name) => Boolean(name) && isShadowed(name, [...site.ancestors, site.call]);
 
-  const projects = destructured(component, "projects").find((d) => d.init?.type === "CallExpression")?.name;
-  if (!local(projects)) fail("the sidebar's project list ({ projects } = ...) not found");
+  const projects = only(
+    fromCalls(component, "projects")
+      .map(({ name }) => name)
+      .filter(local),
+    "the sidebar's project list ({ projects } = ...)",
+  );
 
-  let threads = null;
+  const threadLists = new Set();
   walk.recursive(component.body, null, {
     Function() {},
     ObjectExpression(node, state, visit) {
       const value = getProperty(node, "threads")?.value;
-      if (!threads && isIdentifier(value) && getProperty(node, "activeThreads") && local(value.name))
-        threads = value.name;
+      if (isIdentifier(value) && getProperty(node, "activeThreads") && local(value.name)) threadLists.add(value.name);
       for (const p of node.properties) if (p.type === "Property") visit(p.value, state);
     },
   });
-  if (!threads) fail("the sidebar's threads (threads, passed with activeThreads) not found");
+  const threads = only(threadLists, "the sidebar's threads (threads, passed with activeThreads)");
 
   // { handleNewThread: G } = ge, ge = r2()   or   { handleNewThread: G } = r2()
-  for (const { init } of destructured(component, "handleNewThread")) {
-    const call = isIdentifier(init) ? initOf(component, init.name) : init;
-    if (
-      call?.type === "CallExpression" &&
-      call.arguments.length === 0 &&
-      isIdentifier(call.callee) &&
-      moduleNames.has(call.callee.name)
-    )
-      bindings.useNewThread = call.callee.name;
-  }
-  if (!bindings.useNewThread) fail("the sidebar's new-thread hook (its result has handleNewThread) not found");
-  bindings.useRouter = routers.top();
-  if (!bindings.useRouter) fail("the router hook (x = useRouter(); x.navigate({ to })) not found");
+  bindings.useNewThread = only(
+    fromCalls(component, "handleNewThread")
+      .filter(
+        ({ call }) => call.arguments.length === 0 && isIdentifier(call.callee) && moduleNames.has(call.callee.name),
+      )
+      .map(({ call }) => call.callee.name),
+    "the sidebar's new-thread hook (its result has handleNewThread)",
+  );
+  bindings.useRouter = only(routers, "the router hook (x = useRouter(); x.navigate({ to }))");
 
   bindings.draftStore = draftStores.top();
   const toastName = toastAdds.top();

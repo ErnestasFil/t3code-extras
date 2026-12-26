@@ -191,7 +191,7 @@ function hoistedVars(body) {
 }
 
 // Names declared by `scope` itself, if it creates a scope (otherwise []).
-function scopeNames(scope) {
+export function scopeNames(scope) {
   switch (scope.type) {
     case "FunctionDeclaration":
     case "FunctionExpression":
