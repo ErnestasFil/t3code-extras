@@ -45,9 +45,39 @@ test("the main process's app protocol handler is wrapped; the self-test passes",
   assert.ok(report.includes("T3 Code's app protocol: ok"), report.join("\n"));
 });
 
+test("T3's way to its own update is found by every clue, in the sidebar and in its menu", skipWithoutApp, async () => {
+  const notes = [];
+  const { plan, report, warnings } = await buildUpdateNoticePatch(sidebar, { notes });
+  assert.deepEqual([plan.t3UpdateOff, warnings, notes], [null, [], []]);
+  assert.ok(plan.t3Update.install && plan.t3Update.confirm && plan.t3Update.toasts);
+  assert.ok(report.includes("before a T3 Code update: ok"), report.join("\n"));
+  const service = await buildUpdateServicePatch(mainProcess, { version: "1.0.0", notes });
+  assert.deepEqual([service.plan.menuOff, service.warnings, notes], [null, [], []]);
+  assert.match(service.code, /detail: ?__t3xUpdateService\.installDetail\(/);
+});
+
+test("every class of the question before a T3 Code update is in T3's stylesheet", skipWithoutApp, async () => {
+  const css = archive
+    .list(CLIENT_ASSETS)
+    .filter((name) => name.endsWith(".css"))
+    .map((name) => archive.readText(`${CLIENT_ASSETS}/${name}`))
+    .join("\n");
+  const { code, plan } = await buildUpdateNoticePatch(sidebar);
+  const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+  const verdict = { state: "wait", build: "7140", installed: "2.4.0", lost: ["Quick actions"] };
+  const classes = new Set(
+    elements(client.internals.QuestionDialog({ verdict }))
+      .flatMap((e) => (e.props.className ?? "").split(" "))
+      .filter((name) => name && !name.startsWith("t3x-")),
+  );
+  assert.ok(classes.size > 3);
+  for (const name of classes) assert.ok(css.includes(`.${name.replace(/[^\w-]/g, "\\$&")}`), name);
+});
+
 test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
   const renamed = renameAll(sidebar);
-  const { plan } = await buildUpdateNoticePatch(renamed);
+  const { plan, warnings } = await buildUpdateNoticePatch(renamed);
+  assert.deepEqual(warnings, []);
   assert.notEqual(plan.bindings.Icon, planUpdateNotice(sidebar).bindings.Icon);
 });
 

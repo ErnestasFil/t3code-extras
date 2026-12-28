@@ -13,7 +13,7 @@
 //
 // This function runs inside T3 Code's main process (its source is injected with
 // Function.prototype.toString), so it must be self-contained: everything comes in through
-// `require` (Node's), `config` ({ repository, version, route }), `host` (globalThis: fetch,
+// `require` (Node's), `config` ({ repository, version, route, t3Check: { name, commit } }), `host` (globalThis: fetch,
 // process, timers) and `createToolConfig` (src/tool-config.js, the tool's own settings file).
 //
 // It also serves those settings to the Labs page (src/features/settings): the launch agent, which
@@ -228,11 +228,12 @@ export function createUpdateService(require, config, host, createToolConfig) {
     return { release, notes };
   }
 
-  async function fetchWithTimeout(url, options = {}) {
+  // `read`: what is read of the body within that time too.
+  async function fetchWithTimeout(url, options = {}, read = (response) => response) {
     const controller = new AbortController();
     const timer = host.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      return await host.fetch(url, { ...options, signal: controller.signal });
+      return await read(await host.fetch(url, { ...options, signal: controller.signal }));
     } finally {
       host.clearTimeout(timer);
     }
@@ -348,7 +349,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
   function runCheck(saved, extra = {}) {
     // Expired pauses are dropped, so they don't linger in the file.
     const pauses = {};
-    if (saved?.publicUntil > Date.now()) pauses.publicUntil = saved.publicUntil;
+    const publicUntil = Math.max(saved?.publicUntil || 0, record?.publicUntil || 0);
+    if (publicUntil > Date.now()) pauses.publicUntil = publicUntil;
     if (saved?.ghUntil > Date.now()) pauses.ghUntil = saved.ghUntil;
     if (Date.now() - saved?.checkedNowAt < CHECK_NOW_EVERY_MS) pauses.checkedNowAt = saved.checkedNowAt;
     Object.assign(pauses, extra);
@@ -394,7 +396,230 @@ export function createUpdateService(require, config, host, createToolConfig) {
     if (Number.isFinite(last) && last <= now && now - last < CHECK_NOW_EVERY_MS)
       return { checkNow: "too-soon", retryAt: last + CHECK_NOW_EVERY_MS };
     await runCheck(saved, { checkedNowAt: now });
+    await checkRecord({ now: true });
     return { checkNow: "checked" };
+  }
+
+  // ---- does the installed release work with the T3 Code build T3's updater offers?
+  // The T3 nightly check (docs/t3-nightly-check.md) tests every new T3 build with the latest release and
+  // keeps the results as JSON in a public check run. It is read here with one anonymous request, only while
+  // the page says T3's updater offers a build, and no longer once that build's result can't change for this
+  // user. It follows the update check's rhythm and pauses. (GitHub may answer from a cache of about a
+  // minute; the next look gets the rest.) How a result is matched and worded: t3-fit.js.
+  //
+  // The record is outside data: only results of exactly this shape are kept, and of those only versions,
+  // yes or no and feature ids, never a text. Anything else counts as "nothing known", which shows nothing.
+  // Kept in t3-check.json next to the update check, for every window and app:
+  //   { repository, checkedAt, readAt, failed, results, more, publicUntil? }
+  //   readAt: when the record was last read; more: the check goes on (no trouble of its own)
+  const T3_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}-nightly\.(\d{8})\.(\d{1,8})$/;
+  const FEATURE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+  const MAX_RECORD_BYTES = 1024 * 1024;
+  const MAX_RESULTS = 50;
+  const MAX_BROKEN = 30;
+  // Problems read longer ago than this, with GitHub out of reach since, are no longer held against a build.
+  const RECORD_TRUSTED_MS = 24 * 60 * 60 * 1000;
+  // The page repeats its offer every five minutes; one that stopped is forgotten.
+  const NOTE_VALID_MS = 15 * 60 * 1000;
+  const recordFile = () => path.join(home(), "t3-check.json");
+  let record = null;
+  let reading = null;
+  let offered = null; // the T3 build T3's updater offers, as the page said last
+  let note = null; // { version, text, at }: the page's words for T3's own "Restart to update?" (installDetail)
+
+  const newerT3 = (a, b) => {
+    const [x, y] = [T3_VERSION.exec(a), T3_VERSION.exec(b)];
+    return x[1] !== y[1] ? Number(x[1]) > Number(y[1]) : Number(x[2]) > Number(y[2]);
+  };
+
+  // One result of the record -> { t3, extras, ok, broken: [feature id] }, or null when it isn't one.
+  // `broken` holds ids in our own file, objects with a `feature` in GitHub's answer.
+  function parseResult(json) {
+    const t3 = json?.t3;
+    const extras = json?.extras;
+    if (typeof t3 !== "string" || !T3_VERSION.test(t3)) return null;
+    if (typeof extras !== "string" || extras.length > 20 || !VERSION.test(extras)) return null;
+    if (typeof json.ok !== "boolean" || !Array.isArray(json.broken) || json.broken.length > MAX_BROKEN) return null;
+    const ids = json.broken.map((entry) => (typeof entry === "string" ? entry : entry?.feature));
+    // "Works" with problems, or problems without one, contradicts itself.
+    if (json.ok !== (ids.length === 0) || !ids.every((id) => typeof id === "string" && FEATURE_ID.test(id)))
+      return null;
+    return { t3, extras, ok: json.ok, broken: [...new Set(ids)] };
+  }
+  const parseResults = (list) => {
+    if (!Array.isArray(list)) throw new Error("the record has no results");
+    return list.slice(0, MAX_RESULTS).map(parseResult).filter(Boolean);
+  };
+
+  // GitHub's answer -> { results, more }. Throws when there is no readable record in it.
+  function parseRecord(answer) {
+    const runs = (Array.isArray(answer?.check_runs) ? answer.check_runs : []).filter(
+      (run) => run?.name === config.t3Check.name && run.app?.slug === "github-actions" && Number.isSafeInteger(run.id),
+    );
+    if (!runs.length) throw new Error("there is no record");
+    const newest = runs.reduce((a, b) => (b.id > a.id ? b : a));
+    const doc = JSON.parse(newest.output?.text);
+    if (doc?.schema !== 1) throw new Error("the record has another format");
+    return { results: parseResults(doc.results), more: !doc.trouble };
+  }
+
+  function loadRecord({ fresh = false } = {}) {
+    if (record && !fresh) return record;
+    try {
+      const saved = JSON.parse(fs.readFileSync(recordFile(), "utf8"));
+      if (
+        saved?.repository === config.repository &&
+        Number.isFinite(saved.checkedAt) &&
+        Number.isFinite(saved.readAt) &&
+        (!record || saved.checkedAt >= record.checkedAt)
+      )
+        record = {
+          checkedAt: saved.checkedAt,
+          readAt: Math.min(saved.readAt, Date.now()),
+          failed: saved.failed === true,
+          results: parseResults(saved.results),
+          more: saved.more === true,
+          publicUntil: pauseUntil(saved.publicUntil, RATE_LIMIT_WAIT.max),
+        };
+    } catch {
+      // none yet, or damaged: read again
+    }
+    return record;
+  }
+
+  function saveRecord(next) {
+    record = next;
+    try {
+      fs.mkdirSync(home(), { recursive: true });
+      const tmp = `${recordFile()}.${host.process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ ...next, repository: config.repository }));
+      fs.renameSync(tmp, recordFile());
+    } catch {
+      // kept in memory
+    }
+  }
+
+  // The release that will run after T3's update: the installed tool's (a click on Update may have replaced
+  // it since T3 Code started), else the one this T3 Code was patched with.
+  const extrasVersion = () => installedVersion() ?? config.version;
+  const resultFor = (extras) => record?.results.find((r) => r.t3 === offered && r.extras === extras) ?? null;
+
+  // Nothing more to learn: the installed release works with the offered build. (While it doesn't, a newer
+  // release may; while it isn't tested, it may be soon.)
+  const isFinal = () => resultFor(extrasVersion())?.ok === true;
+
+  function readRecord(saved) {
+    const before = saved ?? { readAt: 0, results: [], more: false };
+    const failed = (changes) => saveRecord({ ...before, checkedAt: Date.now(), failed: true, ...changes });
+    reading ??= (async () => {
+      let answer;
+      let limitedUntil;
+      try {
+        const { name, commit } = config.t3Check;
+        answer = await fetchWithTimeout(
+          `https://api.github.com/repos/${config.repository}/commits/${commit}/check-runs?check_name=${encodeURIComponent(name)}`,
+          { headers: { accept: "application/vnd.github+json", "user-agent": "t3code-extras" } },
+          async (response) => {
+            const now = Date.now();
+            if (response.status === 403 || response.status === 429) limitedUntil = now + rateLimitWait(response, now);
+            if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
+            return (await readCapped(response, "the record", MAX_RECORD_BYTES)).toString("utf8");
+          },
+        );
+      } catch {
+        return failed({ publicUntil: limitedUntil }); // out of reach: what is known stays, for a while
+      }
+      try {
+        const now = Date.now();
+        saveRecord({ checkedAt: now, readAt: now, failed: false, ...parseRecord(JSON.parse(answer)) });
+      } catch {
+        failed({ readAt: 0, results: [], more: false, publicUntil: undefined }); // unreadable: nothing is known
+      }
+    })().finally(() => (reading = null));
+    return reading;
+  }
+
+  // Reads the record when it is due; `now`: "Check now", which skips the ten minutes. Never throws.
+  async function checkRecord({ now = false } = {}) {
+    try {
+      if (!offered || !config.t3Check) return;
+      const due = (entry) => {
+        if (!entry || entry.checkedAt > Date.now()) return true;
+        return now || Date.now() - entry.checkedAt >= (entry.failed ? RETRY_AFTER_MS : CHECK_EVERY_MS);
+      };
+      if (due(loadRecord())) loadRecord({ fresh: true });
+      const limited = Math.max(record?.publicUntil || 0, cache?.publicUntil || 0) > Date.now();
+      if (isFinal() || limited || !due(record)) return;
+      await readRecord(record);
+    } catch {
+      // nothing known: T3 Code's update works as without us
+    }
+  }
+
+  // What the page needs for its verdict (t3-fit.js), or null when nothing is offered or known:
+  //   offered, installed   the pair
+  //   current              its result { ok, broken }, or null: not tested
+  //   newer                newer releases tested with that build, newest first, that can be installed here
+  //   soon                 it is likely tested soon: the check runs, takes the newest T3 build and the latest release
+  function t3Check() {
+    if (!offered || !record?.readAt) return null;
+    const installed = extrasVersion();
+    const current = resultFor(installed);
+    if (!current?.ok && Date.now() - record.readAt > RECORD_TRUSTED_MS) return null;
+    const latest = cache?.release?.version ?? null;
+    const skipped = skippedFeatures();
+    const facts = ({ extras, ok, broken }) => ({
+      version: extras,
+      ok: ok || broken.every((id) => skipped.has(id)),
+      broken: broken.filter((id) => !skipped.has(id)),
+    });
+    return {
+      offered,
+      installed,
+      current: current && facts(current),
+      newer: record.results
+        .filter((r) => r.t3 === offered && isNewer(r.extras, installed) && latest && !isNewer(r.extras, latest))
+        .sort((a, b) => (isNewer(a.extras, b.extras) ? -1 : 1))
+        .slice(0, 5)
+        .map(facts),
+      soon:
+        record.more && (!latest || !isNewer(latest, installed)) && !record.results.some((r) => newerT3(r.t3, offered)),
+    };
+  }
+
+  // Features this T3 Code doesn't have now: they can't get lost. (state.json: "id: why" for each.)
+  function skippedFeatures() {
+    try {
+      const file = appStateFile();
+      const { skipped } = file ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+      return new Set((Array.isArray(skipped) ? skipped : []).map((line) => String(line).split(":")[0]));
+    } catch {
+      return new Set();
+    }
+  }
+
+  // The page says with its question what T3's updater offers: "?offered=<version>", empty for nothing.
+  // Without it (the settings page) the last word stays.
+  function noteOffer(url) {
+    const version = url.searchParams.get("offered");
+    if (version !== null) offered = T3_VERSION.test(version) ? version : null;
+  }
+
+  function saveNote({ version, text } = {}) {
+    note =
+      typeof version === "string" && T3_VERSION.test(version) && typeof text === "string" && text
+        ? { version, text: text.replace(/[\p{C}\p{Z}\s]+/gu, " ").slice(0, 300), at: Date.now() }
+        : null;
+  }
+
+  // T3's menu (Check for Updates…) asks in a native dialog before it installs: our line joins its text.
+  function installDetail(text, version) {
+    try {
+      const age = Date.now() - note?.at;
+      return note && note.version === version && age >= 0 && age < NOTE_VALID_MS ? `${text}\n\n${note.text}` : text;
+    } catch {
+      return text;
+    }
   }
 
   // A release bundle names its version near the top, after the "#!" line:
@@ -550,7 +775,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
 
   // The body, read piece by piece and given up as soon as it passes the cap (a missing or wrong
   // content-length can't make it buffer more).
-  async function readCapped(response, name) {
+  async function readCapped(response, name, max = MAX_DOWNLOAD_BYTES) {
     const chunks = [];
     let size = 0;
     const reader = response.body?.getReader();
@@ -559,8 +784,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
       const { done, value } = await reader.read();
       if (done) return Buffer.concat(chunks);
       size += value.byteLength;
-      if (size > MAX_DOWNLOAD_BYTES) {
-        await reader.cancel().catch(() => {});
+      if (size > max) {
+        reader.cancel().catch(() => {}); // not waited for: nothing more is needed of it
         throw tooBig(name);
       }
       chunks.push(Buffer.from(value));
@@ -755,6 +980,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
       auto: byItself,
       notes: notesAfter(restart ? installed : latest),
       releases: RELEASES,
+      t3Check: t3Check(),
       check: {
         checkedAt: cache?.checkedAt || null,
         failed: cache?.failed === true,
@@ -794,7 +1020,13 @@ export function createUpdateService(require, config, host, createToolConfig) {
     const action = url.pathname.slice(config.route.length);
     if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
     if (action === "status" && request.method === "GET")
-      return check().then(installByItself).then(snapshot, snapshot).then(json);
+      return Promise.resolve(noteOffer(url))
+        .then(check)
+        .then(installByItself)
+        .catch(() => {})
+        .then(() => checkRecord())
+        .then(snapshot)
+        .then(json);
     if (action === "install" && request.method === "POST") return startInstall().then(snapshot).then(json);
     if (action === "check" && request.method === "POST")
       return checkNow()
@@ -804,6 +1036,12 @@ export function createUpdateService(require, config, host, createToolConfig) {
       return Promise.resolve()
         .then(startRestart)
         .catch((error) => json({ error: String(error?.message ?? error) }, 500));
+    if (action === "t3-note" && request.method === "POST")
+      return request
+        .json()
+        .then(saveNote)
+        .then(() => json({ ok: true }))
+        .catch(() => json({ error: "not a note" }, 400));
     if (action === "settings" && request.method === "GET") return Promise.resolve(json(settings(toolConfig().read())));
     if (action === "settings" && request.method === "POST")
       return request
@@ -833,6 +1071,7 @@ export function createUpdateService(require, config, host, createToolConfig) {
       };
     },
     handle,
+    installDetail,
     internals: {
       isNewer,
       parseRelease,
@@ -848,6 +1087,8 @@ export function createUpdateService(require, config, host, createToolConfig) {
       toolConfig,
       restartState,
       appStateFile,
+      parseRecord,
+      t3Check,
     },
   };
 }

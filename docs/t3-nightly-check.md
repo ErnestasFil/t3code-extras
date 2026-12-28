@@ -90,6 +90,9 @@ repository.
 
 ## Reading the result
 
+The update notice reads it to say, [before you update T3 Code](features/update-notice.md#before-you-update-t3-code),
+whether T3 Code Extras works with the new build.
+
 The results are JSON in a check run named `T3 nightly check` on this repository's first commit: a fixed place where no
 workflow runs (`RECORD_COMMIT` in the script says why not on the release's commit). One request, no login:
 

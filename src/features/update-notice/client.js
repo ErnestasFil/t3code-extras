@@ -24,7 +24,12 @@
 // next to its update button. The notes are GitHub Markdown; only a small part of it is drawn
 // (headings, bullets, paragraphs, **bold**, `code`, links), always as text, never as HTML. Links go
 // only to this repository on github.com ("#23" links to pull request 23); others stay plain text.
-export function createUpdateNoticeClient(getPage, flags, config) {
+//
+// Before a T3 Code update (`config.t3Update`, when locate.mjs found T3's button and install function): whether
+// the extras installed here work with the build T3's updater offers. The main process knows (`t3Check` in its
+// answer), `createFit` (t3-fit.js) puts it in words. T3's button gets a line in its tooltip and, when
+// something would be missing, a dot and a question before the install. See "before a T3 Code update" below.
+export function createUpdateNoticeClient(getPage, flags, config, createFit) {
   const FEATURE = "update-notice";
   const ROUTE = "/__t3code-extras/update/";
   // Asking the main process is local and cheap: it answers from its cache, and checks GitHub only
@@ -57,11 +62,12 @@ export function createUpdateNoticeClient(getPage, flags, config) {
 
   // The main process's answer, or null for anything else: T3's own handler answers unknown paths
   // with its index page. A refusal from the service ({ error }) is thrown, so its reason can be shown.
-  async function request(action, method = "GET") {
+  async function request(action, method = "GET", payload = undefined) {
     const response = await globalThis.fetch(ROUTE + action, {
       method,
       cache: "no-store",
       headers: { "x-t3code-extras": "1" },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     });
     if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
     const body = await response.json();
@@ -77,8 +83,11 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   let mounted = 0;
   async function refresh() {
     try {
-      const next = await request("status");
-      if (next) setState(next);
+      const next = await request(`status${offerQuery()}`);
+      if (next) {
+        setState(next);
+        afterAnswer();
+      }
       if (next?.status === "installing" && mounted > 0 && recheck === null) {
         recheck = globalThis.setTimeout(() => {
           recheck = null;
@@ -96,6 +105,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
   function start() {
     mounted++;
     if (timer !== null) return;
+    watchOffer();
     refresh();
     timer = globalThis.setInterval(refresh, REFRESH_MS);
   }
@@ -105,6 +115,7 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     globalThis.clearInterval(timer);
     globalThis.clearTimeout(recheck);
     timer = recheck = null;
+    unwatchOffer();
   }
 
   // Only this repository's release pages are linked.
@@ -277,9 +288,324 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     }
   }
 
+  // ---------------------------------------------------------------- before a T3 Code update
+  // Fail open: without a verdict, with one for another build, or when anything here throws, T3's button and
+  // its install do exactly what they do without us.
+  const fit = config.t3Update && createFit ? createFit(flags) : null;
+
+  // What T3's updater says about itself, from the desktop bridge its own button uses.
+  let updater = null;
+  let unwatch = null;
+  function watchOffer() {
+    if (!fit || unwatch) return;
+    try {
+      const bridge = globalThis.desktopBridge;
+      if (typeof bridge?.onUpdateState !== "function") return;
+      let told = false;
+      const take = (next) => {
+        const before = offeredBuild();
+        updater = next && typeof next === "object" ? next : null;
+        if (offeredBuild() === before) return;
+        void refresh();
+        for (const listener of [...listeners]) listener();
+      };
+      const off = bridge.onUpdateState((next) => {
+        told = true;
+        take(next);
+      });
+      unwatch = typeof off === "function" ? off : () => {};
+      Promise.resolve(bridge.getUpdateState?.()).then(
+        (next) => told || take(next),
+        () => {},
+      );
+    } catch {
+      // not the desktop app
+    }
+  }
+  function unwatchOffer() {
+    try {
+      unwatch?.();
+    } catch {
+      // T3's own affair
+    }
+    unwatch = updater = null;
+  }
+
+  // The version T3 would install, or null. ("manual": T3 can't install it here.)
+  function offeredBuild() {
+    if (!updater || updater.enabled !== true || ["manual", "disabled"].includes(updater.status)) return null;
+    const version = updater.downloadedVersion ?? updater.availableVersion;
+    return typeof version === "string" && version !== updater.currentVersion ? version : null;
+  }
+  const offerQuery = () => (fit && updater ? `?offered=${encodeURIComponent(offeredBuild() ?? "")}` : "");
+
+  function currentVerdict() {
+    try {
+      if (!fit || !flags.isEnabled(FEATURE)) return null;
+      const offered = offeredBuild();
+      return offered && state?.t3Check?.offered === offered ? fit.verdict(state.t3Check) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The question, while it is open: { verdict, answer(boolean) }.
+  let question = null;
+  let hosts = 0; // mounted Questions: without one nobody could answer
+  const setQuestion = (next) => {
+    question = next;
+    for (const listener of [...listeners]) listener();
+  };
+  const getQuestion = () => question;
+  function answer(goOn) {
+    const asked = question;
+    if (!asked) return;
+    setQuestion(null);
+    asked.answer(goOn);
+  }
+
+  // May `version` be installed? Answered at once, unless something would be missing: then by the user.
+  function ask(version) {
+    const verdict = currentVerdict();
+    if (!verdict?.asks || verdict.t3 !== version || hosts === 0) return true;
+    question?.answer(false); // a second click while it is open: the last one counts
+    return new Promise((resolve) => setQuestion({ verdict, answer: resolve }));
+  }
+  async function mayInstall(version) {
+    try {
+      return (await ask(version)) !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  // T3's install function runs through `installing`, its "Install update … and restart?" through
+  // `confirming`, so that ours comes first and is asked once. `go`: what T3 does.
+  let approved = null;
+  async function installing(version, go, refused) {
+    return version === approved || (await mayInstall(version)) ? go() : refused;
+  }
+  async function confirming(updateState, go) {
+    const version = updateState?.downloadedVersion;
+    if (!(await mayInstall(version))) return undefined;
+    approved = version ?? null;
+    try {
+      return await go();
+    } finally {
+      approved = null;
+    }
+  }
+
+  // "Wait for the fix" is remembered on this device until the extras work with the build offered then:
+  // { build, from }: the build waited with, and the T3 Code that was running; told: the last build the toast
+  // was for.
+  const WAIT_KEY = "t3code-extras:t3-update-wait:v1";
+  function readWait() {
+    try {
+      const saved = JSON.parse(globalThis.localStorage.getItem(WAIT_KEY));
+      return saved && typeof saved === "object" ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+  function saveWait(next) {
+    try {
+      globalThis.localStorage.setItem(WAIT_KEY, JSON.stringify(next));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const waitFor = (verdict) =>
+    saveWait({ build: verdict.t3, from: updater?.currentVersion ?? null, told: readWait().told ?? null });
+
+  function tellWhenFixed() {
+    const waiting = readWait();
+    if (typeof waiting.build !== "string") return;
+    // Updated by another way since: nothing to wait for.
+    if (updater && waiting.from !== (updater.currentVersion ?? null)) {
+      saveWait({ told: waiting.told ?? null });
+      return;
+    }
+    const verdict = currentVerdict();
+    const { toasts } = bindings();
+    if (verdict?.state !== "works" || !toasts || globalThis.document?.visibilityState === "hidden") return;
+    // Saved before it is shown, so it never comes twice: not from another window, not after a restart.
+    if (!saveWait({ told: verdict.t3 }) || waiting.told === verdict.t3) return;
+    toasts.add({
+      type: "success",
+      title: "You can update T3 Code now",
+      description: `Extras v${verdict.installed} is installed and works with build ${verdict.build}.`,
+    });
+  }
+
+  // After every answer: the toast, and our words for the native question of T3's menu.
+  function afterAnswer() {
+    if (!fit) return;
+    try {
+      tellWhenFixed();
+      const verdict = currentVerdict();
+      const body = verdict?.asks ? { version: verdict.t3, text: `T3 Code Extras: ${verdict.line}.` } : {};
+      if (updater) request("t3-note", "POST", body).catch(() => {});
+    } catch {
+      // the next answer tries again
+    }
+  }
+
+  const FIT_CSS = `
+.t3x-un-dot{position:relative;width:0;height:0;align-self:center}
+.t3x-un-dot::after{content:"";position:absolute;left:1px;top:-12px;width:8px;height:8px;border-radius:50%;background:var(--warning);box-shadow:0 0 0 2px var(--sidebar,var(--background))}
+.t3x-un-line{display:flex;gap:6px;align-items:flex-start;max-width:17rem;margin-top:4px;font-size:12px;line-height:16px;text-align:left;white-space:normal;text-wrap:pretty}
+.t3x-un-notes{display:flex;flex-direction:column;min-height:0;max-height:calc(var(--available-height,100vh) - .5rem)}
+.t3x-un-notes>.t3x-un-line{flex:none;max-width:24rem;margin:6px 4px 2px}
+.t3x-un-question{margin-top:-8px}
+.t3x-un-lost{margin:0;padding-left:18px;list-style:disc;font-size:14px;line-height:20px}`;
+
+  const useVerdict = () => {
+    const { React } = bindings();
+    React.useSyncExternalStore(flags.subscribe, () => flags.isEnabled(FEATURE));
+    // A string, as useSyncExternalStore compares: the verdict is made anew each time.
+    const key = () => JSON.stringify(currentVerdict());
+    return JSON.parse(React.useSyncExternalStore(subscribe, key, key));
+  };
+
+  function Dot() {
+    const verdict = useVerdict();
+    return verdict?.asks ? bindings().jsx("span", { className: "t3x-un-dot", "aria-hidden": true }) : null;
+  }
+
+  function Line() {
+    const { jsx, jsxs } = bindings();
+    const verdict = useVerdict();
+    if (!verdict) return null;
+    return jsxs("div", {
+      className: "t3x-un-line",
+      "data-t3code-extras-t3-fit": verdict.state,
+      children: [fit.icon({ jsx, jsxs }, verdict.tone), jsx("span", { children: verdict.line })],
+    });
+  }
+
+  // T3's own icon, tooltip text or release notes, with ours next to it.
+  const beside = (wrap) => (own) => {
+    try {
+      return wrap(own, bindings()) ?? own;
+    } catch {
+      return own;
+    }
+  };
+  const mark = beside((own, { jsxs, Fragment }) => jsxs(Fragment, { children: [own, safely(Dot, {})] }));
+  const tip = beside((own, { jsxs, Fragment }) => jsxs(Fragment, { children: [own, safely(Line, {})] }));
+  const notes = beside((own, { jsxs }) =>
+    jsxs("div", { className: "t3x-un-notes", children: [own, safely(Line, {})] }),
+  );
+
+  // Always there with the sidebar's button: our styles, the line for screen readers (T3's button points to
+  // it) and the question.
+  function Question() {
+    const { React, jsx, jsxs, Fragment } = bindings();
+    const verdict = useVerdict();
+    const asked = React.useSyncExternalStore(subscribe, getQuestion, getQuestion);
+    React.useEffect(() => {
+      hosts++;
+      return () => {
+        hosts = Math.max(0, hosts - 1);
+        // Went away unanswered: nothing is installed. A moment later, as after an error `questionFailed`
+        // answers instead.
+        globalThis.setTimeout(() => hosts === 0 && answer(false), 0);
+      };
+    }, []);
+    return jsxs(Fragment, {
+      children: [
+        jsx("style", { children: FIT_CSS }),
+        verdict ? jsx("span", { id: config.t3Update.descriptionId, hidden: true, children: verdict.line }) : null,
+        asked ? jsx(QuestionDialog, { verdict: asked.verdict }) : null,
+      ],
+    });
+  }
+
+  function QuestionDialog({ verdict }) {
+    const { React, jsx, jsxs, Dialog: D, Button } = bindings();
+    const primary = React.useRef(null);
+    const first = verdict.state === "extras-first";
+    const without = verdict.lost.length ? "you'd be without:" : "something in Extras may not work.";
+    const intro = first
+      ? `T3 Code Extras v${verdict.newer} works with T3 Code build ${verdict.build}, your v${verdict.installed} doesn't fully. Update T3 Code Extras to v${verdict.newer} first, then T3 Code. Otherwise ${without}`
+      : `T3 Code build ${verdict.build} works, but T3 Code Extras doesn't fully work with it yet. Until a fix is out, ${without}`;
+    const comeBack = first
+      ? ""
+      : verdict.lost.length
+        ? " The missing features come back with the next Extras release."
+        : " A fix comes with the next Extras release.";
+    // Closing it in any way installs nothing. "Wait for the fix" also remembers to say when it is there.
+    const onPrimary = () => {
+      if (!first) waitFor(verdict);
+      answer(false);
+      if (first) openOwnDialog();
+    };
+    return jsx(D.Root, {
+      open: true,
+      onOpenChange: (open) => {
+        if (!open) answer(false);
+      },
+      children: jsxs(D.Popup, {
+        initialFocus: primary,
+        "data-t3code-extras-t3-question": verdict.state,
+        children: [
+          jsxs(D.Header, {
+            children: [jsx(D.Title, { children: "Update T3 Code now?" }), jsx(D.Description, { children: intro })],
+          }),
+          jsxs("div", {
+            className: "t3x-un-question flex flex-col gap-3 px-6 pb-4",
+            children: [
+              verdict.lost.length
+                ? jsx("ul", {
+                    className: "t3x-un-lost",
+                    children: verdict.lost.map((what) => jsx("li", { children: what }, what)),
+                  })
+                : null,
+              jsx("p", {
+                className: "text-muted-foreground text-sm",
+                children: `Your settings are kept.${comeBack}`,
+              }),
+            ],
+          }),
+          jsxs(D.Footer, {
+            children: [
+              jsx(Button, {
+                variant: "outline",
+                onClick: () => {
+                  saveWait({ told: readWait().told ?? null });
+                  answer(true);
+                },
+                children: "Update anyway",
+              }),
+              jsx(Button, {
+                ref: primary,
+                onClick: onPrimary,
+                children: first ? "Update Extras first" : "Wait for the fix",
+              }),
+            ],
+          }),
+        ],
+      }),
+    });
+  }
+
+  // Extras' own update dialog, which the notice next to T3's button opens (the same event as from Settings).
+  function openOwnDialog() {
+    if (config.openEvent && typeof globalThis.dispatchEvent === "function")
+      globalThis.dispatchEvent(new globalThis.Event(config.openEvent, { cancelable: true }));
+  }
+
+  // The question can't be drawn: whoever waits for an answer goes on as without us.
+  function questionFailed() {
+    hosts = 0;
+    answer(true);
+  }
+
   // ---------------------------------------------------------------- UI
   let Boundary = null;
-  function safely(Component, props) {
+  function safely(Component, props, onError) {
     const { React, jsx } = bindings();
     Boundary ??= class extends React.Component {
       constructor(boundaryProps) {
@@ -292,12 +618,13 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       // An error hides the notice; the rest of the sidebar keeps working.
       componentDidCatch(error) {
         console.warn("[t3code-extras update notice]", error);
+        this.props.onError?.();
       }
       render() {
         return this.state.failed ? null : jsx(this.props.component, this.props.props);
       }
     };
-    return jsx(Boundary, { component: Component, props });
+    return jsx(Boundary, { component: Component, props, onError });
   }
 
   const SHOWN = ["available", "installing", "failed", "restart", "restarting"];
@@ -707,8 +1034,20 @@ export function createUpdateNoticeClient(getPage, flags, config) {
     });
   }
 
+  // Next to T3's update button: the notice, and what is asked before a T3 Code update.
+  function Indicator(props) {
+    const { jsxs, Fragment } = bindings();
+    const notice = safely(Notice, props);
+    return fit ? jsxs(Fragment, { children: [notice, safely(Question, {}, questionFailed)] }) : notice;
+  }
+
   return {
-    Indicator: (props) => safely(Notice, props),
+    Indicator,
+    mark,
+    tip,
+    notes,
+    installing,
+    confirming,
     internals: {
       Notice,
       Dialog,
@@ -728,6 +1067,14 @@ export function createUpdateNoticeClient(getPage, flags, config) {
       start,
       stop,
       isPolling: () => timer !== null,
+      Question,
+      QuestionDialog,
+      Line,
+      Dot,
+      currentVerdict,
+      getQuestion,
+      answer,
+      WAIT_KEY,
       ROUTE,
     },
   };

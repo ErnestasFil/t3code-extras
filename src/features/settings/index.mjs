@@ -16,6 +16,7 @@ import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate
 import { EXTRAS_PATH, LABS_PATH, settingsNavFeature, settingsRouteFeatureFor, settingsRoutes } from "./sidebar.mjs";
 import { selfTest } from "./selftest.mjs";
 import { CHECKED_EVENT, OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
+import { createT3Fit } from "../update-notice/t3-fit.js";
 import { build } from "../../build-info.mjs";
 import { ROUTE as REVIEWS_ROUTE } from "../review-reminders/locate.mjs";
 import { createReviewSettings } from "../review-reminders/settings-store.js";
@@ -113,6 +114,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       createPicker.toString(),
       createQuickActionsStore.toString(),
       createQuickActionsEditor.toString(),
+      `()=>${createT3Fit.toString()}`,
     ],
   });
   const at = afterImports(parseModule(source));

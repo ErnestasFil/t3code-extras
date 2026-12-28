@@ -18,22 +18,40 @@
 // `electron.protocol.handle(scheme, handler)`, which serves the app's pages, is wrapped so the
 // notice's requests reach the update service (service.js).
 //
+// Before a T3 Code update (planT3Update and planInstallDetail, both optional: without them the notice
+// works, and `plan` says what is off), the notice says whether the extras work with the new build. T3's
+// own functions and elements are wrapped, no click is listened for:
+//   install   T3's function that installs a downloaded update: (bridge, version, ...) -> did it. Every way
+//             to an update in T3's window ends there: the sidebar's button, its "update everything" dialog
+//             and Restart, the button and the track switch in Settings (they import it)
+//   confirm   (optional) T3's "Install update … and restart?" in front of it, so that our question comes
+//             first and not second
+//   button    the sidebar's update button: its icon gets the dot, its tooltip and (optional) the release
+//             notes shown instead of it get our line
+//   toasts    (optional) T3's toast manager, for "You can update T3 Code now"
+//   menu      in main.cjs, the text of the native "Restart to install?" of Check for Updates…
+//
 // Every binding must be a module-level name: the client is created at module level.
 // Throws "locate: ..." when something can't be found; the feature is then skipped.
 import {
   Tally,
+  assignedValues,
+  containsString,
   getProperty,
   isFunction,
   isIdentifier,
   isMember,
   isModuleBinding,
+  isMethodCall,
   jsxCall,
   jsxValues,
   moduleBindings,
   parseModule,
+  propertyKey,
   stringValue,
   walk,
 } from "../../ast.mjs";
+import { agree } from "../lookups.mjs";
 
 export const CLIENT = "__t3xUpdateNotice";
 export const SERVICE = "__t3xUpdateService";
@@ -43,6 +61,9 @@ export const ROUTE = "/__t3code-extras/update/";
 export const OPEN_EVENT = "t3code-extras:open-update";
 // Sent by the extras settings after "Check now", so the sidebar's notice asks the main process again.
 export const CHECKED_EVENT = "t3code-extras:update-checked";
+
+// The hidden line about the offered build that describes T3's update button to a screen reader.
+export const DESCRIPTION_ID = "t3x-un-t3-fit";
 
 const DIALOG_SLOTS = {
   Popup: "alert-dialog-popup",
@@ -71,7 +92,7 @@ function topLevelFunctionName(ancestors) {
   return null;
 }
 
-export function planUpdateNotice(source) {
+export function planUpdateNotice(source, { notes = [] } = {}) {
   const ast = parseModule(source);
   const moduleNames = moduleBindings(ast);
   const jsxNamespaces = new Tally();
@@ -135,7 +156,7 @@ export function planUpdateNotice(source) {
       const [trigger] = jsxValues(children.elements[0], ancestors).filter((c) => hasProps(c, "render"));
       const [popup] = jsxValues(children.elements[1], ancestors).filter((c) => hasProps(c, "side", "children"));
       if (trigger && popup && moduleLevel(trigger.arguments[0]) && moduleLevel(popup.arguments[0]))
-        tooltips.push({ Root: type.name, Trigger: trigger.arguments[0].name, Popup: popup.arguments[0].name });
+        tooltips.push({ Root: type.name, Trigger: trigger.arguments[0].name, Popup: popup.arguments[0].name, popup });
     }
   });
   bindings.Item = items.top();
@@ -144,7 +165,11 @@ export function planUpdateNotice(source) {
   if (!bindings.Icon) fail("T3's update icon (status, downloadPercent, isCheckAnimating) not found");
   // The tooltip around a button (Trigger renders an element we pass): one shape only, else none.
   const tooltipKeys = new Set(tooltips.map((t) => `${t.Root},${t.Trigger},${t.Popup}`));
-  bindings.Tooltip = tooltipKeys.size === 1 ? tooltips[0] : null;
+  bindings.Tooltip = null;
+  if (tooltipKeys.size === 1) {
+    const { Root, Trigger, Popup } = tooltips[0];
+    bindings.Tooltip = { Root, Trigger, Popup };
+  }
 
   // The alert dialog.
   const dialog = {};
@@ -173,11 +198,202 @@ export function planUpdateNotice(source) {
 
   const element = `(0,${bindings.jsx}.jsx)(${CLIENT}.Indicator,{})`;
   const edits = [{ start: site.element.end, end: site.element.end, text: `,${element}` }];
-  return { edits, bindings, widget: component.id?.name ?? null };
+
+  // What's said before a T3 Code update.
+  let t3Update = null;
+  let t3UpdateOff = null;
+  bindings.toasts = null;
+  try {
+    const popups = [...new Set(tooltips.map((t) => t.popup))];
+    t3Update = planT3Update(ast, { site, component, moduleNames, bindings, popups, notes });
+    bindings.toasts = t3Update.toasts;
+    edits.push(...t3Update.edits);
+  } catch (error) {
+    t3UpdateOff = error.message;
+  }
+  return { edits, bindings, widget: component.id?.name ?? null, t3Update, t3UpdateOff };
+}
+
+// The value of a prop, replaced by what `method` of our client makes of it.
+const wrapped = (value, method) => [
+  { start: value.start, end: value.start, text: `${CLIENT}.${method}(` },
+  { start: value.end, end: value.end, text: ")" },
+];
+// An async function's body, run by `method` of our client: it gets the function's second parameter, the
+// body and `extra`. (T3's function declarations use neither `this` nor `arguments`: checked.)
+const guarded = (fn, method, extra = "") => [
+  {
+    start: fn.body.start + 1,
+    end: fn.body.start + 1,
+    text: `return ${CLIENT}.${method}(${fn.params[1].name},async()=>{`,
+  },
+  { start: fn.body.end - 1, end: fn.body.end - 1, text: `}${extra});` },
+];
+
+function planT3Update(ast, { site, component, moduleNames, bindings, popups, notes }) {
+  const functions = new Map();
+  for (const statement of ast.body) {
+    const node = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (node?.type === "FunctionDeclaration") functions.set(node.id.name, node);
+  }
+  // Which of T3's functions a node calls, and whether something in it is a call to one of `names`.
+  const callsTo = (node, names) => {
+    let found = false;
+    walk.full(node, (n) => {
+      if (n.type === "CallExpression" && isIdentifier(n.callee) && names.has(n.callee.name)) found = true;
+    });
+    return found;
+  };
+  const has = (node, test) => {
+    let found = false;
+    walk.full(node, (n) => {
+      if (!found && test(n)) found = true;
+    });
+    return found;
+  };
+  // An async declaration we can wrap: (x, version, ...) with a body of its own.
+  const wrappable = ([, fn]) =>
+    fn.async &&
+    !fn.generator &&
+    isIdentifier(fn.params[1]) &&
+    !has(fn.body, (n) => n.type === "ThisExpression" || isIdentifier(n, "arguments"));
+  const candidates = [...functions].filter(wrappable);
+  const namesOf = (entries) => entries.map(([name]) => name);
+
+  // T3's install function.
+  const direct = new Set(namesOf([...functions].filter(([, fn]) => has(fn, (n) => isMethodCall(n, "installUpdate")))));
+  const handedOver = new Set();
+  walk.full(ast, (node) => {
+    if (node.type !== "Property" || propertyKey(node) !== "installLocal" || !isFunction(node.value)) return;
+    walk.full(node.value, (n) => {
+      if (n.type === "CallExpression" && isIdentifier(n.callee) && functions.has(n.callee.name))
+        handedOver.add(n.callee.name);
+    });
+  });
+  const install = agree(
+    "T3's function that installs an update",
+    {
+      "it runs the desktop bridge's installUpdate": namesOf(
+        candidates.filter(([name, fn]) => direct.has(name) || callsTo(fn, direct)),
+      ),
+      "its message when that fails": namesOf(
+        candidates.filter(([, fn]) => containsString(fn, "Could not install update")),
+      ),
+      "handed over as installLocal": [...handedOver],
+    },
+    notes,
+  );
+  if (!candidates.some(([name]) => name === install))
+    fail(`T3's function that installs an update (${install}) changed`);
+  const edits = guarded(functions.get(install), "installing", ",!1");
+
+  // Its question in front of it. Without it ours comes after T3's.
+  let confirm = null;
+  try {
+    confirm = agree(
+      "T3's question before an update",
+      {
+        "it installs what was downloaded": namesOf(
+          candidates.filter(
+            ([name, fn]) =>
+              name !== install && callsTo(fn, new Set([install])) && has(fn, (n) => isMember(n, "downloadedVersion")),
+          ),
+        ),
+        "its message when that fails": namesOf(
+          candidates.filter(([, fn]) => containsString(fn, "Could not confirm update")),
+        ),
+      },
+      notes,
+    );
+    edits.push(...guarded(functions.get(confirm), "confirming"));
+  } catch (error) {
+    confirm = null;
+    notes.push(`before a T3 Code update: our question comes after T3's (${error.message})`);
+  }
+
+  // The sidebar's button.
+  const outside = site.ancestors.slice(0, site.ancestors.indexOf(component));
+  const by = { rendered: [], installs: [], icon: [] };
+  const runs = new Set([install, confirm].filter(Boolean));
+  const popovers = [];
+  walk.fullAncestor(component, (node, _state, inner) => {
+    if (!jsxCall(node)) return;
+    const [type, props] = node.arguments;
+    const ancestors = [...outside, ...inner];
+    if (
+      getProperty(props, "tooltipStyle") ||
+      jsxValues(getProperty(props, "children")?.value, ancestors).some(
+        (child) => hasProps(child, "shell", "state") && !hasProps(child, "embedded"),
+      )
+    )
+      popovers.push(node);
+    const render = getProperty(props, "render")?.value;
+    for (const element of render ? jsxValues(render, ancestors) : [])
+      by.rendered.push(
+        ...(stringValue(element.arguments[0]) === "button"
+          ? [element]
+          : jsxValues(getProperty(propsOf(element), "render")?.value, ancestors)),
+      );
+    if (stringValue(type) !== "button") return;
+    const click = getProperty(props, "onClick")?.value;
+    const handlers = isIdentifier(click) ? assignedValues(click.name, ancestors) : [click];
+    if (handlers.some((handler) => isFunction(handler) && callsTo(handler, runs))) by.installs.push(node);
+    if (
+      iconsIn(getProperty(props, "children")?.value, ancestors).some((c) => isIdentifier(c.arguments[0], bindings.Icon))
+    )
+      by.icon.push(node);
+  });
+  const button = agree(
+    "T3's update button",
+    {
+      "the button its tooltip is around": by.rendered.filter((n) => stringValue(n.arguments[0]) === "button"),
+      "its click installs the update": by.installs,
+      "it shows T3's update icon": by.icon,
+    },
+    notes,
+  );
+  const props = propsOf(button);
+  const icon = getProperty(props, "children")?.value;
+  if (!icon) fail("the icon of T3's update button not found");
+  if (getProperty(props, "aria-describedby")) fail("T3's update button already has a description");
+  edits.push(...wrapped(icon, "mark"));
+  const first = props.properties[0].start;
+  edits.push({ start: first, end: first, text: `"aria-describedby":${JSON.stringify(DESCRIPTION_ID)},` });
+
+  if (popups.length !== 1) fail(`the tooltip of T3's update button found ${popups.length}x (need 1)`);
+  edits.push(...wrapped(getProperty(propsOf(popups[0]), "children").value, "tip"));
+  const releaseNotes = [...new Set(popovers)];
+  const shown = releaseNotes.length === 1 ? getProperty(propsOf(releaseNotes[0]), "children")?.value : null;
+  if (shown) edits.push(...wrapped(shown, "notes"));
+  else notes.push("before a T3 Code update: the release notes shown instead of the tooltip not found");
+
+  // T3's toast manager: X.add({ type, title, ... }), or X.add(f({ ... })), with X.update or X.close too.
+  const adds = new Tally();
+  const others = new Set();
+  walk.fullAncestor(ast, (node, _state, ancestors) => {
+    const owner = node.type === "MemberExpression" && !node.computed ? node.object : null;
+    if (isIdentifier(owner) && ["update", "close"].includes(node.property.name)) others.add(owner.name);
+    if (!isMethodCall(node, "add") || !isIdentifier(node.callee.object)) return;
+    const given = node.arguments[0]?.type === "CallExpression" ? node.arguments[0].arguments[0] : node.arguments[0];
+    const { name } = node.callee.object;
+    if (getProperty(given, "title") && getProperty(given, "type") && isModuleBinding(name, ancestors, moduleNames))
+      adds.add(name);
+  });
+  const toasts = adds.top() && others.has(adds.top()) ? adds.top() : null;
+  if (!toasts) notes.push("before a T3 Code update: T3's toasts not found, so none says when it can be installed");
+  return { edits, install, confirm, toasts };
+}
+
+// The elements a button's children can be, also through a local that only holds another one.
+function iconsIn(node, ancestors) {
+  if (!isIdentifier(node)) return jsxValues(node, ancestors);
+  return assignedValues(node.name, ancestors).flatMap((value) =>
+    isIdentifier(value) && value.name !== node.name ? iconsIn(value, ancestors) : jsxValues(value, ancestors),
+  );
 }
 
 // The client object, created right after the imports; page bindings are read lazily (getters).
-export function clientPrelude(bindings, { clientSource, featureFlagsSource, config }) {
+export function clientPrelude(bindings, { clientSource, featureFlagsSource, fitSource, config }) {
   const getter = (key, expression) => `get ${key}(){return ${expression}}`;
   const object = (parts) =>
     `{${Object.entries(parts)
@@ -192,12 +408,63 @@ export function clientPrelude(bindings, { clientSource, featureFlagsSource, conf
     getter("Button", bindings.Button),
     getter("Dialog", object(bindings.Dialog)),
     getter("Tooltip", bindings.Tooltip ? object(bindings.Tooltip) : "null"),
+    getter("Fragment", `${bindings.jsx}.Fragment`),
+    getter("toasts", bindings.toasts ?? "null"),
   ].join(",");
-  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)});\n`;
+  return `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),${JSON.stringify(config)},${fitSource});\n`;
 }
 
 // ---- the main process
-export function planUpdateService(source) {
+// The text of T3's native question before it installs an update from its menu: `detail` of the message box.
+function planInstallDetail(ast, notes) {
+  const boxes = (test) => {
+    const found = [];
+    walk.full(ast, (node) => {
+      if (isMethodCall(node, "showMessageBox") && getProperty(node.arguments[0], "buttons") && test(node))
+        found.push(node);
+    });
+    return found;
+  };
+  // Blocks that ask and then install the version they asked about: { box, version }.
+  const asking = [];
+  walk.full(ast, (block) => {
+    if (block.type !== "BlockStatement") return;
+    const direct = { boxes: [], versions: [] };
+    walk.recursive(block, null, {
+      BlockStatement(node, state, visit) {
+        if (node === block) for (const statement of node.body) visit(statement, state);
+      },
+      Function() {},
+      CallExpression(node, state, visit) {
+        if (isMethodCall(node, "showMessageBox")) direct.boxes.push(node);
+        if (isMethodCall(node, "installPrepared") && isIdentifier(node.arguments[0]))
+          direct.versions.push(node.arguments[0].name);
+        visit(node.callee, state);
+        for (const argument of node.arguments) visit(argument, state);
+      },
+    });
+    if (direct.versions.length === 1) asking.push(...direct.boxes.map((box) => ({ box, version: direct.versions[0] })));
+  });
+  const box = agree(
+    "the question of T3's menu before an update",
+    {
+      "it installs the version it asked about": asking.map((a) => a.box),
+      "its title": boxes((node) =>
+        containsString(getProperty(node.arguments[0], "title")?.value ?? node.callee, "Update ready"),
+      ),
+    },
+    notes,
+  );
+  const version = asking.find((a) => a.box === box)?.version;
+  const detail = getProperty(box.arguments[0], "detail")?.value;
+  if (!version || !detail) fail("the text or the version of T3's menu question before an update not found");
+  return [
+    { start: detail.start, end: detail.start, text: `${SERVICE}.installDetail(` },
+    { start: detail.end, end: detail.end, text: `,${version})` },
+  ];
+}
+
+export function planUpdateService(source, { notes = [] } = {}) {
   const ast = parseModule(source);
   // Every protocol.handle(...) call counts: with a second one (another scheme, a handler passed by
   // name) it would be unclear which one serves the app's pages.
@@ -217,9 +484,18 @@ export function planUpdateService(source) {
   // Before the first statement, after a "use strict" directive if there is one.
   const directives = ast.body.filter((node) => node.directive !== undefined);
   const at = directives.length ? directives.at(-1).end : 0;
+  let menu = [];
+  let menuOff = null;
+  try {
+    menu = planInstallDetail(ast, notes);
+  } catch (error) {
+    menuOff = error.message;
+  }
   return {
     at,
+    menuOff,
     edits: [
+      ...menu,
       { start: handler.start, end: handler.start, text: `${SERVICE}.protocolHandler(` },
       { start: handler.end, end: handler.end, text: `)` },
     ],
@@ -231,6 +507,6 @@ export function planUpdateService(source) {
 export function servicePrelude({ serviceSource, toolConfigSource, config }) {
   return (
     `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${toolConfigSource}))}` +
-    `catch(error){console.warn("[t3code-extras update service]",error);return{protocolHandler:(handler)=>handler}}})();\n`
+    `catch(error){console.warn("[t3code-extras update service]",error);return{protocolHandler:(handler)=>handler,installDetail:(text)=>text}}})();\n`
   );
 }
