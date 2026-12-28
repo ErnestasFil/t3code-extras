@@ -23,6 +23,16 @@ export const hasChrome = () => fs.existsSync(CHROME);
 const CLIENT = path.posix.dirname(CLIENT_ASSETS);
 const MIME = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml" };
 
+// The feature "usage" reads T3's settings through this: the accounts of a provider are there.
+function withMadeUpSettings(code) {
+  const changed = code.replace(
+    /get useSettings\(\)\{return ([\w$]+)\}/,
+    "get useSettings(){return globalThis.__madeUp.useSettings??=globalThis.__madeUp.settings($1)}",
+  );
+  if (changed === code) throw new Error("test page: the settings not found");
+  return changed;
+}
+
 // The chunk with the page's stores replaced: `import { x as B }` becomes `import { x as B$ }` and
 // `var B = globalThis.__madeUp.server(B$, tools)`.
 function withMadeUpStores(code) {
@@ -83,10 +93,18 @@ export function patchedPage(archive) {
 
 export async function openUsagePage(
   archive,
-  { page = patchedPage(archive), dark = false, width = 1280, height = 1500, scale = 1, stored = {} } = {},
+  {
+    page = patchedPage(archive),
+    dark = false,
+    width = 1280,
+    height = 1500,
+    scale = 1,
+    stored = {},
+    machines = null,
+  } = {},
 ) {
   const chunk = page.file.split("/").at(-1);
-  const scripts = new Map([[page.file, withMadeUpStores(page.code)]]);
+  const scripts = new Map([[page.file, withMadeUpSettings(withMadeUpStores(page.code))]]);
   const assets = archive.list(CLIENT_ASSETS);
   const css = assets.filter((name) => name.endsWith(".css"));
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -96,6 +114,7 @@ ${css.map((name) => `<link rel="stylesheet" href="/assets/${name}">`).join("\n")
 <script>(${madeUpUsage.toString()})(${JSON.stringify({ marker: MARKER, version: VERSION })})</script>
 <script type="module">
 import { component } from "/assets/${chunk}";
+${machines ? `globalThis.__madeUp.setMachines(${JSON.stringify(machines)});` : ""}
 globalThis.__madeUp.draw(component);
 </script></body></html>`;
   const missing = [];

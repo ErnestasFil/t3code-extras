@@ -164,23 +164,25 @@ export function drawing() {
   };
   const jsx = (type, props, key) => ({ type, props, key });
   // Everything `element` draws: plain elements, text, and T3's components as they are (`leaf`).
-  function draw(element, leaf = () => false) {
+  // `inside`: one of our components, drawn in place of T3's: what is around it is as on the page.
+  function draw(element, leaf = () => false, inside = null) {
     if (element === null || element === undefined || typeof element === "boolean") return [];
-    if (Array.isArray(element)) return element.flatMap((item) => draw(item, leaf));
+    if (Array.isArray(element)) return element.flatMap((item) => draw(item, leaf, inside));
     if (typeof element !== "object") return [String(element)];
     const { type, props } = element;
     if (type?.context) {
       const before = contexts.get(type.context);
       contexts.set(type.context, props.value);
-      const drawn = draw(props.children, leaf);
+      const drawn = draw(props.children, leaf, inside);
       contexts.set(type.context, before);
       return drawn;
     }
     if (typeof type === "function" && !leaf(type)) {
       const made = type.getDerivedStateFromError ? new type(props).render() : type(props);
-      return draw(made, leaf);
+      return draw(made, leaf, inside);
     }
-    return [{ type, props, children: draw(props.children, leaf) }];
+    if (typeof type === "function" && inside) return draw(jsx(inside, {}), leaf);
+    return [{ type, props, children: draw(props.children, leaf, inside) }];
   }
   const all = (drawn) => drawn.flatMap((item) => (typeof item === "string" ? [] : [item, ...all(item.children)]));
   const textOf = (drawn) =>
@@ -279,6 +281,10 @@ export function selfTestClient(code, plan) {
         for (const key of chart.props.providers)
           assert.ok(usage.seriesMeta(key)?.color, "selftest: a line has no colour");
         client.internals.openAll();
+        // The counts are drawn inside T3's page, which is a stand-in here: in our context, with its numbers.
+        const counts = textOf(draw(jsx(client.Body, props), isT3, client.Counts)).replace(/\s+/g, " ");
+        const labels = ["Threads", "Pull requests", "Per thread", hourly ? "Per hour" : "Per day"];
+        assert.match(counts, new RegExp(labels.join(" \\S+ ")), "selftest: the counts are not drawn");
         assert.ok(
           all(draws(props)).some((item) => item.type === T3.Body),
           "selftest: T3's page is not drawn",

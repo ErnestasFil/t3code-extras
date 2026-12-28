@@ -97,6 +97,107 @@ describe("frame by frame", { ...skip, concurrency: 3 }, () => {
     }
   });
 
+  // Where the counts and the chart's column are, in whole pixels.
+  const placeOf = (usage) =>
+    usage.evaluate(`(() => {
+      const box = (element) => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { left, right, top, bottom };
+      };
+      const row = document.querySelector('[data-t3code-extras="usage-counts"]');
+      if (!row) return null;
+      const items = [...row.querySelectorAll("dl > div")].map(box);
+      const totals = [...document.querySelectorAll("h2")].find((h) => h.innerText === "Totals");
+      const look = (e) => (({ fontSize, fontWeight, color, lineHeight }) =>
+        [fontSize, fontWeight, color, lineHeight].join())(getComputedStyle(e));
+      return {
+        row: box(row),
+        chart: box(row.previousElementSibling),
+        column: box(row.parentElement),
+        accounts: box(row.parentElement.previousElementSibling),
+        isLast: row === row.parentElement.lastElementChild,
+        columns: new Set(items.map((item) => item.left)).size,
+        fits: [...row.querySelectorAll("dt, dd")].every((e) => e.scrollWidth <= e.clientWidth),
+        looks: [row, totals.parentElement].map((e) => ["dt", "dd"].map((tag) => look(e.querySelector(tag))).join(" ")),
+        next: box(totals.closest("section")).top - box(row.closest("section")).bottom,
+      };
+    })()`);
+  for (const [name, options, columns] of [
+    ["wide", { width: 1280 }, 4],
+    ["one column", { width: 800 }, 4],
+    ["narrow", { width: 420 }, 2],
+  ])
+    test(`the counts are right under the chart: ${name}`, async () => {
+      const usage = await openUsagePage(archive, { page, stored, ...options });
+      try {
+        for (const accounts of ["one", "many"]) {
+          await usage.call("setMachines", [{ id: accounts, accounts }]);
+          await until(async () => /^Threads \d/.test((await usage.call("state")).counts ?? ""));
+          const place = await placeOf(usage);
+          assert.ok(place.isLast && place.fits, accounts);
+          assert.equal(place.columns, columns);
+          assert.equal(place.looks[0], place.looks[1], "T3's Totals");
+          assert.deepEqual([place.row.left, place.row.right], [place.column.left, place.column.right]);
+          assert.ok(place.row.top >= place.chart.bottom && place.row.top - place.chart.bottom <= 12);
+          assert.equal(place.accounts.right <= place.row.left, options.width >= 1024, "beside or below the accounts");
+          assert.equal(place.next, 24, "T3's own gap to its Totals");
+        }
+        assert.deepEqual(usage.errors, []);
+      } finally {
+        await usage.close();
+      }
+    });
+
+  test("the counts follow the metric and the range, and take no place when there are none", async () => {
+    const usage = await openUsagePage(archive, { page, stored });
+    const counts = async () => (await usage.call("state")).counts;
+    try {
+      await until(async () => /^Threads \d/.test((await counts()) ?? ""));
+      const cost = await counts();
+      assert.match(cost, /^Threads \S+ Pull requests \S+ Per thread \$\S+ Per day \$\S+$/);
+      await usage.call("click", "Tokens");
+      await until(async () => (await counts()) !== cost);
+      assert.match(await counts(), /Per thread [^$]\S* Per day [^$]\S*$/);
+      await usage.call("click", "Past 24h");
+      await until(async () => /Per hour/.test(await counts()));
+      assert.match(await counts(), /Per hour [^$]\S*$/);
+      await usage.call("setMachines", [{ id: "other", split: "unsupported" }]);
+      await until(async () => (await counts()) === null);
+      assert.equal(await counts(), null);
+      const gap = await usage.evaluate(`(() => {
+        const chart = [...document.querySelectorAll("h2")].find((h) => /^(Daily|Hourly) /.test(h.innerText));
+        const column = chart.closest(".flex-col.gap-3");
+        return column.getBoundingClientRect().bottom - column.lastElementChild.getBoundingClientRect().bottom;
+      })()`);
+      assert.equal(gap, 0);
+      assert.deepEqual(usage.errors, []);
+    } finally {
+      await usage.close();
+    }
+  });
+
+  test("a page just opened: the counts have their place before their numbers", async () => {
+    // By account: the chart has no legend of ours, which comes with the split.
+    const byAccount = { ...stored, "t3code-extras:usage-projects:chart:v1": '"account"' };
+    const usage = await openUsagePage(archive, {
+      page,
+      stored: byAccount,
+      machines: [{ own: 20, marked: 2500 }],
+    });
+    try {
+      const counts = async () => (await usage.call("state")).counts ?? "";
+      await until(async () => /^Threads –/.test(await counts()));
+      assert.equal(await counts(), "Threads – Pull requests – Per thread – Per day –");
+      const before = await placeOf(usage);
+      await until(async () => /^Threads \d/.test(await counts()));
+      assert.match(await counts(), /^Threads \d/);
+      const after = await placeOf(usage);
+      assert.deepEqual([after.row, after.column], [before.row, before.column]);
+    } finally {
+      await usage.close();
+    }
+  });
+
   const slow = [{ own: 150, marked: 250 }];
   test("30 to 90 days, slow answers", async () => changedOnce(await record(slow, choose("90 days"))));
   test("7 days, quick answers", async () => changedOnce(await record([{ own: 15, marked: 30 }], choose("7 days"))));
