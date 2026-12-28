@@ -2,8 +2,8 @@
 // approach). The extras either get a page of their own (Settings > T3 Code Extras, see sidebar.mjs),
 // drawn by the Labs route's component, or sit on the Labs page below T3's own switches.
 //
-//   Section  T3's settings section: the component of its Beta section (JSX props id "beta" + title +
-//            children)
+//   Section  T3's settings section: the component of its Beta section, which holds the Labs page's rows
+//            (see isBeta)
 //   Row      T3's settings row: the component rendered with JSX props description + control
 //   Switch   the control of those rows that is rendered with checked + onCheckedChange. T3's plain
 //            switch is preferred; its scoped switch (which also takes settingKeys, the server
@@ -47,9 +47,21 @@ const fail = (message) => {
   throw new Error(`locate: ${message}`);
 };
 
-// T3's Beta section, which is on the Labs page only.
-const isBeta = (call) =>
-  hasProps(call, "id", "title", "children") && stringValue(getProperty(propsOf(call), "id").value) === "beta";
+// T3's Beta section, which is on the Labs page only: <Section id="beta" title=...> or, since
+// 0.1.19-nightly.20261228.6911, <Section {...subsection("beta")}>, whose props are kept in a local first.
+const isBeta = (call, ancestors) => {
+  if (!hasProps(call, "children")) return false;
+  const props = propsOf(call);
+  if (getProperty(props, "id"))
+    return hasProps(call, "title") && stringValue(getProperty(props, "id").value) === "beta";
+  const named = (value) =>
+    value.type === "CallExpression" && !jsxCall(value) && value.arguments.some((arg) => stringValue(arg) === "beta");
+  return props.properties.some(
+    ({ type, argument }) =>
+      type === "SpreadElement" &&
+      (isIdentifier(argument) ? assignedValues(argument.name, ancestors) : [argument]).some(named),
+  );
+};
 
 // Which module each imported name comes from.
 const importedFrom = (ast) =>
@@ -74,6 +86,7 @@ export function planSettings(source, { archive } = {}) {
   const links = new Tally();
   // Elements with `children`: candidates for the page around the Beta section.
   const wrappers = [];
+  const betas = new Set();
   // `n = N()` ... `n({ to: ... })`: T3's navigate hook (optional; the Labs page's link to our page).
   const navigators = new Tally();
   walk.fullAncestor(ast, (node, _state, ancestors) => {
@@ -106,8 +119,9 @@ export function planSettings(source, { archive } = {}) {
     if (jsx.fn === "jsx") jsxNamespaces.add(jsx.ns);
     const [type, props] = node.arguments;
     if (hasProps(node, "children")) wrappers.push({ call: node, ancestors: [...ancestors] });
+    if (isBeta(node, ancestors)) betas.add(node);
     if (!isIdentifier(type) || !atModuleLevel(type.name)) return;
-    if (isBeta(node)) sections.add(type.name);
+    if (betas.has(node)) sections.add(type.name);
     if (hasProps(node, "to", "children") && stringValue(getProperty(props, "to").value)?.startsWith("/settings/"))
       links.add(type.name);
     if (hasProps(node, "description", "control")) {
@@ -125,7 +139,7 @@ export function planSettings(source, { archive } = {}) {
   const React = reactNamespaces.top();
   if (!jsx) fail("React bindings not found");
   const imported = React ? null : planReact(ast, archive);
-  const Section = only(sections, "the settings section component (T3's Beta section: id, title, children)");
+  const Section = only(sections, "the settings section component (T3's Beta section)");
   // Other components may take the same props: those from the section's module, T3's settings layout, count first.
   const modules = importedFrom(ast);
   const ofLayout = (names) => {
@@ -147,7 +161,8 @@ export function planSettings(source, { archive } = {}) {
   };
 
   const childrenOf = (call) => getProperty(propsOf(call), "children").value;
-  const around = wrappers.filter(({ call, ancestors }) => !isBeta(call) && draws(childrenOf(call), ancestors, isBeta));
+  const holdsBeta = ({ call, ancestors }) => draws(childrenOf(call), ancestors, (c) => betas.has(c));
+  const around = wrappers.filter((element) => !betas.has(element.call) && holdsBeta(element));
   const site = only(innermost(around), "the Labs page around its settings section").call;
   const children = childrenOf(site);
   const ns = bindings.jsx;

@@ -61,8 +61,10 @@ export const SWITCHES = [
   },
 ];
 
-// The Labs page chunk: the route's chunk (it exports `component`) with the Beta section.
-export const isLabsChunk = (source) => /\bid:\s*[`"']beta[`"']/.test(source) && /\bas component\b/.test(source);
+// The Labs page chunk: the route's chunk (it exports `component`) with the Beta section, `id: "beta"` or
+// `subsection("beta")` (see isBeta in locate.mjs).
+export const isLabsChunk = (source) =>
+  /(?:\bid:\s*|\(\s*)[`"']beta[`"']/.test(source) && /\bas component\b/.test(source);
 
 // `built`: ids of the features already built for this archive (this one is built last).
 // `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and
