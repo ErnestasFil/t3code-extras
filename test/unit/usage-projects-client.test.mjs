@@ -25,7 +25,7 @@ beforeEach(() => {
 afterEach(() => delete globalThis.localStorage);
 
 function setup({ on = true } = {}) {
-  const { React, jsx, draw, textOf } = drawing();
+  const { React, jsx, draw, all, textOf } = drawing();
   let enabled = on;
   const flags = { isEnabled: () => enabled, subscribe: () => () => {}, turn: (value) => (enabled = value) };
   const usage = createTestClient();
@@ -48,7 +48,16 @@ function setup({ on = true } = {}) {
     return client.readSummary(get, server, { environmentId: "one", input: window });
   };
   const text = (component, data) => textOf(draw(jsx(component, data), (type) => Object.values(T3).includes(type)));
-  return { client, usage, page, flags, read, asked, text, refreshed: () => refreshed };
+  // The counts as they are inside T3's page, which gets `props`.
+  const drawCounts = (props) => {
+    const drawn = draw(jsx(client.Body, props), (type) => Object.values(T3).includes(type), client.Counts);
+    const values = all(drawn).filter(({ type }) => type === "dd");
+    return {
+      text: textOf(drawn).replace(/\s+/g, " ").trim(),
+      dimmed: values.map((value) => value.props.className.includes("t3x-up-kept")),
+    };
+  };
+  return { client, usage, page, flags, read, asked, text, drawCounts, refreshed: () => refreshed };
 }
 const warnings = (run) => {
   const { warn } = console;
@@ -177,6 +186,49 @@ test("a machine known to have no split is asked again quietly", () => {
   assert.equal(read(success(summary, true), null, other).value.t3xSplit.partial, true);
   assert.equal(read(success(summary), null, other).value.t3xSplit.partial, false);
   assert.equal(read(success(summary, true), null, other).value.t3xSplit.partial, false, "complete before");
+});
+
+test("the counts: a row that has its place before its numbers, and nothing when there are none", () => {
+  const { client, read, drawCounts, usage } = setup();
+  // T3's merge counts every bucket here.
+  usage.shared.countedBuckets = (all) => ({ counted: new Set(all.flatMap((e) => e.summary.buckets)) });
+  const own = success(summary);
+  const tokens = ({ totals: t }) =>
+    t.uncachedInputTokens + t.cachedInputTokens + t.cacheCreationTokens + t.outputTokens;
+  const merged = {
+    costUsd: summary.buckets.reduce((sum, b) => sum + b.costUsd, 0),
+    totalTokens: summary.buckets.reduce((sum, b) => sum + tokens(b), 0),
+  };
+  const draw = (marked, more = {}) =>
+    drawCounts({
+      merged,
+      shownWindow: { resolution: "day" },
+      days: ["2026-01-01", "2026-01-02"],
+      hours: ["2026-01-01T00:00:00.000Z"],
+      metric: "cost",
+      showingKept: false,
+      selectedEnvironments: [{ environmentId: "one", label: "one", summary: read(own, marked).value }],
+      hiddenProviders: new Set(),
+      ...more,
+    });
+  const waiting = { _tag: "Initial", waiting: true };
+  assert.deepEqual(draw(waiting), {
+    text: "Threads – Pull requests – Per thread – Per day –",
+    dimmed: [true, true, true, true],
+  });
+  assert.equal(draw(waiting, { shownWindow: { resolution: "hour" } }).text.endsWith("Per hour –"), true);
+  assert.equal(draw(waiting, { merged: { costUsd: 0, totalTokens: 0 } }).text, "", "no usage");
+
+  const answer = success(madeUpAnswer(summary));
+  const ready = draw(answer);
+  assert.match(ready.text, /^Threads \d+ Pull requests \d+ Per thread \S*\d\S* Per day \S*\d\S*$/);
+  assert.deepEqual(ready.dimmed, [false, false, false, false]);
+  // The last range's numbers, as `useSettled` keeps them on the page.
+  const environments = [{ environmentId: "one", label: "one", summary: read(own, answer).value }];
+  const window = {};
+  client.useSettled({ selectedEnvironments: environments, shown: { window, merged, environments } }, [window]);
+  assert.deepEqual(draw(answer, { showingKept: true }), { text: ready.text, dimmed: [true, true, true, true] });
+  assert.equal(draw(own, { merged: { ...merged } }).text, "", "no split");
 });
 
 // T3's page component around `useSettled`: hooks that keep their state from one draw to the next.

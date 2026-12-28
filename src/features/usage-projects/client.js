@@ -4,7 +4,7 @@
 // (kinds.js). It runs in the Usage chunk after the client of the feature "usage" (`page.usage.shared`),
 // whose chart lines and time ranges it uses.
 //
-// T3's page stays as it is: this adds counts under its account list, a switch to T3's chart, a list of
+// T3's page stays as it is: this adds a switch to T3's chart, counts under it, a list of
 // projects and a project menu in its header. With one project chosen, that project's own view is drawn in
 // place of T3's.
 export function createUsageProjectsClient(getPage, flags, split, kinds, picker) {
@@ -363,14 +363,40 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     bindings().jsx("button", { type: "button", className: "t3x-up-button", onClick, ...props, children: label });
 
   // "Threads 12" and so on, one under the other.
-  function countList(items, className = "") {
+  function countList(items) {
     const { jsx, jsxs } = bindings();
     return jsx("dl", {
-      className: `t3x-up-counts${className}`,
+      className: "t3x-up-counts",
       "data-t3code-extras": "usage-counts",
       children: items.map(([label, text]) =>
         jsxs("div", { children: [jsx("dt", { children: label }), jsx("dd", { children: text })] }, label),
       ),
+    });
+  }
+  // The same in one row, or two by two in a narrow column, as T3's Totals: there too only the values dim.
+  function countRow(items, isDimmed) {
+    const { jsx, jsxs } = bindings();
+    return jsx("div", {
+      className: "t3x-up-countrow",
+      "data-t3code-extras": "usage-counts",
+      children: jsx("dl", {
+        children: items.map(([label, text]) =>
+          jsxs(
+            "div",
+            {
+              className: "flex min-w-0 flex-col gap-0.5",
+              children: [
+                jsx("dt", { className: "text-xs text-muted-foreground", children: label }),
+                jsx("dd", {
+                  className: `text-base font-medium text-foreground tabular-nums${dimmed(isDimmed)}`,
+                  children: text,
+                }),
+              ],
+            },
+            label,
+          ),
+        ),
+      }),
     });
   }
   function averages({ threads, periods, hourly, metric, ...totals }) {
@@ -457,9 +483,16 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
 
   // ---------------------------------------------------------------- all projects
   // T3's own look for numbers of the last range.
-  const kept = ({ props }) => ` t3x-up-part${props.showingKept ? " t3x-up-kept" : ""}`;
+  const dimmed = (on) => ` t3x-up-part${on ? " t3x-up-kept" : ""}`;
+  const kept = ({ props }) => dimmed(props.showingKept);
   const Counts = inPage(({ data }) => {
-    const { analysis, props, hourly } = data;
+    const { analysis, props, hourly, status } = data;
+    // The row has its place before the first numbers are there, so that nothing below it moves then.
+    if (status === "loading" && isUsed(props.merged))
+      return countRow(
+        ["Threads", "Pull requests", "Per thread", hourly ? "Per hour" : "Per day"].map((label) => [label, "–"]),
+        true,
+      );
     if (!analysis || !isUsed(analysis) || analysis.threads === 0) return null;
     // Per thread: only what belongs to threads.
     const inThreads = analysis.projects.reduce(
@@ -469,14 +502,14 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     const { metric } = props;
     const [perThread] = averages({ ...inThreads, threads: analysis.threads, periods: 0, hourly, metric });
     const [, perPeriod] = averages({ ...analysis, periods: periodsOf(data), hourly, metric });
-    return countList(
+    return countRow(
       [
         ["Threads", format("count", analysis.threads)],
         ["Pull requests", format("count", analysis.pullRequests)],
         perThread,
         perPeriod,
       ],
-      kept(data),
+      props.showingKept,
     );
   });
   const periodsOf = ({ props, hourly }) => (hourly ? props.hours : props.days).length;
@@ -835,6 +868,10 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
 .t3x-up-counts>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid var(--border)}
 .t3x-up-counts dt{color:var(--muted-foreground)}
 .t3x-up-counts dd{margin:0;color:var(--foreground);font-variant-numeric:tabular-nums}
+.t3x-up-countrow{container-type:inline-size}
+.t3x-up-countrow dl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 24px;margin:0;padding:12px 0 4px}
+.t3x-up-countrow dd{margin:0}
+@container (max-width:460px){.t3x-up-countrow dl{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .t3x-up-project{margin:0;font-size:14px;font-weight:500;color:var(--foreground);overflow-wrap:anywhere}
 .t3x-up-charthead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;min-height:28px}
 .t3x-up-legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0;padding:0;list-style:none;font-size:12px;color:var(--foreground)}

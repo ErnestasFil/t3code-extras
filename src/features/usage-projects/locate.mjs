@@ -4,12 +4,12 @@
 //   body     the component of the page's content, the one given `merged`, `shownWindow`, `metric` and
 //            `selectedEnvironments`: ours is drawn instead, around it
 //   chart    the chart in it, the one given `daily`, `hourly`, `days` and `hours`: ours is drawn instead,
-//            with T3's or our lines. The title before it gets the switch
+//            with T3's or our lines. The title before it gets the switch, and the counts go right after it, at
+//            the end of their column
 //   shown    T3's hook in the page that says which numbers are on it, called with the chosen time range: ours
 //            is around it, so that a new range shows when all of its numbers are there
 //   list     the element with the chart's section and T3's Breakdown in its children: the projects go right
 //            after the Breakdown
-//   counts   the column before the chart's in that section: the counts go to its end
 //   header   the two groups of controls in the page's header (wide and narrow windows), both ending in the
 //            refresh button: the project menu goes first
 //   read     the read of a machine's usage: ours is called instead
@@ -17,12 +17,14 @@
 //   tooltip  (optional) the provider icon in the chart's tooltip, not drawn for our lines
 import {
   assignedValues,
+  containsString,
   getProperty,
   isIdentifier,
   isMember,
   isMethodCall,
   isModuleBinding,
   jsxCall,
+  jsxValues,
   moduleBindings,
   parseModule,
   propertyKey,
@@ -38,6 +40,7 @@ export const CLIENT = "__t3xProjects";
 const BODY_PROPS = ["merged", "shownWindow", "showingKept", "selectedEnvironments", "hiddenProviders", "metric"];
 const SHOWN_KEYS = ["merged", "environments", "selectedEnvironments", "shown", "isPartial", "refresh"];
 const CHART_PROPS = ["daily", "hourly", "days", "hours", "metric", "resolution"];
+const CHART_TITLES = ["Daily cost", "Hourly cost", "Daily processed tokens", "Hourly processed tokens"];
 
 export function planUsageProjects(source, { notes } = {}) {
   const ast = parseModule(source);
@@ -92,7 +95,27 @@ export function planUsageProjects(source, { notes } = {}) {
   replace(Body, `${CLIENT}.Body`);
 
   // ---- chart: in a column [title, chart], in a section [accounts, that column], in the page's list
-  const chart = only(drawnWith(CHART_PROPS).filter(inBody), "the chart in the page's content");
+  const isTitle = (value) =>
+    stringValue(value.arguments[0]) === "h2" && CHART_TITLES.some((title) => containsString(propsOf(value), title));
+  const underTitle = elements.filter(inBody).filter(({ call, ancestors }) => {
+    const array = ancestors.at(-2);
+    const above = array?.type === "ArrayExpression" ? array.elements[array.elements.indexOf(call) - 1] : null;
+    return jsxValues(above, ancestors).some(isTitle);
+  });
+  const chartCall = agree(
+    "the chart in the page's content",
+    {
+      "what it is given": drawnWith(CHART_PROPS)
+        .filter(inBody)
+        .map(({ call }) => call),
+      "the title before it": underTitle.map(({ call }) => call),
+    },
+    notes,
+  );
+  const chart = elements.find(({ call }) => call === chartCall);
+  // Ours gives it other lines, and draws it for one project too.
+  const unknown = CHART_PROPS.concat("providers").filter((key) => !getProperty(propsOf(chartCall), key));
+  if (unknown.length) throw new Error(`locate: the chart gets no ${unknown.join(", ")}`);
   const holderOf = (site) => {
     const array = site.ancestors.at(-2);
     const at = site.ancestors.findLastIndex((node, i) => i < site.ancestors.length - 1 && jsxCall(node));
@@ -106,13 +129,12 @@ export function planUsageProjects(source, { notes } = {}) {
   const list = holderOf(section);
   const before = (holder, node) => holder.array.elements[holder.array.elements.indexOf(node) - 1];
   const title = before(column, chart.call);
-  const accounts = before(section, column.call);
   if (!title) throw new Error("locate: the chart has no title before it");
-  if (!accounts) throw new Error("locate: the chart has nothing before it");
   const Chart = chart.call.arguments[0];
   replace(Chart, `${CLIENT}.Chart`);
   insert(title.start, `${J}(${CLIENT}.ChartHeader,{title:`);
   insert(title.end, "})");
+  insert(chartCall.end, `,${J}(${CLIENT}.Counts,{})`);
 
   // ---- list: after the section of the Breakdown in the page's list
   const inside = (test) =>
@@ -133,12 +155,6 @@ export function planUsageProjects(source, { notes } = {}) {
     notes,
   );
   insert(breakdown.end, `,${J}(${CLIENT}.ProjectList,{})`);
-
-  // ---- counts: the end of the accounts' column
-  const values = isIdentifier(accounts) ? assignedValues(accounts.name, chart.ancestors) : [accounts];
-  const columns = values.filter((value) => jsxCall(value) && childrenOf(value));
-  const accountColumn = childrenOf(only(columns, "the column of the accounts"));
-  insert(accountColumn.elements.at(-1).end, `,${J}(${CLIENT}.Counts,{})`);
 
   const pageFunction = body.ancestors.find((node) => node.type === "FunctionDeclaration");
   if (!pageFunction) throw new Error("locate: the page's content is not drawn by a component of the module");

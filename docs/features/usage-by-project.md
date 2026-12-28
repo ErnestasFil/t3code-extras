@@ -7,7 +7,7 @@ T3's own time range and Cost/Tokens buttons.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/usage-by-project-all-dark.png">
-  <img src="../images/usage-by-project-all-light.png" width="800" alt="The Usage page with the chart by project, and the list of projects after T3's Breakdown">
+  <img src="../images/usage-by-project-all-light.png" width="800" alt="The Usage page with the chart by project, the counts under it, and the list of projects after T3's Breakdown">
 </picture>
 
 _Made-up projects and numbers._
@@ -23,8 +23,8 @@ Settings → T3 Code Extras → Usage tab → **Usage by project**. It is on by 
 
 - T3's chart stays as it is. **By account** and **By project** above it change what its lines show.
 - By project, the chart has at most five lines. The rest is joined as **Other**; the list shows every project.
-- Under the account list: how many threads and pull requests, and the usage per thread and per day (per hour in a
-  short time range).
+- Right under the chart, in one row: how many threads and pull requests, and the usage per thread and per day (per hour
+  in a short time range). In a narrow window it is two by two.
 - **Projects**, at the end of the page, after T3's **Breakdown**: each one's share, amount, threads and pull requests.
   Click one to open it.
 

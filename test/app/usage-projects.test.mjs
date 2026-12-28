@@ -41,35 +41,54 @@ test("a future build with every identifier of the page renamed is still patched"
   assert.equal(plan.edits.length, planUsageProjects(page).edits.length);
 });
 
-test("each clue of T3's Breakdown and of the numbers on the page can go: the places stay", skipWithoutApp, () => {
-  const placed = (code) => {
-    const notes = [];
-    const { edits } = planUsageProjects(code, { notes });
-    return { at: edits.findIndex(({ text }) => text.includes(".ProjectList,")), notes, edits };
-  };
-  const all = placed(page);
-  // Same length, so the places can be compared.
-  const changes = {
-    "its heading": ["`Breakdown`", "`Breakdowm`"],
-    "the label of its switch": ["`Usage breakdown`", "`Usage breakdowm`"],
-    "its table": ["`table`", "`tablf`"],
-    "the chosen range it gets": [/\{days:([\w$]+),window:/, "{dayz:$1,window:"],
-  };
-  for (const [clue, [from, to]] of Object.entries(changes)) {
-    const changed = page.replaceAll(from instanceof RegExp ? new RegExp(from, "g") : from, to);
-    assert.notEqual(changed, page, clue);
-    const { at, notes, edits } = placed(changed);
-    assert.deepEqual([at, edits[at].start], [all.at, all.edits[all.at].start], clue);
-    assert.ok(
-      notes.some((note) => note.includes(`missing: ${clue}`)),
-      `${clue}: ${notes.join()}`,
-    );
-  }
-  // A name our code reads.
-  const without = page.replaceAll("shown:", "shewn:");
-  assert.notEqual(without, page);
-  assert.throws(() => planUsageProjects(without), /locate: the numbers on the page have no shown/);
-});
+test(
+  "each clue of the chart, T3's Breakdown and the numbers on the page can go: the places stay",
+  skipWithoutApp,
+  () => {
+    const placed = (code) => {
+      const notes = [];
+      const { edits } = planUsageProjects(code, { notes });
+      const startOf = (name) => edits.find(({ text }) => text.includes(`.${name},`)).start;
+      return { places: ["Counts", "ProjectList"].map(startOf), notes };
+    };
+    const all = placed(page);
+    // Same length, so the places can be compared.
+    const changes = {
+      "the title before it": [/`(Dail|Hourl)y (cost|processed tokens)`/, "`$1i $2`"],
+      "its heading": ["`Breakdown`", "`Breakdowm`"],
+      "the label of its switch": ["`Usage breakdown`", "`Usage breakdowm`"],
+      "its table": ["`table`", "`tablf`"],
+      "the chosen range it gets": [/\{days:([\w$]+),window:/, "{dayz:$1,window:"],
+    };
+    for (const [clue, [from, to]] of Object.entries(changes)) {
+      const changed = page.replaceAll(from instanceof RegExp ? new RegExp(from, "g") : from, to);
+      assert.notEqual(changed, page, clue);
+      const { places, notes } = placed(changed);
+      assert.deepEqual(places, all.places, clue);
+      assert.ok(
+        notes.some((note) => note.includes(`missing: ${clue}`)),
+        `${clue}: ${notes.join()}`,
+      );
+    }
+    // The counts go right after the chart, in its column.
+    const { edits } = planUsageProjects(page);
+    const counts = edits.find(({ text }) => text.includes(".Counts,")).start;
+    assert.match(page.slice(counts - 40, counts), /hour12:[\w$]+\}\)$/);
+    // A name our code reads or gives to the chart.
+    const other = page
+      .replaceAll("loadingProviders:", "loadingProviderz:")
+      .replaceAll("referenceTime:", "referenceTimf:");
+    assert.deepEqual(placed(other).places, all.places);
+    const [given] = page.match(/\{[^{}]*loadingProviders:[^{}]*referenceTime:[\w$]+\.untilTime[^{}]*\}/);
+    for (const name of ["providers", "hourly"]) {
+      const renamed = page.replace(given, given.replace(new RegExp(`\\b${name}:`), "other:"));
+      assert.throws(() => planUsageProjects(renamed), new RegExp(`locate: the chart gets no ${name}`));
+    }
+    const without = page.replaceAll("shown:", "shewn:");
+    assert.notEqual(without, page);
+    assert.throws(() => planUsageProjects(without), /locate: the numbers on the page have no shown/);
+  },
+);
 
 test("one renamed function of the server doesn't lose it", skipWithoutApp, () => {
   for (const name of ["UsageAggregator", "preAggregateFileRecords", "readDirectoryVolumeId"]) {

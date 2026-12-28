@@ -26,6 +26,25 @@ export function madeUpUsage({ marker, version }) {
     ["claude", "/Users/me/.claude_work/projects", "claude-sonnet-5-6", 1],
     ["codex", "/Users/me/.codex/sessions", "gpt-6.3-astra", 0.6],
   ];
+  // For `accounts: "many"`: seven accounts in three providers.
+  const MANY = [
+    ...SOURCES,
+    ["claude", "/Users/me/.claude_studio/projects", "claude-haiku-5-5", 0.4],
+    ["codex", "/Users/me/.codex_work/sessions", "gpt-6.3-astra", 0.3],
+    ["codex", "/Users/me/.codex_studio/sessions", "gpt-6.3-astra", 0.2],
+    ["opencode", "/Users/me/.local/share/opencode", "kimi-k3", 0.3],
+  ];
+  // Those accounts in T3's settings, by their folders.
+  const account = (driver, displayName, homePath) => ({ driver, displayName, enabled: true, config: { homePath } });
+  const providerInstances = {
+    claudeAgent: account("claudeAgent", "Personal", ""),
+    claude_work: account("claudeAgent", "Work", "~/.claude_work"),
+    claude_studio: account("claudeAgent", "Studio", "~/.claude_studio"),
+    codex: account("codex", "Personal", ""),
+    codex_work: account("codex", "Work", "~/.codex_work"),
+    codex_studio: account("codex", "Studio", "~/.codex_studio"),
+  };
+  const sourcesOf = ({ accounts }) => (accounts === "one" ? SOURCES.slice(0, 1) : accounts === "many" ? MANY : SOURCES);
   // The same numbers every time: a value between 0 and 1 for a text.
   const random = (text) => {
     let hash = 2166136261;
@@ -38,16 +57,18 @@ export function madeUpUsage({ marker, version }) {
   // What T3's server answers a request with, and the split for a marked one. `more`: usage that came since.
   function answer(machine, input, { isMarked = false, more = 0, part = 1 } = {}) {
     const hourly = input.resolution === "hour";
+    const known = sourcesOf(machine);
     const first = Math.max(Date.parse(input.sinceDay), Date.now() - 140 * DAY);
     const from = hourly ? Date.parse(input.sinceTime) : Date.parse(dayOf(first));
     const to = hourly ? Date.parse(input.untilTime) : Date.parse(input.untilDay) + 1;
     const buckets = [];
     const rows = [];
-    for (let time = Math.floor(from / HOUR) * HOUR; time < to; time += hourly ? HOUR : DAY)
-      for (const [provider, sourcePath, model, weight] of SOURCES) {
-        const stamp = new Date(time).toISOString();
+    for (let time = from; time < to; time += hourly ? HOUR : DAY)
+      for (const [provider, sourcePath, model, weight] of known) {
+        const stamp = new Date(time).toISOString(); // T3's hours start at the minute of the range's start
+        const seed = new Date(Math.floor(time / HOUR) * HOUR).toISOString();
         const pieces = PROJECTS.flatMap(([title, size], project) => {
-          const value = random(`${machine.id}${stamp}${model}${title}`);
+          const value = random(`${machine.id}${seed}${model}${title}`);
           const peak = value > 0.85 ? 4 : value > 0.35 ? 1 : 0;
           const cost = (Math.round(value * size * weight * peak * 100) / 100 / (hourly ? 6 : 1)) * (machine.size ?? 1);
           return cost > 0 ? [[firstThread[project] + (Math.floor(value * 1e4) % THREADS[project]), cost * part]] : [];
@@ -84,7 +105,7 @@ export function madeUpUsage({ marker, version }) {
           },
         });
       }
-    const sources = SOURCES.map(([provider, resolvedHomePath], at) => ({
+    const sources = known.map(([provider, resolvedHomePath], at) => ({
       fingerprint: { hostId: machine.id, provider, resolvedHomePath, volumeId: "v1" },
       status: "ok",
       scannedFiles: 1,
@@ -107,8 +128,8 @@ export function madeUpUsage({ marker, version }) {
         projects: PROJECTS.map(([title], at) => [`project-${at}`, title, title === "Garden Log"]),
         threads,
         rows,
-        sources: SOURCES.map(([provider, folder]) => [provider, folder]),
-        sessions: [...threads.map((_, at) => [at, at % SOURCES.length, 1 + (at % 3)]), [-1, 0, 6]],
+        sources: known.map(([provider, folder]) => [provider, folder]),
+        sessions: [...threads.map((_, at) => [at, at % known.length, 1 + (at % 3)]), [-1, 0, 6]],
       });
       sources.push({ fingerprint: { hostId: marker }, message });
     }
@@ -128,6 +149,7 @@ export function madeUpUsage({ marker, version }) {
   // ---------------------------------------------------------------- T3's stores
   // Per machine: when T3's own answer comes (`own`, ms), a first one before it that isn't complete
   // (`early`), when the marked one comes (`marked`), and `split`: "ready", "unsupported" or "failed".
+  // `accounts`: "one" or "many" instead of the usual three.
   const MACHINE = { id: "one", label: "Studio Mac", own: 20, marked: 20, early: null, split: "ready" };
   let machines = [MACHINE];
   const entries = new Map(); // a request -> what the page's store of it holds, as T3 keeps it for a while
@@ -201,6 +223,11 @@ export function madeUpUsage({ marker, version }) {
     sessions(real, make) {
       const atom = make(() => success(session));
       return Object.assign(Object.create(real), { sessionStateAtom: () => atom });
+    },
+    // Around the hook that reads T3's settings.
+    settings: (useSettings) => (select) => {
+      const own = useSettings(select);
+      return machines.some(({ accounts }) => accounts === "many") ? select({ providerInstances }) : own;
     },
     // In place of the start of T3's app.
     root(ReactDOM, element) {
@@ -286,7 +313,7 @@ export function madeUpUsage({ marker, version }) {
         legend: text(".t3x-up-legend"),
         lines: lines ? `${lines.length}:${Math.floor(random(lines) * 1e6)}` : "none",
         counts: text('[data-t3code-extras="usage-counts"]'),
-        countsOpacity: of(document.querySelector('[data-t3code-extras="usage-counts"]'), opacity),
+        countsOpacity: of(document.querySelector('[data-t3code-extras="usage-counts"] dd'), opacity),
         list: of(list, (l) => l.innerText.replace(/\s+/g, " ")),
         listOpacity: of(list, opacity),
         listHeight: of(projects, (s) => Math.round(s.getBoundingClientRect().height)),
