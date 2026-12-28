@@ -20,7 +20,7 @@ import { createReviewViews } from "../../src/features/review-reminders/views.js"
 
 const jsx = (type, props, key) => ({ type, props, key });
 const H = { jsx, jsxs: jsx };
-const STATES = { working: "working", done: "done", needs: "needs you", failed: "failed" };
+const STATES = { working: "working", done: "done", needs: "needs you", failed: "failed", again: "requested again" };
 
 // A client whose React only records who subscribed. T3's status is what the made-up thread says.
 function makeClient(page = {}) {
@@ -99,6 +99,106 @@ test("thread state: a failure counts until the next turn, also after a visit", (
     assert.equal(client.internals.threadStateOf(visited).state, "failed");
     assert.equal(asked[0].lastVisitedAt, undefined);
     assert.equal(visited.lastVisitedAt, "2026-12-01T10:00:00Z", "T3's thread isn't changed");
+  }));
+
+// Pull request 418 with these requests for the user, as hours after its first one.
+const HOUR = 3600e3;
+function askedAt(...hours) {
+  const answer = fakeAnswer();
+  const pr = answer.byRepo[REPO].requests.find((p) => p.number === 418);
+  const [first] = pr.events;
+  const at = (n) => new Date(Date.parse(first.at) + n * HOUR).toISOString();
+  pr.events = hours.map((n) => ({ ...first, at: at(n) }));
+  return { answer, pr, at };
+}
+
+test("thread state: the review asked for again after the last turn started, until a new turn", () =>
+  withPage(() => {
+    const client = makeClient();
+    const { answer, at } = askedAt(0, 2);
+    client.internals.setState({ answer });
+    const text = (status, run, times) => {
+      client.sync([thread(status, run, { latestRun: { status: run, ...times } })]);
+      return said(rowOf(client.internals.Reviews(fakeSidebar()), 418));
+    };
+    const old = { startedAt: at(1), completedAt: at(1.5) };
+    // Results of the turn before the request, also when it finished after it.
+    for (const [status, run] of [
+      ["ready", "completed"],
+      ["ready", "failed"],
+      ["failed", "failed"],
+      ["limited", "failed"],
+      ["ready", "interrupted"],
+      ["ready", "cancelled"],
+    ])
+      for (const times of [old, { ...old, completedAt: at(3) }, { startedAt: null, requestedAt: at(1) }])
+        assert.match(text(status, run, times), / · review requested again$/, `${status}, last run ${run}`);
+    // What is going on now always shows, whenever its turn started.
+    assert.match(text("working", "running", old), /thread working$/);
+    assert.match(text("waiting", "completed", old), /thread working$/);
+    assert.match(text("input", "running", old), /thread needs you$/);
+    assert.match(text("action", "completed", old), /thread needs you$/);
+    assert.match(text("offline", "running", old), / · thread$/);
+    // A message in the thread: working, then the new turn's own result.
+    assert.match(text("working", "queued", { requestedAt: at(3), startedAt: null }), /thread working$/);
+    assert.match(text("ready", "completed", { startedAt: at(3) }), /thread done$/);
+    assert.match(text("failed", "failed", { startedAt: at(3) }), /thread failed$/);
+    // Without the turn's time nothing changes.
+    assert.match(text("ready", "completed", {}), /thread done$/);
+  }));
+
+test("thread state: a first request, or ready for review, after the last turn isn't called again", () =>
+  withPage(() => {
+    const client = makeClient();
+    const show = ({ answer, at }) => {
+      client.internals.setState({ answer });
+      client.sync([thread("ready", "completed", { latestRun: { status: "completed", startedAt: at(1) } })]);
+      const row = said(rowOf(client.internals.Reviews(fakeSidebar()), 418));
+      const model = client.internals.build(
+        answer,
+        client.internals.latest.projects,
+        client.internals.latest.threads,
+        client.internals.settings.get(),
+        client.internals.getLocal(),
+        Date.now(),
+      );
+      const entry = model.items.find((e) => e.pr.number === 418);
+      return [row, client.internals.hoverLines(entry, model.schedule, Date.now()).at(-1), entry, model];
+    };
+    const [againRow, again, entry, model] = show(askedAt(0, 2));
+    assert.match(againRow, /requested again$/);
+    assert.deepEqual(again, { state: "again", tone: "info", text: "Requested again after this thread's last turn" });
+    // My PRs has the thread's own result, whatever was requested.
+    assert.equal(
+      client.internals.mineHoverLines({ pr: entry.pr, thread: entry.thread, status: {} }, model.viewer, 0).at(-1).state,
+      "done",
+    );
+    const [firstRow, first] = show(askedAt(2));
+    assert.match(firstRow, / · thread$/);
+    assert.equal(first.text, "The review was requested after this thread's last turn");
+    const marked = askedAt(0);
+    marked.pr.events.push({ type: "ready", at: marked.at(2) });
+    const [readyRow, ready] = show(marked);
+    assert.match(readyRow, / · thread$/);
+    assert.equal(ready.text, "Marked ready for review after this thread's last turn");
+    // The request isn't in the history GitHub sent: as before.
+    assert.match(show(askedAt())[0], /thread done$/);
+  }));
+
+test("thread state: requested again changes nothing but the mark; the row opens its thread", () =>
+  withPage(() => {
+    const navigations = [];
+    const client = makeClient({ useRouter: () => ({ navigate: (to) => void navigations.push(to) }) });
+    const { answer, at } = askedAt(0, 2);
+    client.internals.setState({ answer });
+    const draw = (startedAt) => {
+      client.sync([thread("ready", "completed", { latestRun: { status: "completed", startedAt } })]);
+      return client.internals.Reviews(fakeSidebar());
+    };
+    const [again, done] = [draw(at(1)), draw(at(3))];
+    assert.equal(said(again).replace("review requested again", "thread done"), said(done));
+    rowOf(again, 418).props.onClick({});
+    assert.equal(navigations.at(-1).params.threadId, fakeSidebar().threads[0].id);
   }));
 
 test("thread state: a T3 build without its status, or without its fields, leaves the plain thread mark", () =>
@@ -268,8 +368,8 @@ test("views: every state in every row style, as text and an icon, outside the pa
       assert.ok(!cut.some((e) => elements(e).includes(ends[0])), what);
       assert.doesNotMatch(cut.map(said).join(), /working|done|needs you|failed$|thread/, what);
       if (word === "thread") continue;
-      // Not by color alone, and read out as the thread's.
-      assert.match(said(ends[0]), /thread /, what);
+      // Not by color alone, and read out as the thread's (or, asked for again, the review's).
+      assert.match(said(ends[0]), threadState === "again" ? /review / : /thread /, what);
       const icons = elements(ends[0]).filter((e) => e.type === "svg" || e.props.className === "t3x-rr-spin");
       assert.equal(icons.length, 1, what);
       assert.equal(icons[0].props["aria-hidden"], true, what);

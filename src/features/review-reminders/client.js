@@ -404,7 +404,16 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     interrupted: [null, "The last turn was stopped"],
     cancelled: [null, "The last turn was stopped"],
   };
-  function threadStateOf(thread) {
+  // A result from before the review was asked for says nothing about what is asked now, so it gives
+  // way to that. `askedSince` (rules.js, for the row's pull request and reviewer) tells for the time the
+  // last turn started; My PRs has none. Working and needs you are about now: they always stay.
+  const ASKED_NOTES = {
+    again: ["again", "Requested again after this thread's last turn"],
+    requested: [null, "The review was requested after this thread's last turn"],
+    ready: [null, "Marked ready for review after this thread's last turn"],
+  };
+  const RESULTS = [...Object.values(RUN_NOTES), THREAD_NOTES.limited];
+  function threadStateOf(thread, askedSince = null) {
     let status = null;
     try {
       status = thread ? bindings().threadStatus?.({ ...thread, lastVisitedAt: undefined }) : null;
@@ -418,7 +427,10 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           ? [null, "Nothing has run in it yet"]
           : known(RUN_NOTES, thread.latestRun?.status)
         : known(THREAD_NOTES, status);
-    return { state: found?.[0] ?? null, note: found?.[1] ?? null };
+    const run = thread?.latestRun;
+    const asked = RESULTS.includes(found) ? askedSince?.(run?.startedAt ?? run?.requestedAt) : null;
+    const [state, note] = ASKED_NOTES[asked] ?? found ?? [];
+    return { state: state ?? null, note: note ?? null };
   }
 
   // The working hours: set in Labs, else Worky's VS Code settings when there are any, else the default.
@@ -521,6 +533,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
           item,
           start,
           thread: findThread(pr, group, threads, rootByProject, answer.branches, store.made),
+          askedSince: (at) => rules.askedSince(pr, direct ? viewer : null, at),
           group,
         };
         (direct ? group.items : group.team).push(entry);
@@ -1666,7 +1679,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       teams: (pr.requestedTeams ?? []).map((t) => `@${t}`).join(", ") || "team",
       author: pr.author,
       thread: Boolean(entry.thread),
-      threadState: threadStateOf(entry.thread).state,
+      threadState: threadStateOf(entry.thread, entry.askedSince).state,
       fraction: c?.fraction ?? 0,
       due: c?.due ? rules.dueText(c.due, now, s.timeZone) : "",
       dueSub: !c?.due ? "" : c.overdueMinutes > 0 ? `${timer.short.slice(1)} ago` : `in ${timer.short}`,
@@ -1712,9 +1725,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   }
 
   // The thread's name and, in words, what the row's mark means.
-  function threadLines({ thread, pr }) {
+  function threadLines({ thread, pr, askedSince }) {
     const title = thread ? thread.title || "untitled" : "none yet: click for a new one";
-    const { state, note } = isPending(pr) ? {} : threadStateOf(thread);
+    const { state, note } = isPending(pr) ? {} : threadStateOf(thread, askedSince);
     return [
       { parts: [["Thread", ` ${title}`]] },
       ...(note ? [{ state, tone: views.THREAD_STATES[state]?.tone, text: note }] : []),

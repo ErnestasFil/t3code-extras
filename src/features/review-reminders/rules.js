@@ -365,6 +365,23 @@ export function createReviewRules() {
     return ready !== null && ready > start ? ready : start;
   }
 
+  // What asked for the review after `at` (when a thread's last turn started), or null when nothing
+  // did or it isn't known: "again" (the same reviewer had been asked before `at` too), "requested"
+  // (they had not) or "ready" (the pull request was only marked ready for review since).
+  // `login`: the reviewer. Without one it's a team's request, which can be told only when a single
+  // team is asked: with more, the events don't say which one is the user's.
+  function askedSince(pr, login, at) {
+    const since = timeOf(at);
+    if (since === null) return null;
+    const teams = pr.requestedTeams ?? [];
+    const asks = (event) => (login ? sameLogin(event.login, login) : teams.length === 1 && event.team === teams[0]);
+    const times = (type, wanted = () => true) =>
+      (pr.events ?? []).flatMap((e) => (e.type === type && wanted(e) ? (timeOf(e.at) ?? []) : []));
+    const requests = times("requested", asks);
+    if (requests.some((t) => t > since)) return requests.some((t) => t <= since) ? "again" : "requested";
+    return times("ready").some((t) => t > since) ? "ready" : null;
+  }
+
   // { start, due, leftMinutes, overdueMinutes, fraction } for a review limit of `hours`.
   function countdown(s, start, hours, now) {
     const limit = hours * 60;
@@ -629,6 +646,7 @@ export function createReviewRules() {
     reviewConfig,
     limitFor,
     requestStart,
+    askedSince,
     countdown,
     duration,
     shortClock,

@@ -828,6 +828,22 @@ export async function selfTestReviews(patchedSource, plan) {
         live.sync([{ ...thread, ...fields }]);
         assert.match(rowText(), text, JSON.stringify(fields));
       }
+      // Asked for the review again since: the last turn's result is about old code, until a new turn.
+      const answer = fakeAnswer(now);
+      const pr = answer.byRepo[REPO].requests.find((p) => p.number === 418);
+      const [first] = pr.events;
+      const hours = (n) => iso(Date.parse(first.at) + n * 3600e3);
+      pr.events = [first, { ...first, at: hours(2) }];
+      live.internals.setState({ answer });
+      for (const [status, startedAt, text] of [
+        ["ready", hours(1), /requested again/],
+        ["working", hours(3), /working/],
+        ["ready", hours(3), /done/],
+      ]) {
+        const latestRun = { status: status === "ready" ? "completed" : "running", startedAt };
+        live.sync([{ ...thread, madeUpStatus: status, latestRun }]);
+        assert.match(rowText(), text, `requested again, ${status}`);
+      }
       report.push(`thread state: T3's own status${plan.live ? ", live" : ""}`);
     }
 
