@@ -6,6 +6,9 @@
 
 - T3 Code's interface is JavaScript inside the app (`app.asar`). T3 Code Extras finds the right places in it by
   structure, not by names (those change every build), adds the extras and writes the archive back.
+- Settings and Reviews look for each place by several independent clues, so one renamed part of T3 Code doesn't take
+  them away. When a clue is gone but the place is certain, `plan` says so in one line (`clues: … found by 2 of 3
+clues; missing: …`). When clues point at different places, nothing is guessed: the feature is skipped.
 - Each feature checks itself on the patched code first. If a T3 Code build changed too much, that feature is
   skipped and T3 Code keeps working without it.
 - The app's integrity check is updated along with the patch, so macOS keeps opening it.

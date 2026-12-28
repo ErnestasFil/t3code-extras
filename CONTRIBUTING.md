@@ -64,6 +64,33 @@ pattern of the existing features (`src/features/*/locate.mjs`, `selftest.mjs`, `
   and throw a `locate: …` error otherwise (none, or more than one).
   Don't spell out the exact shape around it: `src/features/lookups.mjs` finds an element however T3 wraps, orders or
   shows it, and still takes it only when exactly one fits.
+- **By several clues.** A place the feature can't do without must not hang on one name or text of T3's. Look it up by
+  two or three clues of a different kind and let `agree` (`src/features/lookups.mjs`) decide; `findChunkByClues`
+  (`src/features/assets.mjs`) does the same for the file:
+
+  ```js
+  const list = agree(
+    "the settings sidebar's items", // what it is, for the messages
+    {
+      "data-settings-section": callsMarkedSo, // each clue in words: every place it finds
+      "a list of paths": callsOnPaths,
+    },
+    notes, // from the build context: lines for the report
+  );
+  ```
+
+  - Good second clues: the address of the route and the chunk it loads, what the component draws, a set of props of
+    which most must be there (`hasMost`), how a hook's result is used. Another text next to the first is not: it goes
+    in the same T3 change.
+  - Each clue must be right by itself, as it may be the last one left. One that can't tell two places apart returns
+    both. Check every clue on the T3 builds you have: alone, it finds the right place or that place among others.
+  - Clues that agree on one place win. A clue that finds nothing has no say, and `plan` shows
+    `clues: … found by 2 of 3 clues; missing: …`: time to replace it. Clues that name different places skip the feature;
+    there is no vote.
+  - A name our code itself uses (a prop we pass, a field we read) is no clue: when T3 renames it, finding the place
+    doesn't help. Use a part of our own instead, or skip.
+  - Unit-test each clue: change it in the made-up chunk and check that the same place is found.
+
 - **Self-tested.** `selftest.mjs` runs the patched code (with stand-ins for React and T3's stores) before anything
   is written. `apply` writes nothing for a feature whose self-test fails.
 - **Skips gracefully.** When a T3 build changed and the site can't be found, the feature is skipped, the other

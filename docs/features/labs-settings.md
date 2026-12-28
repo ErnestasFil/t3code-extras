@@ -56,6 +56,9 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 `status` command then lists `settings-nav` as `skipped` and says why (see
 [Troubleshooting](../../README.md#troubleshooting)). T3's own settings pages keep working either way.
 
+If only T3's settings row or its switch can't be found, the extras settings draw plain ones of their own instead. The
+settings work the same, and `plan` says which one is `our own`.
+
 ## The switches
 
 | Switch                        | Default | Tab                     | Details                                                                         |

@@ -1,17 +1,23 @@
 // Finds where "Review reminders" goes (see src/ast.mjs for the approach). Two files are patched.
 //
 // T3 Code's main web chunk, the one with the sidebar (planReviewReminders):
-//   site        the sidebar's scroll area: the element with a `fixedHeader` prop whose header draws
-//               the search field (the element with JSX props searchInputRef + onNewThread), at any
-//               depth and next to anything else (see drawnElements in ../lookups.mjs). Its
-//               `children` (the thread list) become a fragment of our section and them, so the
-//               section sits under Search and above the threads, and scrolls with them.
-//   projects    the sidebar component's project list: `{ projects: x } = useSidebarProjects(...)`
-//   threads     the sidebar's threads: the `threads` value passed with `activeThreads`
+// (what is not optional is looked up by several clues, see `agree` in ../lookups.mjs)
+//   site        the sidebar's scroll area: the element with the search field (T3's component with
+//               searchInputRef, onNewThread, searchQuery, ...) in one of its props, at any depth and next to
+//               anything else (see drawnElements in ../lookups.mjs); the element with a `fixedHeader`; the
+//               element of the component that draws data-sidebar="content". Its `children` (the thread
+//               list) become a fragment of our section and them, so the section sits under Search and above
+//               the threads, and scrolls with them.
+//   projects    the sidebar component's project list: `{ projects: x } = useSidebarProjects(...)`, and the
+//               list that turns "new thread" off in the search field when it is empty
+//   threads     the sidebar's threads: the `threads` value passed with `activeThreads`, and the one
+//               passed with `scopedProjectKeys` or `serverConfigs`
 //   useNewThread  the hook whose result has `handleNewThread` (T3's "new thread" for a project,
-//               which takes { branch, worktreePath, envMode } and opens a draft thread)
-//   useRouter   the hook whose result is used as x.navigate({ to: "/..." }) or x.state.location (T3's
-//               compiler moves many of the former into functions that get x passed)
+//               which takes { branch, worktreePath, envMode } and opens a draft thread), in the
+//               sidebar and in the rest of the chunk
+//   useRouter   the hook whose result is used as x.navigate({ to: "/..." }), as x.state.location (T3's
+//               compiler moves many of the former into functions that get x passed), and as
+//               x.latestLocation or x.buildLocation(...)
 //   draftStore  (optional) the composer draft store: X.getState().getComposerDraft(...)
 //   toasts      (optional) T3's toast manager: X.add({ type, title, ... }) / X.add(f({ ... }))
 //   mutation    (optional) T3's environment mutations: the factory F, its registry R and its tags T
@@ -50,7 +56,8 @@
 //
 // T3 Code's desktop main process, main.cjs (planReviewService): the handler passed to
 // `protocol.handle(scheme, handler)` (or the update service's wrapper of it) is wrapped once more,
-// so the sidebar's requests reach the review service (service.js).
+// so the sidebar's requests reach the review service (service.js). It is also the `handle` whose scheme
+// is given to `unhandle` later.
 //
 // Every binding must be a module-level name: the client is created at module level.
 // Throws "locate: ..." when something can't be found; the feature is then skipped.
@@ -70,7 +77,7 @@ import {
   stringValue,
   walk,
 } from "../../ast.mjs";
-import { draws, hasProps, only } from "../lookups.mjs";
+import { agree, draws, hasMost, hasProps, only, propsOf } from "../lookups.mjs";
 
 export const CLIENT = "__t3xReviews";
 export const SERVICE = "__t3xReviewService";
@@ -121,7 +128,19 @@ const fromCalls = (fn, key) =>
     .map(({ name, init }) => ({ name, call: isIdentifier(init) ? initOf(fn, init.name) : init }))
     .filter(({ call }) => call?.type === "CallExpression");
 
-export function planReviewReminders(source) {
+// T3's search field at the top of the sidebar, whichever of its props T3 renamed.
+const SEARCH_PROPS = [
+  "searchInputRef",
+  "onNewThread",
+  "searchQuery",
+  "onSearchQueryChange",
+  "onClearSearch",
+  "isSearching",
+];
+const isSearchField = (call) => hasProps(call, "searchInputRef", "onNewThread") || hasMost(propsOf(call), SEARCH_PROPS);
+
+// `notes`: see `agree` in ../lookups.mjs.
+export function planReviewReminders(source, { notes } = {}) {
   const ast = parseModule(source);
   const moduleNames = moduleBindings(ast);
   const moduleLevel = (node, ancestors) => isIdentifier(node) && isModuleBinding(node.name, ancestors, moduleNames);
@@ -129,7 +148,6 @@ export function planReviewReminders(source) {
   const jsxNamespaces = new Tally();
   const reactNamespaces = new Tally();
   const domNamespaces = new Tally();
-  const routers = new Set();
   const draftStores = new Tally();
   const toastAdds = new Tally();
   const toastOthers = new Set();
@@ -141,13 +159,19 @@ export function planReviewReminders(source) {
   const threadCommands = new Tally();
   const statuses = new Set();
   const modelDefaults = [];
-  const sites = [];
+  // The places by clue (see `agree`): the router hook, the new-thread hook, the sidebar's scroll area.
+  const routersBy = { navigate: new Set(), location: new Set(), methods: new Set() };
+  const threadHooks = new Set();
+  const searchFields = [];
+  const withFixedHeader = [];
+  // Components drawing <div data-sidebar="content">, by name.
+  const contentComponents = new Set();
 
-  // `x = Y()` for a local x: Y is the router hook.
-  const addRouter = (x, ancestors) => {
-    for (const init of assignedValues(x.name, ancestors))
-      if (init.type === "CallExpression" && init.arguments.length === 0 && moduleLevel(init.callee, ancestors))
-        routers.add(init.callee.name);
+  // Y of `x = Y()` for a local x, or of `Y()` itself: a hook without arguments.
+  const addHook = (hooksFound, x, ancestors) => {
+    for (const init of isIdentifier(x) ? assignedValues(x.name, ancestors) : [x])
+      if (init?.type === "CallExpression" && init.arguments.length === 0 && moduleLevel(init.callee, ancestors))
+        hooksFound.add(init.callee.name);
   };
 
   walk.fullAncestor(ast, (node, _state, ancestors) => {
@@ -158,10 +182,21 @@ export function planReviewReminders(source) {
         reactNamespaces.add(node.object.name);
       if (name === "createPortal" && atModuleLevel(node.object.name)) domNamespaces.add(node.object.name);
       // x.state.location with x = Y()
-      if (name === "state" && isMember(ancestors.at(-2), "location")) addRouter(node.object, ancestors);
+      if (name === "state" && isMember(ancestors.at(-2), "location"))
+        addHook(routersBy.location, node.object, ancestors);
+      // x.latestLocation, x.buildLocation(...): only a router has them
+      if (name === "latestLocation" || name === "buildLocation") addHook(routersBy.methods, node.object, ancestors);
+      if (name === "handleNewThread") addHook(threadHooks, node.object, ancestors);
       if ((name === "update" || name === "close") && atModuleLevel(node.object.name)) toastOthers.add(node.object.name);
       return;
     }
+    // { handleNewThread: G } = r2(), or = ge with ge = r2()
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "ObjectPattern" &&
+      node.id.properties.some((p) => propertyKey(p) === "handleNewThread")
+    )
+      addHook(threadHooks, node.init, ancestors);
     if (node.type === "ObjectExpression") {
       // { label: "environment-data:...", tag: T.name, ... } passed to a mutation/query factory.
       const label = stringValue(getProperty(node, "label")?.value);
@@ -212,7 +247,7 @@ export function planReviewReminders(source) {
       isIdentifier(callee.object) &&
       stringValue(getProperty(node.arguments[0], "to")?.value)?.startsWith("/")
     )
-      addRouter(callee.object, ancestors);
+      addHook(routersBy.navigate, callee.object, ancestors);
     // X.add({ type, title }) or X.add(f({ type, title }))
     if (isMember(callee, "add") && moduleLevel(callee.object, ancestors)) {
       let arg = node.arguments[0];
@@ -253,52 +288,128 @@ export function planReviewReminders(source) {
     if (jsx.fn === "jsx") jsxNamespaces.add(jsx.ns);
     const [type, props] = node.arguments;
     if (hasProps(node, "project", "fallbackProjects") && moduleLevel(type, ancestors)) icons.add(type.name);
-    const fixedHeader = getProperty(props, "fixedHeader")?.value;
-    const children = getProperty(props, "children");
-    if (
-      fixedHeader &&
-      children &&
-      draws(fixedHeader, ancestors, (call) => hasProps(call, "searchInputRef", "onNewThread"))
-    )
-      sites.push({ call: node, children, ancestors: [...ancestors] });
+    const element = { call: node, ancestors: [...ancestors] };
+    if (hasProps(node, "fixedHeader", "children")) withFixedHeader.push(element);
+    if (isSearchField(node)) searchFields.push(element);
+    if (stringValue(getProperty(props, "data-sidebar")?.value) === "content") {
+      const at = ancestors.findIndex(isFunction);
+      const name = ancestors[at]?.id?.name ?? ancestors.slice(0, Math.max(at, 0)).findLast((n) => n.id)?.id.name;
+      if (name) contentComponents.add(name);
+    }
   });
 
   const bindings = { jsx: jsxNamespaces.top(), React: reactNamespaces.top() };
   if (!bindings.jsx || !bindings.React) fail("React bindings not found");
-  const site = only(sites, "the sidebar's scroll area under its search field");
+  // The scroll area's `children` are the thread list; the search field is in another of its props.
+  const holdsSearch = (key) => (element) =>
+    draws(getProperty(propsOf(element.call), key)?.value, element.ancestors, isSearchField);
+  const withSearchAbove = [];
+  const contentAreas = [];
+  // Only the components with a search field are looked through: this is T3's largest chunk.
+  const around = new Set(searchFields.map(({ ancestors }) => ancestors.findLast(isFunction)).filter(Boolean));
+  const within = searchFields.flatMap(({ ancestors }) => {
+    const fn = ancestors.findLast(isFunction);
+    if (!around.delete(fn)) return [];
+    const outside = ancestors.slice(0, ancestors.indexOf(fn));
+    const elements = [];
+    walk.fullAncestor(fn, (node, _state, inside) => {
+      if (jsxCall(node) && hasProps(node, "children"))
+        elements.push({ call: node, ancestors: [...outside, ...inside] });
+    });
+    return elements;
+  });
+  for (const element of within) {
+    if (holdsSearch("children")(element)) continue;
+    const [type, props] = element.call.arguments;
+    const slots = (props.properties ?? []).map(propertyKey).filter((key) => key && !/^(children$|on[A-Z])/.test(key));
+    if (slots.some((key) => holdsSearch(key)(element))) withSearchAbove.push(element);
+    if (moduleLevel(type, element.ancestors) && contentComponents.has(type.name)) contentAreas.push(element);
+  }
+  const elements = [...within, ...withFixedHeader];
+  const callsOf = (list) => list.map(({ call }) => call);
+  const siteCall = agree(
+    "the sidebar's scroll area under its search field",
+    {
+      "the search field in one of its props": callsOf(withSearchAbove),
+      "its fixedHeader": callsOf(withFixedHeader.filter((element) => !holdsSearch("children")(element))),
+      "the sidebar's content area": callsOf(contentAreas),
+    },
+    notes,
+  );
+  const site = elements.find(({ call }) => call === siteCall);
+  site.children = getProperty(propsOf(siteCall), "children");
   const component = site.ancestors.findLast(isFunction);
   if (!component) fail("the sidebar is not inside a component");
   // Names used where the section is inserted must be locals in scope there (not module-level names).
   const local = (name) => Boolean(name) && isShadowed(name, [...site.ancestors, site.call]);
 
-  const projects = only(
-    fromCalls(component, "projects")
-      .map(({ name }) => name)
-      .filter(local),
-    "the sidebar's project list ({ projects } = ...)",
+  // x of `x.length === 0`, directly or through a local
+  const emptyList = (node) =>
+    node?.type === "BinaryExpression" &&
+    node.operator.startsWith("==") &&
+    isMember(node.left, "length") &&
+    isIdentifier(node.left.object) &&
+    node.right.value === 0
+      ? [node.left.object.name]
+      : [];
+  const projects = agree(
+    "the sidebar's project list",
+    {
+      "{ projects } from a hook": fromCalls(component, "projects")
+        .map(({ name }) => name)
+        .filter(local),
+      "no new thread without a project": searchFields
+        .filter(({ ancestors }) => ancestors.includes(component))
+        .flatMap(({ call, ancestors }) => {
+          const value = getProperty(propsOf(call), "newThreadDisabled")?.value;
+          return (isIdentifier(value) ? assignedValues(value.name, ancestors) : [value]).flatMap(emptyList);
+        })
+        .filter(local),
+    },
+    notes,
   );
 
-  const threadLists = new Set();
+  const threadLists = { active: new Set(), scoped: new Set() };
   walk.recursive(component.body, null, {
     Function() {},
     ObjectExpression(node, state, visit) {
       const value = getProperty(node, "threads")?.value;
-      if (isIdentifier(value) && getProperty(node, "activeThreads") && local(value.name)) threadLists.add(value.name);
+      if (isIdentifier(value) && local(value.name)) {
+        if (getProperty(node, "activeThreads")) threadLists.active.add(value.name);
+        if (getProperty(node, "scopedProjectKeys") || getProperty(node, "serverConfigs"))
+          threadLists.scoped.add(value.name);
+      }
       for (const p of node.properties) if (p.type === "Property") visit(p.value, state);
     },
   });
-  const threads = only(threadLists, "the sidebar's threads (threads, passed with activeThreads)");
+  const threads = agree(
+    "the sidebar's threads",
+    { "passed with activeThreads": threadLists.active, "passed with the projects shown": threadLists.scoped },
+    notes,
+  );
 
   // { handleNewThread: G } = ge, ge = r2()   or   { handleNewThread: G } = r2()
-  bindings.useNewThread = only(
-    fromCalls(component, "handleNewThread")
-      .filter(
-        ({ call }) => call.arguments.length === 0 && isIdentifier(call.callee) && moduleNames.has(call.callee.name),
-      )
-      .map(({ call }) => call.callee.name),
-    "the sidebar's new-thread hook (its result has handleNewThread)",
+  bindings.useNewThread = agree(
+    "the sidebar's new-thread hook",
+    {
+      "handleNewThread in the sidebar": fromCalls(component, "handleNewThread")
+        .filter(
+          ({ call }) => call.arguments.length === 0 && isIdentifier(call.callee) && moduleNames.has(call.callee.name),
+        )
+        .map(({ call }) => call.callee.name),
+      "handleNewThread anywhere": threadHooks,
+    },
+    notes,
   );
-  bindings.useRouter = only(routers, "the router hook (x = useRouter(); x.navigate({ to }))");
+  bindings.useRouter = agree(
+    "the router hook",
+    {
+      "navigate({ to })": routersBy.navigate,
+      "state.location": routersBy.location,
+      "latestLocation or buildLocation": routersBy.methods,
+    },
+    notes,
+  );
 
   bindings.draftStore = draftStores.top();
   const toastName = toastAdds.top();
@@ -447,27 +558,29 @@ export function clientPrelude(
 }
 
 // ---- the main process
-export function planReviewService(source) {
+// The handler T3 serves its pages with, as it is written there: a function, or a wrapper around it (the
+// update service's, or T3's own). It is only wrapped once more.
+export function planReviewService(source, { notes } = {}) {
   const ast = parseModule(source);
+  const text = (node) => source.slice(node.start, node.end);
   const calls = [];
+  const dropped = new Set();
   walk.simple(ast, {
     CallExpression(node) {
-      const owner = node.callee.object;
-      if (isMember(node.callee, "handle") && (isMember(owner, "protocol") || isIdentifier(owner, "protocol")))
-        calls.push(node);
+      if (isMember(node.callee, "handle") && node.arguments.length === 2) calls.push(node);
+      if (isMember(node.callee, "unhandle") && node.arguments.length === 1) dropped.add(text(node.arguments[0]));
     },
   });
-  if (calls.length !== 1) fail(`the app protocol's handler (protocol.handle) found ${calls.length}x (need 1)`);
-  const [scheme, handler] = calls[0].arguments;
-  // T3's handler as written, or the update service's wrapper around it.
-  const wrapped =
-    handler?.type === "CallExpression" &&
-    isMember(handler.callee, "protocolHandler") &&
-    isIdentifier(handler.callee.object) &&
-    handler.callee.object.name.startsWith("__t3x") &&
-    isFunction(handler.arguments[0]);
-  if (!scheme || !(isFunction(handler) || wrapped))
-    fail("the app protocol's handler is not a function written at the call");
+  const [, handler] = agree(
+    "the app protocol's handler",
+    {
+      "protocol.handle": calls.filter(
+        ({ callee: { object } }) => isMember(object, "protocol") || isIdentifier(object, "protocol"),
+      ),
+      "the scheme it is dropped for later": calls.filter((call) => dropped.has(text(call.arguments[0]))),
+    },
+    notes,
+  ).arguments;
   const directives = ast.body.filter((node) => node.directive !== undefined);
   const at = directives.length ? directives.at(-1).end : 0;
   return {

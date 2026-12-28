@@ -469,6 +469,8 @@ These show as a note in the section. The rest of the section keeps working.
 ## Known limits
 
 - Public holidays are not skipped.
+- The section relies on T3 Code's sidebar. Each place in it is found by several clues, so one renamed part of T3 Code
+  doesn't take the section away; if a place can't be told for sure, the section is left out and `status` says why.
 - Only `gh` is used. Without it, or signed out, there is nothing to show.
 - Base-branch `worky.json` files are read from what was last fetched. Run `git fetch` to pick up a change.
 - Clicking a row without a thread relies on T3 Code's own pull request checkout. If a T3 Code build changes it,

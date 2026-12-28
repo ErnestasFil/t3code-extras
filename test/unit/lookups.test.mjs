@@ -2,7 +2,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getProperty, jsxCall, parseModule, stringValue, walk } from "../../src/ast.mjs";
-import { drawnElements, draws, hasProps, innermost, only, propsOf } from "../../src/features/lookups.mjs";
+import { findChunkByClues } from "../../src/features/assets.mjs";
+import {
+  agree,
+  drawnElements,
+  draws,
+  hasMost,
+  hasProps,
+  innermost,
+  only,
+  propsOf,
+} from "../../src/features/lookups.mjs";
 
 // Every element of `source` with the prop `key`, as the locators collect them: [{ call, ancestors }].
 function elementsWith(source, key) {
@@ -26,6 +36,68 @@ test("only: one is taken, none and two are a locate error", () => {
   assert.equal(only(["a", "a"], "the hook"), "a", "the same one, found in two ways");
   assert.throws(() => only([], "the place"), /^Error: locate: the place found 0x \(need 1\)$/);
   assert.throws(() => only(["a", "b"], "the place"), /^Error: locate: the place found 2x \(need 1\)$/);
+});
+
+test("agree: clues pointing at one place win, without a word", () => {
+  const notes = [];
+  assert.equal(agree("the list", { "its name": ["a"], "its shape": new Set(["a"]) }, notes), "a");
+  assert.equal(agree("the list", { "its name": ["a", "b"], "its shape": ["b", "c"] }, notes), "b", "each narrows");
+  assert.deepEqual(notes, []);
+});
+
+test("agree: a clue that finds nothing has no say, and is reported in one line", () => {
+  const notes = [];
+  assert.equal(agree("the list", { "its name": [], "its shape": ["a"], "its route": ["a"] }, notes), "a");
+  assert.deepEqual(notes, ["clues: the list found by 2 of 3 clues; missing: its name"]);
+  // The nightly check counts these words as a broken feature.
+  assert.doesNotMatch(notes[0], /warning|skipped/);
+  assert.equal(agree("the list", { "its name": [], "its shape": ["a"] }), "a", "the last clue left is enough");
+});
+
+test("agree: clues naming different places are never settled by a vote", () => {
+  assert.throws(() => agree("the list", { "its name": ["a"], "its shape": ["b"], "its route": ["b"] }), {
+    message: "locate: the list found 2x (need 1). By clue: its name: a; its shape: b; its route: b",
+  });
+  assert.throws(() => agree("the list", { "its name": ["a", "b"], "its shape": [] }), /found 2x .*its shape: nothing/);
+  const [first, second] = parseModule("f();g();").body;
+  assert.throws(() => agree("the call", { one: [first], two: [second] }), /one: at 0; two: at 4/);
+});
+
+test("agree: without any clue left the place is not found", () => {
+  const notes = [];
+  assert.throws(() => agree("the list", { "its name": [], "its shape": [] }, notes), {
+    message: "locate: the list found 0x (need 1). By clue: its name: nothing; its shape: nothing",
+  });
+  assert.deepEqual(notes, []);
+});
+
+test("hasMost: more than half of the names, so that one of them may change", () => {
+  const object = parseModule("x={a:1,b:2,c:3}").body[0].expression.right;
+  assert.equal(hasMost(object, ["a", "b", "z"]), true);
+  assert.equal(hasMost(object, ["a", "z"]), false, "half isn't most");
+  assert.equal(hasMost(null, ["a"]), false);
+});
+
+test("findChunkByClues: by what a chunk contains, or by what another one loads", () => {
+  const chunks = { "main-1.js": "route:/labs->labs-2.js", "labs-2.js": "beta", "other-3.js": "" };
+  const archive = (sources) => ({
+    findScripts: (dir, test) =>
+      Object.keys(sources)
+        .filter((name) => test(sources[name]))
+        .map((name) => `${dir}/${name}`),
+  });
+  const clues = { "its text": (s) => s === "beta", "its route": (s) => s.match(/->(.*)/)?.[1] };
+  const find = (sources, notes) => findChunkByClues(archive(sources), "the page", clues, notes);
+  const notes = [];
+  assert.match(find(chunks, notes), /\/labs-2\.js$/);
+  assert.deepEqual(notes, []);
+  assert.match(find({ ...chunks, "labs-2.js": "gamma" }, notes), /\/labs-2\.js$/);
+  assert.deepEqual(notes, ["clues: the page found by 1 of 2 clues; missing: its text"]);
+  assert.throws(
+    () => find({ ...chunks, "labs-2.js": "", "other-3.js": "beta" }),
+    /its text: other-3.js; its route: labs-2.js/,
+  );
+  assert.throws(() => find({ "main-1.js": "->gone.js" }), /gone\.js, which isn't there/);
 });
 
 test("drawnElements: found however T3 wraps, shows, orders or keeps it", () => {

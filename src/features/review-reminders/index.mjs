@@ -7,8 +7,8 @@
 // Either one alone shows nothing (the section gets no answer), and T3 Code works as before.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
-import { findClientChunk } from "../assets.mjs";
-import { findMainProcessScript } from "../update-notice/index.mjs";
+import { findChunkByClues } from "../assets.mjs";
+import { agree } from "../lookups.mjs";
 import { createReviewRemindersClient } from "./client.js";
 import {
   ROUTE,
@@ -28,11 +28,36 @@ import { createReviewService } from "./service.js";
 import { createReviewSettings } from "./settings-store.js";
 import { createReviewViews } from "./views.js";
 
-// The main web chunk: the one with the sidebar (and its update widget).
-const isSidebarChunk = (source) => source.includes("data-sidebar-update") && source.includes("searchInputRef");
+// The main web chunk: the one with the sidebar.
+const sidebarClues = {
+  "its search field": (source) => source.includes("searchInputRef"),
+  "its fixed header": (source) => source.includes("fixedHeader:"),
+  "its threads": (source) => source.includes("activeThreads:"),
+};
+
+// The desktop main process: the script package.json starts, or one next to it, that serves the app's pages.
+function findAppProtocolScript(archive, notes) {
+  const entry = JSON.parse(archive.readText("package.json")).main;
+  if (typeof entry !== "string") throw new Error("package.json names no main script");
+  const dir = entry.split("/").slice(0, -1).join("/");
+  const scripts = archive
+    .list(dir)
+    .filter((name) => /\.c?js$/.test(name))
+    .map((name) => ({ relPath: `${dir}/${name}`, source: archive.readText(`${dir}/${name}`) }));
+  const having = (text) => scripts.filter(({ source }) => source.includes(text)).map(({ relPath }) => relPath);
+  return agree(
+    "the main-process file with the app protocol",
+    {
+      "protocol.handle": having("protocol.handle("),
+      "protocol.unhandle": having("protocol.unhandle("),
+      registerSchemesAsPrivileged: having("registerSchemesAsPrivileged("),
+    },
+    notes,
+  );
+}
 
 export async function buildReviewRemindersPatch(source, context = {}) {
-  const plan = planReviewReminders(source);
+  const plan = planReviewReminders(source, { notes: context.notes });
   // What a user would notice missing: shown by `plan`, `apply` and `status` (see patcher.mjs).
   const warnings = [];
   // T3's pull request checkout: made in the main chunk by older builds, else in a chunk of its own.
@@ -112,8 +137,8 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   return { code, plan, report, warnings };
 }
 
-export async function buildReviewServicePatch(source) {
-  const plan = planReviewService(source);
+export async function buildReviewServicePatch(source, { notes } = {}) {
+  const plan = planReviewService(source, { notes });
   const prelude = servicePrelude({
     serviceSource: createReviewService.toString(),
     rulesSource: createReviewRules.toString(),
@@ -128,13 +153,13 @@ export async function buildReviewServicePatch(source) {
 export const reviewServiceFeature = {
   id: "review-service",
   title: "Review reminders: worky.json, working hours and GitHub (main process)",
-  findTarget: findMainProcessScript,
-  build: (source) => buildReviewServicePatch(source),
+  findTarget: findAppProtocolScript,
+  build: (source, context) => buildReviewServicePatch(source, context),
 };
 
 export const reviewRemindersFeature = {
   id: "review-reminders",
   title: "Review reminders and My PRs in the sidebar",
-  findTarget: (archive) => findClientChunk(archive, "the sidebar", isSidebarChunk),
+  findTarget: (archive, notes) => findChunkByClues(archive, "the sidebar", sidebarClues, notes),
   build: (source, context) => buildReviewRemindersPatch(source, context),
 };

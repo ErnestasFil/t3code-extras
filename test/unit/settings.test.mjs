@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { createFeatureFlags } from "../../src/client/feature-flags.js";
 import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
 import { SWITCHES, buildSettingsPatch, isLabsChunk } from "../../src/features/settings/index.mjs";
-import { CLIENT, planSettings } from "../../src/features/settings/locate.mjs";
+import { CLIENT, OWN_ROW, OWN_SWITCH, planSettings } from "../../src/features/settings/locate.mjs";
 import {
   fakeSettingsService,
   pageOn,
@@ -17,6 +17,7 @@ import {
   withStorage,
 } from "../../src/features/settings/selftest.mjs";
 import { elements } from "../../src/features/review-reminders/selftest.mjs";
+import { createOwnRow, createOwnSwitch } from "../../src/features/settings/own-parts.js";
 import { createPicker } from "../../src/features/settings/picker.js";
 
 // The feature switches on the Overview tab.
@@ -113,18 +114,16 @@ test("when T3's page container can't be told for sure, the extras have no page o
   assert.equal(pageOf("(0, K.jsx)(W, { children: (0, K.jsx)(F, { children: HERE }) })"), null);
 });
 
-test("two candidates for a settings part: the settings layout's own counts, otherwise skip", () => {
+test("two candidates for a settings part: the settings layout's own counts, otherwise ours is used", () => {
   const extra = (body) => chunk().replace("function Page()", `function Extra() { ${body} }\nfunction Page()`);
   const row = (type) => `return (0, K.jsx)(${type}, { description: \`x\`, control: null });`;
   assert.equal(planSettings(extra(row("W"))).bindings.Row, "B", "a component of another module isn't T3's row");
-  assert.throws(() => planSettings(extra(row("L"))), /locate: the settings row component .* found 2x/);
+  assert.equal(planSettings(extra(row("L"))).bindings.Row, OWN_ROW);
   const control = "(0, K.jsx)(F, { checked: true, onCheckedChange: x })";
-  assert.throws(
-    () => planSettings(extra(`return (0, K.jsx)(B, { description: \`x\`, control: ${control} });`)),
-    /locate: the switch of the settings rows .* found 2x/,
-  );
+  const two = extra(`return (0, K.jsx)(B, { description: \`x\`, control: ${control} });`);
+  assert.equal(planSettings(two).bindings.Switch, OWN_SWITCH);
   const section = "return (0, K.jsx)(L, { id: `beta`, title: `x`, children: null });";
-  assert.throws(() => planSettings(extra(section)), /locate: the settings section component .* found 2x/);
+  assert.throws(() => planSettings(extra(section)), /locate: T3's settings section on the Labs page found 2x/);
   // Another component with an id and a title is not the Beta section.
   assert.equal(planSettings(extra(section.replace("beta", "other"))).bindings.Section, "R");
 });
@@ -163,12 +162,15 @@ test("the Beta section with its id and title spread from a call is found", () =>
     assert.ok(placed(source).includes(`{ banner: n, children: ${ours} }`), what);
     assert.ok(isLabsChunk(`${source}export { Page as component };`), what);
     // Another section's name, or two Beta sections of different kinds: skip.
-    assert.throws(() => planSettings(source.replace("`beta`", "`other`")), /settings section component .* found 0x/);
+    assert.throws(
+      () => planSettings(source.replace("`beta`", "`other`")),
+      /settings section on the Labs page found 0x/,
+    );
     const two = source.replace(
       "function Page()",
       `function X() { let t = z(); return (0, K.jsx)(W, { ...t(\`beta\`), children: 1 }); }\nfunction Page()`,
     );
-    assert.throws(() => planSettings(two), /settings section component .* found 2x/);
+    assert.throws(() => planSettings(two), /settings section on the Labs page found 2x/);
   }
 });
 
@@ -182,19 +184,56 @@ test("without T3's plain switch its scoped switch is used, with no settings of i
   });
 });
 
-test("refused when T3's settings parts or the page can't be found", () => {
-  assert.throws(() => planSettings(chunk({ row: false })), /locate: the settings row component/);
-  assert.throws(
-    () => planSettings(chunk({ plainSwitch: false, scopedSwitch: false })),
-    /locate: the switch of the settings rows/,
-  );
+test("without T3's settings row or switch, our own are used and the page still works", async () => {
+  for (const [without, name, own] of [
+    [{ row: false }, "Row", OWN_ROW],
+    [{ plainSwitch: false, scopedSwitch: false }, "Switch", OWN_SWITCH],
+  ]) {
+    const { plan, code, report } = await buildSettingsPatch(chunk(without), { built: ALL });
+    assert.equal(plan.bindings[name], own);
+    assert.ok(code.includes(`var ${own}=(`), own);
+    assert.ok(report.includes("switching: ok"), report.join("\n"));
+  }
+  const jsx = (type, props) => ({ type, props });
+  const row = createOwnRow(() => ({ jsx, jsxs: jsx }))({ title: "A", status: "Not added", control: "C", "data-x": 1 });
+  assert.equal(row.props["data-x"], 1);
+  const texts = JSON.stringify(row);
+  for (const text of ["A", "Not added", "C"]) assert.ok(texts.includes(`"children":"${text}"`), text);
+  const set = [];
+  const ownSwitch = createOwnSwitch(() => ({ jsx }))({ checked: true, onCheckedChange: (on) => set.push(on) });
+  ownSwitch.props.onClick();
+  assert.deepEqual([ownSwitch.props["aria-checked"], set], [true, [false]]);
+});
+
+test("T3's section is found by its name or by the rows its route draws", () => {
+  const named = `${chunk()}export { Page as component };`;
+  const found = (source) => {
+    const notes = [];
+    const { bindings, page } = planSettings(source, { notes });
+    return [bindings.Section, page, notes.filter((line) => line.includes("settings section")).join()];
+  };
+  assert.deepEqual(found(named), ["R", "L", ""]);
+  for (const [from, to, missing] of [
+    ["`beta`", "`early`", 'its name "beta"'],
+    ["Page as component", "Page as view", "the settings rows its route draws"],
+  ])
+    assert.deepEqual(found(named.replace(from, to)), [
+      "R",
+      "L",
+      `clues: T3's settings section on the Labs page found by 1 of 2 clues; missing: ${missing}`,
+    ]);
+});
+
+test("refused when T3's settings section can't be found, or found twice", () => {
   assert.throws(
     () => planSettings(chunk({ page: "return (0, K.jsx)(`div`, { id: `x`, title: `y`, children: null });" })),
-    /locate: the settings section component/,
+    /locate: T3's settings section on the Labs page found 0x/,
   );
-  // The section exists elsewhere, but no page holds it.
+  // No element holds the section: ours goes right after it, without a page of its own.
   const loose = "return [(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })];";
-  assert.throws(() => planSettings(chunk({ page: loose })), /Labs page around its settings section found 0x/);
+  const plan = planSettings(chunk({ page: loose }));
+  assert.equal(plan.bindings.PageWrapper, null);
+  assert.ok(placed(chunk({ page: loose })).includes(`,(0,K.jsx)(${CLIENT}.Section,{})]})];`));
   // Two pages: which one is Labs is unclear, so nothing is patched.
   const section = "(0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] })";
   const twice = `return [(0, K.jsx)(L, { children: ${section} }), (0, K.jsx)(L, { children: ${section} })];`;
