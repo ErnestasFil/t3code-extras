@@ -12,7 +12,15 @@ import { createUpdateNoticeClient } from "../../src/features/update-notice/clien
 import { OPEN_EVENT } from "../../src/features/update-notice/locate.mjs";
 import { REPOSITORY } from "../../src/repository.mjs";
 
-const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
+const ALL = [
+  "usage",
+  "quick-actions",
+  "update-service",
+  "update-notice",
+  "review-service",
+  "review-reminders",
+  "pinned-drag",
+];
 const RELEASE = { bundled: true, version: "0.4.0", codeHash: "0123456789ab" };
 const CHECKOUT = { bundled: false, version: "0.4.0", codeHash: "ba9876543210" };
 const GITHUB = `https://github.com/${REPOSITORY}`;

@@ -7,7 +7,7 @@
 # T3 Code Extras
 
 Extra features for the [T3 Code](https://t3.codes) desktop app: usage per account, custom time ranges, quick
-actions, review reminders and in-app updates.
+actions, review reminders, dragging pinned threads in folder view and in-app updates.
 
 [![Latest release](https://img.shields.io/github/v/release/ErnestasFil/t3code-extras?label=release)](https://github.com/ErnestasFil/t3code-extras/releases/latest)
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](#compatibility)
@@ -36,6 +36,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 | Quick actions             | Saved prompts in the thread panel, sent with one click, for all projects or only some.     | [Details](docs/features/quick-actions.md)      |
 | Update notice and restart | Installs new releases in one click. Warns before a T3 Code update Extras can't handle yet. | [Details](docs/features/update-notice.md)      |
 | Review reminders          | Pull requests waiting for your review, with Worky review times, and My PRs in the sidebar. | [Details](docs/features/review-reminders.md)   |
+| Drag pinned threads       | Drag pinned threads into another order while the sidebar shows project folders.            | [Details](docs/features/pinned-drag.md)        |
 | Extras settings           | Every setting in Settings → T3 Code Extras, right under Labs, in tabs per feature.         | [Details](docs/features/labs-settings.md)      |
 
 How the patching works, and what it does and doesn't touch: [How it works, safety and privacy](docs/how-it-works.md).

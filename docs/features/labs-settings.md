@@ -27,7 +27,7 @@ the update dialog). The tab you last opened is shown again next time.
 
 | Tab           | What is on it                                                                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview      | One switch per feature, each with **Settings ›** to its own tab.                                                                         |
+| Overview      | One switch per feature, with **Settings ›** to its own tab if it has one.                                                                |
 | Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).                                      |
 | Quick actions | The Quick actions switch, and every action by project: add, edit, remove, restore the defaults.                                          |
 | Usage         | Usage per account and Custom time ranges.                                                                                                |
@@ -68,13 +68,15 @@ settings work the same, and `plan` says which one is `our own`.
 | Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                                               |
 | Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)                                   |
 | Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings)                     |
+| Drag pinned threads           | On      | Overview                | [Drag pinned threads](pinned-drag.md)                                           |
 | Install updates automatically | Off     | Updates                 | [Install updates automatically](update-notice.md#install-updates-automatically) |
 | Restart T3 Code               | Never   | Updates                 | [Automatic restart](update-notice.md#automatic-restart)                         |
 
 ## How it behaves
 
 - A change applies right away, in every window. Nothing needs a restart.
-- A feature's switch is on the Overview tab and on its own tab; both are the same setting.
+- A feature's switch is on the Overview tab and on its own tab; both are the same setting. **Drag pinned threads** has
+  no other settings, so it is on Overview only.
 - A feature this T3 Code version couldn't get shows as unavailable: its switch is off and disabled, with "Not
   added to this T3 Code version". The [`status` command](../../README.md#troubleshooting) says why.
 - T3 Code Extras has no switch of its own, so it can't hide itself.

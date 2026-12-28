@@ -8,6 +8,7 @@ import { updateNoticeFeature, updateServiceFeature } from "./update-notice/index
 import { reviewRemindersFeature, reviewServiceFeature } from "./review-reminders/index.mjs";
 import { reviewSetupLockFeature } from "./review-reminders/setup-lock.mjs";
 import { reviewDraftTitleFeature } from "./review-reminders/draft-title.mjs";
+import { pinnedDragFeature } from "./pinned-drag/index.mjs";
 import { settingsFeature, settingsNavigationFeature, settingsRouteFeature } from "./settings/index.mjs";
 import { usageFeature } from "./usage/index.mjs";
 
@@ -17,7 +18,8 @@ import { usageFeature } from "./usage/index.mjs";
 // section comes before Quick actions, which gives the block that section when it was applied, and its
 // item in the Show in thread details menu right after the section (same file). The
 // setup lock patches the chat chunk after Quick actions; the draft title patches the chunk with
-// T3's builder of a draft's thread (its chat header).
+// T3's builder of a draft's thread (its chat header). Dragging pinned threads patches the sidebar's
+// chunk after Review reminders.
 export const features = [
   usageFeature,
   quickActionsSectionFeature,
@@ -29,6 +31,7 @@ export const features = [
   reviewRemindersFeature,
   reviewSetupLockFeature,
   reviewDraftTitleFeature,
+  pinnedDragFeature,
   settingsRouteFeature,
   settingsNavigationFeature,
   settingsFeature,

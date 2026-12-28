@@ -20,7 +20,15 @@ import { renameAll } from "../helpers/rename.mjs";
 
 const relPath = archive ? settingsFeature.findTarget(archive) : "";
 const labs = archive ? archive.readText(relPath) : "";
-const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
+const ALL = [
+  "usage",
+  "quick-actions",
+  "update-service",
+  "update-notice",
+  "review-service",
+  "review-reminders",
+  "pinned-drag",
+];
 
 test("T3's settings section, row and plain switch are found; the self-test passes", skipWithoutApp, async () => {
   const { plan, report } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });

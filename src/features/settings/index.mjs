@@ -60,6 +60,13 @@ export const SWITCHES = [
       "Reviews and My PRs at the top of the sidebar, for projects whose repository has a worky.json with reviewTimeHours. Uses your gh login.",
     needs: ["review-reminders", "review-service"],
   },
+  {
+    id: "pinned-drag",
+    title: "Drag pinned threads",
+    description:
+      "Change the order of pinned threads by dragging them while the sidebar is grouped into project folders.",
+    needs: ["pinned-drag"],
+  },
 ];
 
 // The Labs page chunk: the route's chunk (it exports `component`) with the Beta section, `id: "beta"` or
