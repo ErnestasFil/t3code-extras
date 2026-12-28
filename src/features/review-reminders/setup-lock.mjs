@@ -1,9 +1,12 @@
 // Feature "review-setup-lock": a thread a Reviews or My PRs click just made is locked while its
 // setup script runs (see setup-lock.js and setup-lock-store.js). It patches T3 Code's chat chunk,
 // the one with the composer, found by structure (see src/ast.mjs):
-//   chat view   the component destructuring { environmentId, threadId, routeKind } from its props
-//   setup hook  in it, `{ ..., isPreparingWorktree, blocksSend, ... } = H({ ..., threadRef, ... })`,
-//               T3's worktree-setup hook: wrapped with useSetup (required)
+// (chat view, setup hook and banners by several clues each, see `agree` in ../lookups.mjs)
+//   chat view   the component destructuring { environmentId, threadId } from its props, routeKind
+//               beside them
+//   setup hook  in it, `{ ..., blocksSend, ... } = H({ ..., threadRef, ... })`, T3's worktree-setup hook,
+//               its result with isPreparingWorktree and most of SETUP_RESULT: wrapped with useSetup
+//               (required)
 //   banners     in it, the composer's props `{ ..., sendDisabledReason, bannerItems: X, ... }`:
 //               X wrapped with banners (required)
 //   voice       in the composer (the function reading <props>.bannerItems), its voice input state
@@ -25,7 +28,8 @@ import {
 } from "../../ast.mjs";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { findClientChunk } from "../assets.mjs";
+import { findChunkByClues } from "../assets.mjs";
+import { agree, hasMost } from "../lookups.mjs";
 import { createSetupLockClient } from "./setup-lock.js";
 import { createSetupLockStore } from "./setup-lock-store.js";
 
@@ -40,7 +44,17 @@ const keysOf = (pattern) =>
 const objectKeys = (node) =>
   node?.type === "ObjectExpression" ? node.properties.filter((p) => p.type === "Property").map(propertyKey) : [];
 
-export function planSetupLock(source) {
+const SETUP_RESULT = [
+  "worktreeSetup",
+  "isPreparingWorktree",
+  "blocksSend",
+  "retryableRunIds",
+  "begin",
+  "cancel",
+  "retryPreparation",
+  "openSetupTerminal",
+];
+export function planSetupLock(source, { notes } = {}) {
   const ast = parseModule(source);
   const views = [];
   const hooks = [];
@@ -50,20 +64,22 @@ export function planSetupLock(source) {
     if (node.type === "VariableDeclarator") {
       const keys = keysOf(node.id);
       // { environmentId: o, threadId: s, routeKind: c } = e   (the chat view's props)
-      if (keys.includes("environmentId") && keys.includes("threadId") && keys.includes("routeKind")) {
+      if (keys.includes("environmentId") && keys.includes("threadId")) {
         const prop = (key) => node.id.properties.find((p) => p.type === "Property" && propertyKey(p) === key)?.value;
         const fn = ancestors.findLast(isFunction);
         if (fn && isIdentifier(prop("environmentId")) && isIdentifier(prop("threadId")))
-          views.push({ fn, environmentId: prop("environmentId").name, threadId: prop("threadId").name });
+          views.push({
+            node,
+            fn,
+            environmentId: prop("environmentId").name,
+            threadId: prop("threadId").name,
+            routed: keys.includes("routeKind"),
+            ofProps: isIdentifier(fn.params[0]) && isIdentifier(node.init, fn.params[0].name),
+          });
       }
-      if (
-        keys.includes("blocksSend") &&
-        keys.includes("isPreparingWorktree") &&
-        node.init?.type === "CallExpression" &&
-        node.init.arguments.length === 1 &&
-        getProperty(node.init.arguments[0], "threadRef")
-      )
-        hooks.push({ init: node.init, ancestors: [...ancestors] });
+      // Its result must have blocksSend: that is what the lock sets.
+      if (keys.includes("blocksSend") && node.init?.type === "CallExpression")
+        hooks.push({ node: node.init, pattern: node.id, ancestors: [...ancestors] });
       // S = H({ acceptsAudio, ... })
       if (
         isIdentifier(node.id) &&
@@ -75,16 +91,36 @@ export function planSetupLock(source) {
     }
     if (node.type === "Property" && propertyKey(node) === "bannerItems") {
       const object = ancestors.at(-2);
-      if (object?.type === "ObjectExpression" && objectKeys(object).includes("sendDisabledReason"))
-        bannerSites.push({ value: node.value, ancestors: [...ancestors] });
+      if (object?.type === "ObjectExpression")
+        bannerSites.push({
+          node: node.value,
+          besideReason: objectKeys(object).includes("sendDisabledReason"),
+          ancestors: [...ancestors],
+        });
     }
   });
 
-  if (hooks.length !== 1)
-    fail(`T3's worktree-setup hook ({ blocksSend } = H({ threadRef })) found ${hooks.length}x (need 1)`);
-  const hook = hooks[0];
-  const view = views.find((v) => hook.ancestors.includes(v.fn));
-  if (!view) fail("the chat view's { environmentId, threadId } not found around T3's worktree-setup hook");
+  const nodesOf = (list, test) => list.filter(test).map(({ node }) => node);
+  const hookCall = agree(
+    "T3's worktree-setup hook",
+    {
+      isPreparingWorktree: nodesOf(hooks, ({ pattern }) => keysOf(pattern).includes("isPreparingWorktree")),
+      "the threadRef it is given": nodesOf(hooks, ({ node }) => getProperty(node.arguments[0], "threadRef")),
+      "most of its result": nodesOf(hooks, ({ pattern }) => hasMost(pattern, SETUP_RESULT)),
+    },
+    notes,
+  );
+  const hook = hooks.find(({ node }) => node === hookCall);
+  const viewsAround = views.filter((v) => hook.ancestors.includes(v.fn));
+  const viewNames = agree(
+    "the chat view's { environmentId, threadId } around T3's worktree-setup hook",
+    {
+      "routeKind beside them": nodesOf(viewsAround, (v) => v.routed),
+      "taken from its props": nodesOf(viewsAround, (v) => v.ofProps),
+    },
+    notes,
+  );
+  const view = views.find(({ node }) => node === viewNames);
   const inScope = (ancestors) =>
     ancestors.includes(view.fn) &&
     // The view's own names, not others of the same name in between.
@@ -93,14 +129,20 @@ export function planSetupLock(source) {
     );
   if (!inScope(hook.ancestors)) fail("the chat view's names are shadowed at T3's worktree-setup hook");
   const banners = bannerSites.filter((b) => inScope(b.ancestors));
-  if (banners.length !== 1)
-    fail(`the composer's banners (bannerItems with sendDisabledReason) found ${banners.length}x (need 1)`);
+  const banner = agree(
+    "the composer's banners",
+    {
+      "sendDisabledReason beside them": nodesOf(banners, (b) => b.besideReason),
+      "bannerItems in the chat view": nodesOf(banners, () => true),
+    },
+    notes,
+  );
   const args = `,${view.environmentId},${view.threadId})`;
   const edits = [
-    { start: hook.init.start, end: hook.init.start, text: `${LOCK}.useSetup(` },
-    { start: hook.init.end, end: hook.init.end, text: args },
-    { start: banners[0].value.start, end: banners[0].value.start, text: `${LOCK}.banners(` },
-    { start: banners[0].value.end, end: banners[0].value.end, text: args },
+    { start: hookCall.start, end: hookCall.start, text: `${LOCK}.useSetup(` },
+    { start: hookCall.end, end: hookCall.end, text: args },
+    { start: banner.start, end: banner.start, text: `${LOCK}.banners(` },
+    { start: banner.end, end: banner.end, text: args },
   ];
 
   // The composer: the function reading <its first parameter>.bannerItems, with the voice state.
@@ -135,7 +177,11 @@ function reactNamespace(ast) {
   const counts = new Map();
   walk.simple(ast, {
     MemberExpression(node) {
-      if (!node.computed && isIdentifier(node.object) && node.property.name === "useSyncExternalStore")
+      if (
+        !node.computed &&
+        isIdentifier(node.object) &&
+        ["useSyncExternalStore", "useState", "useEffect"].includes(node.property.name)
+      )
         counts.set(node.object.name, (counts.get(node.object.name) ?? 0) + 1);
     },
   });
@@ -208,11 +254,14 @@ export function selfTestSetupLock(code, plan) {
 }
 
 // The chat chunk: the one with the composer (and the thread details panel).
-const isChatChunk = (source) =>
-  source.includes("data-chat-composer-form") && source.includes("bannerItems") && source.includes("blocksSend");
+const chatClues = {
+  "the setup's blocksSend": (source) => source.includes("blocksSend"),
+  "the composer's bannerItems": (source) => source.includes("bannerItems"),
+  "the composer's sendDisabledReason": (source) => source.includes("sendDisabledReason"),
+};
 
-export async function buildSetupLockPatch(source) {
-  const plan = planSetupLock(source);
+export async function buildSetupLockPatch(source, { notes } = {}) {
+  const plan = planSetupLock(source, { notes });
   const at = afterImports(parseModule(source));
   const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: setupLockPrelude(plan.bindings) }]);
   parseModule(code); // throws on a syntax error
@@ -224,6 +273,6 @@ export async function buildSetupLockPatch(source) {
 export const reviewSetupLockFeature = {
   id: "review-setup-lock",
   title: "Review reminders: a new thread is locked while its setup script runs",
-  findTarget: (archive) => findClientChunk(archive, "the composer", isChatChunk),
-  build: (source) => buildSetupLockPatch(source),
+  findTarget: (archive, notes) => findChunkByClues(archive, "the composer", chatClues, notes),
+  build: (source, context) => buildSetupLockPatch(source, context),
 };

@@ -55,14 +55,31 @@ test("locate: without the voice state, the banner and the send lock only; withou
   // A required one missing or found twice: "locate: ...", so only this feature is skipped.
   const broken = [
     CHUNK.replace("blocksSend:au", "sendBlocked:au"),
-    CHUNK.replace("sendDisabledReason:", "disabledReason:"),
-    CHUNK.replace("routeKind:c", "kind:c"),
+    CHUNK.replace("bannerItems:", "banners:"),
+    CHUNK.replace("environmentId:o,threadId:s,routeKind:c", "environment:o,threadId:s,routeKind:c"),
     CHUNK.replace(
       "export{cR};",
       `function cS(e){let{environmentId:o,threadId:s,routeKind:c}=e;let{isPreparingWorktree:r,blocksSend:a}=Lw({threadRef:null})}export{cR};`,
     ),
   ];
   for (const source of broken) assert.throws(() => planSetupLock(source), /^Error: locate: /);
+  // One clue less: the same places.
+  for (const [from, to, missing] of [
+    ["isPreparingWorktree:ru", "isPreparing:ru", /isPreparingWorktree/],
+    ["threadRef:{environmentId:o", "ref:{environmentId:o", /the threadRef/],
+    ["sendDisabledReason:", "disabledReason:", /sendDisabledReason/],
+    ["routeKind:c", "kind:c", /routeKind/],
+    ["routeKind:c}=e;", "routeKind:c}=P(e);", /taken from its props/],
+  ]) {
+    assert.ok(CHUNK.includes(from), from);
+    const notes = [];
+    const { edits } = planSetupLock(CHUNK.replace(from, to), { notes });
+    assert.deepEqual(
+      edits.map((e) => e.text),
+      planSetupLock(CHUNK).edits.map((e) => e.text),
+    );
+    assert.match(notes.join("\n"), missing);
+  }
   // The view's names shadowed at the banners: not wrapped with the wrong ones.
   const shadowed = CHUNK.replace(
     `return(0,$.jsx)(cA,{sendDisabledReason`,

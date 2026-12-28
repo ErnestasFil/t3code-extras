@@ -50,7 +50,7 @@ const HEADER = [
   `import{a as W,b as G,c as Sl,d as Za}from"./i18n.js";`,
   `function D_e(e,t,n,r=W){let i=Za(t.createdAt);return Sl(t.environmentId,{id:e,projectId:t.projectId,`,
   `title:r(G(\`New thread\`)),providerInstanceId:n.instanceId,modelSelection:n,runtimeMode:t.runtimeMode,`,
-  `interactionMode:t.interactionMode,activeProviderThreadId:null})}export{D_e as jt};`,
+  `interactionMode:t.interactionMode,activeProviderThreadId:null,lineage:null,latestRunId:null})}export{D_e as jt};`,
 ].join("");
 
 test("chat header: the draft thread's title asks the Reviews client first", async () => {
@@ -83,15 +83,28 @@ test("chat header: the draft thread's title asks the Reviews client first", asyn
   assert.equal(run({}), "New thread");
 });
 
-test("chat header: not found or not the builder's parameters: skipped", () => {
+test("chat header: the builder is found by its title or by its fields", () => {
+  for (const [from, to, missing] of [
+    ["New thread", "Untitled", /its title/],
+    ["runtimeMode:t.runtimeMode,interactionMode:t.interactionMode,", "", /the fields of a whole thread/],
+  ]) {
+    const notes = [];
+    const { id, environmentId } = planDraftHeaderTitle(HEADER.replace(from, to), { notes });
+    assert.deepEqual([id, environmentId], ["e", "t.environmentId"]);
+    assert.match(notes.join(), missing);
+  }
+  // T3 names the environment in the thread itself.
+  const inside = HEADER.replace("Sl(t.environmentId,{", "Sl({environmentId:t.environmentId,");
+  assert.equal(planDraftHeaderTitle(inside).environmentId, "t.environmentId");
+});
+
+test("chat header: not found, without its environment or found twice: skipped", () => {
+  const builder = HEADER.slice(HEADER.indexOf("function"), HEADER.indexOf("export{"));
   const broken = [
-    HEADER.replace("New thread", "Untitled"),
-    HEADER.replace("Sl(t.environmentId,", "Sl(Q.environmentId,"),
-    HEADER.replace("{id:e,", "{id:z,"),
-    HEADER.replace(
-      "export{",
-      `function F(e,t){return Sl(t.environmentId,{id:e,projectId:1,title:\`New thread\`,modelSelection:1,runtimeMode:1})}export{`,
-    ),
+    HEADER.replace("New thread", "Untitled").replaceAll("Mode:", "State:").replace("modelSelection:", "model:"),
+    HEADER.replace("Sl(t.environmentId,", "Sl(1,"),
+    HEADER.replace("{id:e,", "{id:z(),"),
+    HEADER.replace("export{", `${builder.replace("D_e", "F")}export{`),
   ];
   for (const source of broken) assert.throws(() => planDraftHeaderTitle(source), /^Error: locate: /);
 });

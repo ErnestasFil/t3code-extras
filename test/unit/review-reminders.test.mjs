@@ -222,16 +222,16 @@ test("locate: the router hook also by x.state.location; two different hooks are 
     "function Go(e){return()=>e.navigate({to:`/projects/$projectKey`})}export{hue}",
   );
   assert.equal(planReviewReminders(hoisted).bindings.useRouter, "eu");
-  assert.throws(() => planReviewReminders(CHUNK.replace(NAVIGATE, "")), /locate: the router hook .* found 0x/);
+  assert.throws(() => planReviewReminders(CHUNK.replace(NAVIGATE, "")), /locate: the router hook found 0x/);
   const two = CHUNK.replace(NAVIGATE, `${NAVIGATE}let k=im();k.navigate({to:\`/\`});`);
-  assert.throws(() => planReviewReminders(two), /locate: the router hook .* found 2x/);
+  assert.throws(() => planReviewReminders(two), /locate: the router hook found 2x/);
 });
 
 test("locate: two project lists, thread lists or new-thread hooks mean skip", () => {
   for (const [from, to, message] of [
-    ["ge=r2(),", "ge=r2(),{projects:o2}=im(),", /project list .* found 2x/],
-    ["activeThreads:[]});", "activeThreads:[]});let V2=[];qle({threads:V2,activeThreads:[]});", /threads .* found 2x/],
-    ["ge=r2(),", "ge=r2(),{handleNewThread:G2}=im(),", /new-thread hook .* found 2x/],
+    ["ge=r2(),", "ge=r2(),{projects:o2}=im(),", /project list found 2x/],
+    ["activeThreads:[]});", "activeThreads:[]});let V2=[];qle({threads:V2,activeThreads:[]});", /threads found 2x/],
+    ["ge=r2(),", "ge=r2(),{handleNewThread:G2}=im(),", /new-thread hook found 2x/],
   ])
     assert.throws(() => planReviewReminders(CHUNK.replace(from, to)), message);
   // The same hook used twice is still one, and a project list kept in a local first is found.
@@ -244,8 +244,60 @@ test("locate: two project lists, thread lists or new-thread hooks mean skip", ()
   assert.equal(planReviewReminders(kept).bindings.useNewThread, "r2");
 });
 
-test("locate: a header without the search field, or two with it, is not taken", () => {
-  const none = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ps,Ps]})");
+// The sidebar with every clue there is, each then changed on its own.
+const FULL = CHUNK.replace("activeThreads:[]});", "activeThreads:[],scopedProjectKeys:null});")
+  .replace("onNewThread:G})", "onNewThread:G,newThreadDisabled:nd,searchQuery:1,onSearchQueryChange:1,isSearching:1})")
+  .replace("let V;V=", "let nd=o.length===0,at=h.state.location.pathname,lt=h.latestLocation;let V;V=")
+  .replace("function XS(){}", 'function XS(e){return(0,Q.jsx)(`div`,{"data-sidebar":`content`,children:e.children})}');
+
+test("locate: any one clue can go, the places stay and the report says so", () => {
+  const planned = (source) => {
+    const notes = [];
+    const { props, bindings, edits } = planReviewReminders(source, { notes });
+    return { notes, places: [props, bindings.useNewThread, bindings.useRouter, edits.map((e) => e.text)] };
+  };
+  const { notes, places } = planned(FULL);
+  assert.deepEqual(notes, []);
+  for (const [from, to, missing] of [
+    ["fixedHeader:", "header:", /its fixedHeader/],
+    ["searchInputRef:Re", "inputRef:Re", null],
+    ['"data-sidebar":`content`', '"data-slot":`content`', /the sidebar's content area/],
+    ["newThreadDisabled:", "disabled:", /no new thread without a project/],
+    ["activeThreads:", "openThreads:", /passed with activeThreads/],
+    ["scopedProjectKeys:", "projectKeys:", /passed with the projects shown/],
+    ["h.navigate({to:", "h.go({to:", /navigate/],
+    ["h.state.location", "h.location", /state\.location/],
+    ["h.latestLocation", "h.last", /latestLocation/],
+  ]) {
+    assert.ok(FULL.includes(from), from);
+    const changed = planned(FULL.replace(from, to));
+    assert.deepEqual(changed.places, places, from);
+    if (missing) assert.match(changed.notes.join("\n"), missing);
+    else assert.deepEqual(changed.notes, [], "most of the search field's props are enough");
+  }
+  // The search field inside the list: "above the list" would be somewhere else.
+  const inList = CHUNK.replace(INLINE_HEADER.slice(12), "null").replace(
+    "children:ls})}",
+    `children:[${INLINE_HEADER.slice(12)},ls]})}`,
+  );
+  assert.throws(() => planReviewReminders(inList), /locate: the sidebar's scroll area/);
+});
+
+test("locate: the app protocol's handler, by the call or by the scheme dropped later", () => {
+  const main = "p.protocol.handle(S,H);p.protocol.unhandle(S);ipc.handle(`x`,f);";
+  const wrapped = (source, notes) => planReviewService(source, { notes }).edits.map((e) => e.start);
+  assert.deepEqual(wrapped(main), [main.indexOf("H)"), main.indexOf("H)") + 1]);
+  const notes = [];
+  assert.deepEqual(wrapped(main.replaceAll("p.protocol.", "p.scheme."), notes), [18, 19]);
+  assert.match(notes.join(), /missing: protocol\.handle/);
+  assert.throws(
+    () => planReviewService(main.replace("ipc.handle(`x`,f)", "p.protocol.handle(T,f);p.protocol.unhandle(T)")),
+    /found 2x/,
+  );
+});
+
+test("locate: no sidebar header, or two with the search field, is not taken", () => {
+  const none = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ps,Ps]})").replace("fixedHeader:Is", "header:Is");
   assert.throws(() => planReviewReminders(none), /locate: .*search field found 0x/);
   const two = memoizedHeader("(0,Q.jsxs)(ZS,{children:[Ns,Ps]})").replace(
     "let ls=",
@@ -255,7 +307,6 @@ test("locate: a header without the search field, or two with it, is not taken", 
 });
 
 test("locate: a missing anchor aborts cleanly", () => {
-  assert.throws(() => planReviewReminders(CHUNK.replace("searchInputRef", "inputRef")), /^Error: locate: /);
   assert.throws(() => planReviewReminders(CHUNK.replace("{handleNewThread:G}=ge,", "")), /locate: .*new-thread/);
   assert.throws(() => planReviewService("module.exports={}"), /locate: .*protocol/);
 });

@@ -14,8 +14,9 @@
 //     kept and the next run repairs the app.
 //   - Nothing is written when the app changed since the run started (e.g. an update landing).
 //
-// A feature is { id, title, findTarget(archive) -> relPath, build(source, context) -> { code, report } }
-// (context: { archive, relPath, built: ids of the features built before it, ... }).
+// A feature is { id, title, findTarget(archive, notes) -> relPath, build(source, context) -> { code, report } }
+// (context: { archive, relPath, notes, built: ids of the features built before it, ... }; what a lookup adds
+// to `notes` ends up in the report).
 // (see src/features/). A patched file ends with a marker naming its features and the code hash.
 import fs from "./fs.mjs";
 import path from "node:path";
@@ -67,7 +68,9 @@ export async function buildFeatures(archivePath, features, context = {}) {
   const skipped = [];
   for (const feature of features) {
     try {
-      const relPath = feature.findTarget(archive);
+      // Lines about places found with clues missing (see `agree` in features/lookups.mjs).
+      const notes = [];
+      const relPath = feature.findTarget(archive, notes);
       const previous = outputs.get(relPath);
       const source = previous?.code ?? archive.readText(relPath);
       if (!previous && MARKER_PATTERN.test(source)) throw new Error(`${relPath} is already patched`);
@@ -78,10 +81,11 @@ export async function buildFeatures(archivePath, features, context = {}) {
         ...context,
         archive,
         relPath,
+        notes,
         built: built.map((b) => b.feature.id),
       });
       outputs.set(relPath, { code: result.code, features: featureIds });
-      built.push({ feature, relPath, report: result.report ?? [], warnings: result.warnings ?? [] });
+      built.push({ feature, relPath, report: [...(result.report ?? []), ...notes], warnings: result.warnings ?? [] });
     } catch (error) {
       skipped.push({ feature, reason: error.message.split("\n")[0] });
     }

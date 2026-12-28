@@ -8,12 +8,12 @@
 // Labs page below T3's own switches, as before.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
-import { findClientChunk } from "../assets.mjs";
+import { findChunkByClues } from "../assets.mjs";
 import { createSettingsClient } from "./client.js";
 import { createPicker } from "./picker.js";
 import { aboutInfo } from "./about.mjs";
 import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate.mjs";
-import { EXTRAS_PATH, settingsNavFeature, settingsRouteFeatureFor } from "./sidebar.mjs";
+import { EXTRAS_PATH, LABS_PATH, settingsNavFeature, settingsRouteFeatureFor, settingsRoutes } from "./sidebar.mjs";
 import { selfTest } from "./selftest.mjs";
 import { CHECKED_EVENT, OPEN_EVENT, ROUTE } from "../update-notice/locate.mjs";
 import { build } from "../../build-info.mjs";
@@ -69,8 +69,8 @@ export const isLabsChunk = (source) =>
 // `built`: ids of the features already built for this archive (this one is built last).
 // `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and
 // `relPath`: where the chunk comes from, to check T3's section takes a titleAction (see planHeader).
-export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath } = {}) {
-  const plan = planSettings(source, { archive });
+export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath, notes } = {}) {
+  const plan = planSettings(source, { archive, notes });
   // A page of its own: the sidebar entry was added (it was only added when this chunk can draw it).
   const ownPage = built.includes("settings-nav");
   const route = ownPage ? planLabsRoute(source) : null;
@@ -153,14 +153,23 @@ export async function checkLabsPage({ archive, built }) {
   await buildSettingsPatch(source, { built: [...built, "settings-nav"], archive, relPath });
 }
 
-const findLabsChunk = (archive) => findClientChunk(archive, "the Settings > Labs page", isLabsChunk);
+const findLabsChunk = (archive, notes) =>
+  findChunkByClues(
+    archive,
+    "the Settings > Labs page",
+    {
+      'its section named "beta"': isLabsChunk,
+      "the chunk its route loads": (source) => settingsRoutes(source).find((r) => r.path === LABS_PATH)?.file,
+    },
+    notes,
+  );
 
-export const settingsRouteFeature = settingsRouteFeatureFor(checkLabsPage);
-export const settingsNavigationFeature = settingsNavFeature(checkLabsPage);
+export const settingsRouteFeature = settingsRouteFeatureFor(checkLabsPage, findLabsChunk);
+export const settingsNavigationFeature = settingsNavFeature(checkLabsPage, findLabsChunk);
 
 export const settingsFeature = {
   id: "settings",
   title: "T3 Code Extras settings (Settings > T3 Code Extras, or Settings > Labs)",
   findTarget: findLabsChunk,
-  build: (source, { built, archive, relPath }) => buildSettingsPatch(source, { built, archive, relPath }),
+  build: (source, { built, archive, relPath, notes }) => buildSettingsPatch(source, { built, archive, relPath, notes }),
 };

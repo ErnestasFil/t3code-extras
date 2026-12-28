@@ -65,8 +65,12 @@ test("the route: one more file route, rendered by the Labs route's component, an
 });
 
 test("the route is refused when T3's route tree doesn't look as expected", () => {
-  assert.throws(() => planSettingsRoute(mainChunk({ update: false })), /the Labs route's place in the tree found 0x/);
-  assert.throws(() => planSettingsRoute(mainChunk({ labelsCall: false })), /the settings sidebar's labels found 0x/);
+  assert.throws(
+    () => planSettingsRoute(mainChunk({ update: false })),
+    /the Labs page's place in the route tree found 0x/,
+  );
+  const unlabelled = mainChunk({ labelsCall: false }).replace("`Labs`", "null");
+  assert.throws(() => planSettingsRoute(unlabelled), /the settings sidebar's labels found 0x/);
   assert.throws(() => planSettingsRoute(buildSettingsRoutePatch(mainChunk()).code), /already there/);
 });
 
@@ -95,7 +99,73 @@ test("the entry needs the route, and a Labs chunk that can draw the page", async
     }),
     /the extras page can't be drawn: locate: nope/,
   );
-  assert.throws(() => planSettingsNav(layoutChunk().replace("data-settings-section", "data-x")), /items found 0x/);
+});
+
+// Every clue on its own: T3 changes it, the same places are found and the report says what is missing.
+test("the route and the entry survive the loss of any one clue", () => {
+  const LABS = { path: "/settings/labs", file: "labs.js" };
+  const planned = (plan, source, labs = LABS) => {
+    const notes = [];
+    const { edits } = plan(source, { labs, notes });
+    return {
+      notes,
+      at: edits.map((e) => [
+        source
+          .slice(e.start - 12, e.start)
+          .split(/[\s:]/)
+          .at(-1),
+        e.text,
+      ]),
+    };
+  };
+  const main = mainChunk();
+  const layout = layoutChunk().replace(
+    "function Content({ pathname: n, children: r }) {",
+    "function Content({ pathname: n, children: r }) {\n  let u = Ge.has(n), v = (0, W.jsx)(oe, { deviceOnly: u, children: r });",
+  );
+  const label = main.replace("import {", "import { q2,");
+  assert.deepEqual(planned(planSettingsRoute, main).notes, []);
+  assert.deepEqual(planned(planSettingsNav, layout).notes, []);
+  for (const [plan, source, from, to, missing] of [
+    [planSettingsRoute, main, "ChatSettingsLabsRoute", "ChatSettingsBetaRoute", /its name among/],
+    [planSettingsRoute, main, "`/_chat/settings/labs`", "`/_app/settings/labs`", /its route's address/],
+    [planSettingsRoute, main, "id: `/labs`, path: `/labs`", "id: `/x`", /its path/],
+    [planSettingsRoute, main, "import(`./labs.js`)", "load(1)", /the chunk it loads/],
+    [planSettingsRoute, label, "q(`Labs`)", "q(`Laboratory`)", /the label "Labs"/],
+    [planSettingsRoute, label, "q(`Labs`)", "`Labs`", /texts to translate/],
+    [planSettingsNav, layout, '"data-settings-section"', '"data-section"', /data-settings-section/],
+    [planSettingsNav, layout, "e.paths.map", "e.pages.map", /a list of paths/],
+    [planSettingsNav, layout, "rt[e]", "icon(e)", /their icons/],
+    [planSettingsNav, layout, "{ deviceOnly:", "{ local:", /what switches the picker off/],
+    [planSettingsNav, layout, "n === `/settings/projects`", "n === `/settings/repos`", /the paths compared/],
+  ]) {
+    assert.ok(source.includes(from), from);
+    const changed = planned(plan, source.replace(from, to));
+    assert.match(changed.notes.join("\n"), missing, from);
+    assert.deepEqual(changed.at.length, planned(plan, source).at.length, from);
+    for (const [, text] of changed.at)
+      assert.ok(
+        planned(plan, source).at.some(([, t]) => t === text),
+        text,
+      );
+  }
+  // T3 gives its Labs page another address: ours still goes right after it.
+  const moved = (source) =>
+    source.replaceAll("/settings/labs", "/settings/preview").replaceAll("`/labs`", "`/preview`");
+  const preview = { path: "/settings/preview", file: "labs.js" };
+  assert.doesNotThrow(() => planSettingsRoute(moved(main), { labs: preview }));
+  assert.equal(planSettingsNav(moved(layout), { labs: preview }).after, "/settings/preview");
+  // Without the paths that need no environment the entry is still there.
+  const bare = layout.replace("{ deviceOnly:", "{ local:").replace("n === `/settings/projects`", "n === `/x`");
+  assert.equal(planSettingsNav(bare).bindings.globalPaths, null);
+  // Two lists that could be it: skipped, not guessed.
+  const twice = layout
+    .replace('"data-settings-section"', '"data-section"')
+    .replace(
+      "function Content(",
+      "function Other(g) { return g.map((e) => e.paths.map((p) => rt[p])); }\nfunction Content(",
+    );
+  assert.throws(() => planSettingsNav(twice), /locate: the settings sidebar's items found 2x/);
 });
 
 test("renamed identifiers: the route and the entry are still found", async () => {

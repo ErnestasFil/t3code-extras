@@ -12,7 +12,7 @@
 //                 Optional: without it the row shows T3's label until the thread exists.
 //   chat header   (feature "review-draft-title") T3's builder of a draft's thread, as the chat view
 //                 shows it: `F(t.environmentId, { id: e, projectId, title: <"New thread">, ... })`,
-//                 e and t parameters of the builder. The title becomes
+//                 known by that title and by the fields of a whole thread (BUILT). The title becomes
 //                 `globalThis.__t3xReviewDraftTitle?.(t.environmentId, e) ?? <T3's title>`. The chat
 //                 view builds it on every render.
 // Throws "locate: ..." when one isn't found; that part is then skipped, and T3 shows its own title.
@@ -24,21 +24,18 @@ import {
   getProperty,
   isFunction,
   isIdentifier,
+  isMember,
   parseModule,
   propertyKey,
   walk,
 } from "../../ast.mjs";
-import { findClientChunk } from "../assets.mjs";
+import { findChunkByClues } from "../assets.mjs";
+import { agree, hasMost } from "../lookups.mjs";
 import { CLIENT, DRAFT_TITLE } from "./locate.mjs";
 
 const fail = (message) => {
   throw new Error(`locate: ${message}`);
 };
-const keysOf = (node) =>
-  node?.type === "ObjectExpression" || node?.type === "ObjectPattern"
-    ? node.properties.filter((p) => p.type === "Property").map(propertyKey)
-    : [];
-
 // ---- the sidebar's draft row (main chunk)
 export function planDraftRowTitle(source) {
   const ast = parseModule(source);
@@ -99,32 +96,47 @@ export function headerTitle(environmentId, id, original) {
   return `(globalThis.${DRAFT_TITLE}?.(${environmentId},${id})??${original})`;
 }
 
-export function planDraftHeaderTitle(source) {
+const BUILT = [
+  "projectId",
+  "modelSelection",
+  "runtimeMode",
+  "interactionMode",
+  "activeProviderThreadId",
+  "lineage",
+  "forkedFrom",
+  "createdBy",
+  "creationSource",
+  "latestRunId",
+];
+export function planDraftHeaderTitle(source, { notes } = {}) {
   const ast = parseModule(source);
-  const found = [];
+  const text = (node) => source.slice(node.start, node.end);
+  const untitled = [];
+  const whole = [];
+  const environments = new Map();
+  // `t` or `t.environmentId`: reading it again changes nothing.
+  const plain = (node) => isIdentifier(node) || (isMember(node, node?.property?.name) && plain(node.object));
   walk.fullAncestor(ast, (node, _state, ancestors) => {
     if (node.type !== "ObjectExpression") return;
-    const keys = keysOf(node);
-    if (!["id", "projectId", "title", "modelSelection", "runtimeMode"].every((k) => keys.includes(k))) return;
-    const title = getProperty(node, "title").value;
-    if (!containsString(title, "New thread")) return;
-    const id = getProperty(node, "id").value;
+    const title = getProperty(node, "title")?.value;
+    if (!title || !plain(getProperty(node, "id")?.value)) return;
+    // Its environment: F(t.environmentId, { ... }), or named in the object itself.
     const call = ancestors.at(-2);
-    if (call?.type !== "CallExpression" || call.arguments.length !== 2 || call.arguments[1] !== node) return;
-    const env = call.arguments[0];
-    if (env.type !== "MemberExpression" || env.computed || env.property.name !== "environmentId") return;
-    if (!isIdentifier(env.object) || !isIdentifier(id)) return;
-    const fn = ancestors.findLast(isFunction);
-    const params = (fn?.params ?? []).map((p) => (p.type === "AssignmentPattern" ? p.left : p));
-    const isParam = (name) => params.some((p) => isIdentifier(p, name));
-    if (!isParam(id.name) || !isParam(env.object.name)) return;
-    found.push({ title, environmentId: `${env.object.name}.environmentId`, id: id.name });
+    const first = call?.type === "CallExpression" && call.arguments[1] === node ? call.arguments[0] : null;
+    const environment = isMember(first, "environmentId") ? first : getProperty(node, "environmentId")?.value;
+    if (!plain(environment)) return;
+    environments.set(node, environment);
+    if (containsString(title, "New thread") && getProperty(node, "projectId")) untitled.push(node);
+    if (hasMost(node, BUILT)) whole.push(node);
   });
-  if (found.length !== 1)
-    fail(
-      `T3's draft thread builder (F(t.environmentId, { id, title: "New thread", ... })) found ${found.length}x (need 1)`,
-    );
-  const { title, environmentId, id } = found[0];
+  const thread = agree(
+    "T3's draft thread builder",
+    { 'its title "New thread"': untitled, "the fields of a whole thread": whole },
+    notes,
+  );
+  const title = getProperty(thread, "title").value;
+  const environmentId = text(environments.get(thread));
+  const id = text(getProperty(thread, "id").value);
   return {
     edits: [
       {
@@ -143,7 +155,10 @@ export function planDraftHeaderTitle(source) {
 export function selfTestDraftHeaderTitle(code, plan) {
   const name = DRAFT_TITLE.replace(/\$/g, "\\$");
   assert.equal(code.split(`globalThis.${DRAFT_TITLE}?.(`).length - 1, 1, "one title wrapped");
-  assert.match(code, new RegExp(`title:\\(globalThis\\.${name}\\?\\.\\(${plan.environmentId.replace(".", "\\.")},`));
+  assert.match(
+    code,
+    new RegExp(`title:\\(globalThis\\.${name}\\?\\.\\(${plan.environmentId.replace(/[.$]/g, "\\$&")},`),
+  );
   const expression = headerTitle("t.environmentId", "e", "`New thread`");
   const run = (host) => {
     const sandbox = { t: { environmentId: "local" }, e: "thread-new", ...host };
@@ -161,12 +176,17 @@ export function selfTestDraftHeaderTitle(code, plan) {
   return ["header: a draft from a row shows the pull request's title"];
 }
 
-// The chunk with T3's builder of a draft's thread (its "New thread" title).
-const isDraftThreadChunk = (source) =>
-  source.includes("`New thread`") && source.includes("activeProviderThreadId:") && source.includes("projectId:");
+// The chunk with T3's builder of a draft's thread.
+const draftThreadClues = {
+  'its title "New thread"': (source) => /title:[^,{}]{0,40}[`"']New thread[`"']/.test(source),
+  "a whole thread without a provider's": (source) => /activeProviderThreadId:null,lineage:/.test(source),
+  "its model from the project": (source) =>
+    /providerInstanceId:([\w$]+)\.instanceId,modelSelection:/.test(source) ||
+    /\([\w$]+\.environmentId,\{id:[\w$]+,projectId:/.test(source),
+};
 
-export async function buildDraftHeaderTitlePatch(source) {
-  const plan = planDraftHeaderTitle(source);
+export async function buildDraftHeaderTitlePatch(source, { notes } = {}) {
+  const plan = planDraftHeaderTitle(source, { notes });
   const code = applyEdits(source, plan.edits);
   parseModule(code); // throws on a syntax error
   const report = selfTestDraftHeaderTitle(code, plan);
@@ -176,6 +196,6 @@ export async function buildDraftHeaderTitlePatch(source) {
 export const reviewDraftTitleFeature = {
   id: "review-draft-title",
   title: "Review reminders: a new thread's draft shows the pull request's title",
-  findTarget: (archive) => findClientChunk(archive, "the draft thread builder", isDraftThreadChunk),
-  build: (source) => buildDraftHeaderTitlePatch(source),
+  findTarget: (archive, notes) => findChunkByClues(archive, "the draft thread builder", draftThreadClues, notes),
+  build: (source, context) => buildDraftHeaderTitlePatch(source, context),
 };

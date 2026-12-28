@@ -27,26 +27,30 @@
 import assert from "node:assert/strict";
 import {
   Tally,
+  uiText,
   afterImports,
   applyEdits,
   comparedToString,
   getProperty,
+  assignedValues,
   isIdentifier,
   isMember,
+  isMethodCall,
   isModuleBinding,
   moduleBindings,
   parseModule,
   propertyKey,
+  scopeNames,
   stringValue,
   walk,
 } from "../../ast.mjs";
-import { findClientChunk } from "../assets.mjs";
+import { CLIENT_ASSETS, findChunkByClues } from "../assets.mjs";
 import { evaluatePrelude } from "../emitted-code.mjs";
+import { agree } from "../lookups.mjs";
 
 export const EXTRAS_PATH = "/settings/t3code-extras";
 export const EXTRAS_LABEL = "T3 Code Extras";
-const LABS_PATH = "/settings/labs";
-const LABS_FILE_ROUTE = "/_chat/settings/labs";
+export const LABS_PATH = "/settings/labs";
 const EXTRAS_FILE_ROUTE = "/_chat/settings/t3code-extras";
 const LABS_CHILD_KEY = "ChatSettingsLabsRoute";
 const EXTRAS_CHILD_KEY = "ChatSettingsT3codeExtrasRoute";
@@ -78,89 +82,122 @@ function objectsWith(ast, keys) {
   return found;
 }
 
+// The settings pages the source declares routes for: [{ path: "/settings/labs", file: "the chunk it loads" }].
+const FILE_ROUTE =
+  /[`"']\/_chat(\/settings(?:\/[\w-]+)?)[`"']\)\(\{(?:(?![`"']\/_chat)[\s\S]){0,300}?import\([`"']\.\/([^`"']+)[`"']\)/g;
+export const settingsRoutes = (source) =>
+  source.includes("/_chat/settings") ? [...source.matchAll(FILE_ROUTE)].map(([, path, file]) => ({ path, file })) : [];
+
+// Object literals listing settings pages by path, "/settings/labs" (or what T3 calls it now) among them.
+const pathMaps = (ast, labsPath) =>
+  objectsWith(ast, [labsPath]).filter(
+    ({ node }) => node.properties.filter((p) => propertyKey(p)?.startsWith("/settings/")).length >= 3,
+  );
+
 // ---------------------------------------------------------------- settings-route (main chunk)
 
-// The main chunk is the one listing the Labs route in the settings layout's children.
-export const isRouteTreeChunk = (source) => source.includes(LABS_CHILD_KEY) && source.includes(LABS_FILE_ROUTE);
+// The main chunk is the one with the router's route tree.
+const routeTreeClues = {
+  "the settings layout's children": (source) => source.includes(LABS_CHILD_KEY),
+  "the settings pages' routes": (source) => settingsRoutes(source).length > 1,
+};
 
-export function planSettingsRoute(source) {
+// `labs`: { path, file }, the Labs page's address and the chunk it loads (see labsPage).
+export function planSettingsRoute(source, { labs = { path: LABS_PATH, file: null }, notes } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const moduleNames = moduleBindings(ast);
-  const topLevel = (declarator) =>
-    ast.body.find((s) => s.type === "VariableDeclaration" && s.declarations.includes(declarator));
-
+  // The module's `name = <init>` declarators; the route tree is made of them.
+  const declarators = new Map(
+    ast.body
+      .flatMap((node) => (node.type === "VariableDeclaration" ? node.declarations : []))
+      .filter((d) => isIdentifier(d.id) && d.init)
+      .map((d) => [d.id.name, d]),
+  );
   // R = F("/_chat/settings/labs")({ component, ... })
-  const fileRoutes = [];
-  // L = R.update({ id: "/labs", path: "/labs", getParentRoute })
-  const updates = [];
-  walk.simple(ast, {
-    VariableDeclarator(node) {
-      const init = node.init;
-      if (!isIdentifier(node.id) || init?.type !== "CallExpression") return;
-      const [options] = init.arguments;
-      const callee = init.callee;
-      if (
-        callee.type === "CallExpression" &&
-        isIdentifier(callee.callee) &&
-        stringValue(callee.arguments[0]) === LABS_FILE_ROUTE &&
-        options?.type === "ObjectExpression"
-      )
-        fileRoutes.push({ node, factory: callee.callee.name, options });
-      if (
-        isMember(callee, "update") &&
-        isIdentifier(callee.object) &&
-        options?.type === "ObjectExpression" &&
-        stringValue(getProperty(options, "path")?.value) === "/labs"
-      )
-        updates.push({ node, route: callee.object.name, options });
-    },
+  const fileRoute = (d) => {
+    const { callee, arguments: args } = d?.init?.type === "CallExpression" ? d.init : {};
+    if (callee?.type !== "CallExpression" || !isIdentifier(callee.callee) || args[0]?.type !== "ObjectExpression")
+      return null;
+    return { node: d, factory: callee.callee.name, address: stringValue(callee.arguments[0]), options: args[0] };
+  };
+  // L = R.update({ id: "/labs", path: "/labs", getParentRoute }): R's place in the tree
+  const placed = [...declarators.values()].flatMap((node) => {
+    const { callee, arguments: args } = node.init.type === "CallExpression" ? node.init : {};
+    if (!isMember(callee, "update") || !isIdentifier(callee.object) || args[0]?.type !== "ObjectExpression") return [];
+    const route = fileRoute(declarators.get(callee.object.name));
+    return route ? [{ node, route, options: args[0] }] : [];
   });
-  if (fileRoutes.length !== 1) fail(`the Labs file route found ${fileRoutes.length}x (need 1)`);
-  const labs = fileRoutes[0];
-  if (!getProperty(labs.options, "component")) fail("the Labs route names no component");
-  if (!topLevel(labs.node) || !moduleNames.has(labs.factory)) fail("the Labs file route isn't at module level");
-  const attached = updates.filter((u) => u.route === labs.node.id.name);
-  if (attached.length !== 1) fail(`the Labs route's place in the tree found ${attached.length}x (need 1)`);
-  const update = attached[0];
-  const parent = getProperty(update.options, "getParentRoute")?.value;
+  const where = (test) => placed.filter(test).map(({ node }) => node);
+  const segment = labs.path.replace(/^\/settings/, "");
+  const listed = objectsWith(ast, [LABS_CHILD_KEY])
+    .map(({ node }) => getProperty(node, LABS_CHILD_KEY).value)
+    .filter((value) => isIdentifier(value));
+  const place = agree(
+    "the Labs page's place in the route tree",
+    {
+      "its route's address": where(({ route }) => route.address === `/_chat${labs.path}`),
+      "its path": where(({ options }) =>
+        ["id", "path"].some((key) => stringValue(getProperty(options, key)?.value) === segment),
+      ),
+      "its name among the settings layout's children": where(({ node }) =>
+        listed.some((value) => value.name === node.id.name),
+      ),
+      ...(labs.file && {
+        "the chunk it loads": where(({ route }) => text(route.options).includes(`./${labs.file}`)),
+      }),
+    },
+    notes,
+  );
+  const { node: update, route: labsRoute, options } = placed.find(({ node }) => node === place);
+  if (!getProperty(labsRoute.options, "component")) fail("the Labs route names no component");
+  if (!moduleNames.has(labsRoute.factory)) fail("the Labs file route isn't at module level");
+  const parent = getProperty(options, "getParentRoute")?.value;
   if (!parent) fail("the Labs route has no getParentRoute");
-  if (!topLevel(update.node)) fail("the Labs route isn't attached at module level");
 
   // { ..., ChatSettingsLabsRoute: L, ... }: the settings layout's children.
-  const children = objectsWith(ast, [LABS_CHILD_KEY]).filter(({ node }) =>
-    isIdentifier(getProperty(node, LABS_CHILD_KEY).value, update.node.id.name),
+  const lists = objectsWith(ast, []).flatMap(({ node }) => {
+    const entry = node.properties.find((p) => p.type === "Property" && isIdentifier(p.value, update.id.name));
+    return entry ? [{ node, entry }] : [];
+  });
+  const children = agree(
+    "the settings layout's children",
+    {
+      "the Labs route's name": lists.filter(({ entry }) => propertyKey(entry) === LABS_CHILD_KEY).map((l) => l.node),
+      "a list of routes with the Labs route": lists
+        .filter(({ node }) => node.properties.every((p) => p.type === "Property" && isIdentifier(p.value)))
+        .map((l) => l.node),
+    },
+    notes,
   );
-  if (children.length !== 1) fail(`the settings layout's children found ${children.length}x (need 1)`);
-  if (children[0].node.start < update.node.end) fail("the settings layout's children come before the Labs route");
-  if (getProperty(children[0].node, EXTRAS_CHILD_KEY)) fail("the route is already there");
+  const { entry } = lists.find(({ node }) => node === children);
+  if (children.start < update.end) fail("the settings layout's children come before the Labs route");
+  if (getProperty(children, EXTRAS_CHILD_KEY)) fail("the route is already there");
 
   // The sidebar's labels: { "/settings/labs": q`Labs`, "/settings/about": q`About`, ... }; the other
   // maps keyed by path have plain values (null, a scope name).
-  const labels = objectsWith(ast, [LABS_PATH, "/settings/about"]).filter(({ node }) =>
-    ["CallExpression", "TaggedTemplateExpression"].includes(getProperty(node, LABS_PATH).value.type),
+  const maps = pathMaps(ast, labs.path);
+  const mapped = (test) => maps.filter(({ node }) => test(getProperty(node, labs.path).value)).map(({ node }) => node);
+  const labels = agree(
+    "the settings sidebar's labels",
+    {
+      "texts to translate": mapped((value) => ["CallExpression", "TaggedTemplateExpression"].includes(value.type)),
+      'the label "Labs"': mapped((value) => uiText(value) === "Labs"),
+    },
+    notes,
   );
-  if (labels.length !== 1) fail(`the settings sidebar's labels found ${labels.length}x (need 1)`);
 
   const route =
-    `${labs.factory}(${JSON.stringify(EXTRAS_FILE_ROUTE)})({component:${labs.node.id.name}.options.component,` +
+    `${labsRoute.factory}(${JSON.stringify(EXTRAS_FILE_ROUTE)})({component:${labsRoute.node.id.name}.options.component,` +
     `remountDeps:()=>[${JSON.stringify(EXTRAS_PATH)}]})` +
     `.update({id:"/t3code-extras",path:"/t3code-extras",getParentRoute:${text(parent)}})`;
-  const after = (node) => node.end;
+  const after = ({ end }, inserted) => ({ start: end, end, text: inserted });
   const edits = [
-    { start: after(update.node), end: after(update.node), text: `,${ROUTE_VAR}=${route}` },
-    {
-      start: after(getProperty(children[0].node, LABS_CHILD_KEY)),
-      end: after(getProperty(children[0].node, LABS_CHILD_KEY)),
-      text: `,${EXTRAS_CHILD_KEY}:${ROUTE_VAR}`,
-    },
-    {
-      start: after(getProperty(labels[0].node, LABS_PATH)),
-      end: after(getProperty(labels[0].node, LABS_PATH)),
-      text: `,${JSON.stringify(EXTRAS_PATH)}:${JSON.stringify(EXTRAS_LABEL)}`,
-    },
+    after(update, `,${ROUTE_VAR}=${route}`),
+    after(entry, `,${EXTRAS_CHILD_KEY}:${ROUTE_VAR}`),
+    after(getProperty(labels, labs.path), `,${JSON.stringify(EXTRAS_PATH)}:${JSON.stringify(EXTRAS_LABEL)}`),
   ];
-  return { edits, route, bindings: { factory: labs.factory, labsRoute: labs.node.id.name } };
+  return { edits, route, bindings: { factory: labsRoute.factory, labsRoute: labsRoute.node.id.name } };
 }
 
 // Runs the inserted route with a stand-in for T3's file route factory, and checks the three edits
@@ -196,18 +233,18 @@ export function selfTestSettingsRoute(code, plan) {
   assert.equal(route.options.id, "/t3code-extras");
   assert.equal(typeof route.options.getParentRoute, "function");
 
-  const children = objectsWith(ast, [LABS_CHILD_KEY, EXTRAS_CHILD_KEY]);
+  const children = objectsWith(ast, [EXTRAS_CHILD_KEY]);
   assert.equal(children.length, 1, "in the settings layout's children");
   assert.ok(isIdentifier(getProperty(children[0].node, EXTRAS_CHILD_KEY).value, ROUTE_VAR));
-  const labels = objectsWith(ast, [LABS_PATH, EXTRAS_PATH]).filter(
+  const labels = objectsWith(ast, [EXTRAS_PATH]).filter(
     ({ node }) => stringValue(getProperty(node, EXTRAS_PATH).value) === EXTRAS_LABEL,
   );
   assert.equal(labels.length, 1, "a sidebar label");
   return [`route: ${EXTRAS_PATH}, rendered by the Labs route's component`, `label: ${EXTRAS_LABEL}`];
 }
 
-export function buildSettingsRoutePatch(source) {
-  const plan = planSettingsRoute(source);
+export function buildSettingsRoutePatch(source, context) {
+  const plan = planSettingsRoute(source, context);
   const code = applyEdits(source, plan.edits);
   parseModule(code); // throws on a syntax error
   return { code, plan, report: selfTestSettingsRoute(code, plan) };
@@ -215,9 +252,13 @@ export function buildSettingsRoutePatch(source) {
 
 // ---------------------------------------------------------------- settings-nav (layout chunk)
 
-// The settings layout: its sidebar items carry data-settings-section.
-export const isSettingsLayoutChunk = (source) =>
-  source.includes("data-settings-section") && source.includes(`${JSON.stringify(LABS_PATH)}:`);
+// The settings layout: its sidebar items carry data-settings-section, and it is what the route around the
+// settings pages loads.
+const layoutClues = {
+  "the sidebar's items": (source) =>
+    source.includes("data-settings-section") && /["'`]\/settings\/[\w-]+["'`]:/.test(source),
+  "the chunk its route loads": (source) => settingsRoutes(source).find((r) => r.path === "/settings")?.file,
+};
 
 // Runs inside T3 Code (injected with Function.prototype.toString). `config`: { path, after, icon:
 // { name, node } }. `getBindings()`: { factory (lucide's icon factory, or null), fallback (the Labs
@@ -256,35 +297,43 @@ export function createSettingsNav(config, getBindings) {
   };
 }
 
-export function planSettingsNav(source) {
+export function planSettingsNav(source, { labs = { path: LABS_PATH }, notes } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const moduleNames = moduleBindings(ast);
 
-  // { "/settings/general": GearIcon, ..., "/settings/labs": FlaskIcon, ... }
-  const icons = objectsWith(ast, [LABS_PATH, "/settings/about"]).filter(
-    ({ node }) =>
-      node.properties.length >= 5 &&
-      node.properties.every((p) => p.type === "Property" && isIdentifier(p.value) && propertyKey(p)?.startsWith("/")),
-  );
-  if (icons.length !== 1) fail(`the settings sidebar's icons found ${icons.length}x (need 1)`);
-  const labsIcon = getProperty(icons[0].node, LABS_PATH).value;
-  if (!isModuleBinding(labsIcon.name, icons[0].ancestors, moduleNames)) fail("the Labs icon isn't a module binding");
-  if (getProperty(icons[0].node, EXTRAS_PATH)) fail("the entry is already there");
-
-  // group.paths.map((path) => ...{ "data-settings-section": path, ... }...)
-  const lists = [];
-  // G.has(pathname) || pathname === "/settings/projects" ...: the environment-free paths.
-  const globals = new Tally();
+  // group.paths.map((path) => ... <item data-settings-section={path}> <Icon of icons[path]> ...): every
+  // `x.map((path) => ...)` with what tells whether it is that one.
+  const lists = new Map();
+  // Which of this module's variables its callback reads by path: { name of the variable -> its `.map` calls }.
+  const readByPath = new Map();
+  // G.has(pathname) || pathname === "/settings/projects" ...: the environment-free paths, and
+  // <provider deviceOnly={G.has(pathname)}>.
+  const globals = { compared: new Set(), deviceOnly: new Set() };
   // F("snap-shot", [["path", {...}], ...]): lucide's icon factory, for an icon of our own.
   const factories = new Tally();
+  // The `.map` call whose callback has `name` as its first parameter, for a use of it at `ancestors`.
+  const mapOf = (name, ancestors) => {
+    const at = ancestors.findLastIndex((node) => scopeNames(node).includes(name));
+    const [call, fn] = [ancestors[at - 1], ancestors[at]];
+    return isMethodCall(call, "map") && call.arguments[0] === fn && isIdentifier(fn.params?.[0], name) ? call : null;
+  };
+  // The set asked in `G.has(...)`, a module-level name, or null.
+  const askedSet = (node, ancestors) =>
+    isMethodCall(node, "has") &&
+    isIdentifier(node.callee.object) &&
+    isModuleBinding(node.callee.object.name, ancestors, moduleNames)
+      ? node.callee.object.name
+      : null;
   walk.fullAncestor(ast, (node, _state, ancestors) => {
-    if (node.type === "CallExpression" && isMember(node.callee, "map") && isMember(node.callee.object, "paths")) {
-      let item = false;
-      walk.full(node.arguments[0] ?? node, (n) => {
-        if (n.type === "Property" && propertyKey(n) === "data-settings-section") item = true;
-      });
-      if (item) lists.push(node.callee.object);
+    if (node.type === "Property" && propertyKey(node) === "data-settings-section" && isIdentifier(node.value)) {
+      const call = mapOf(node.value.name, ancestors);
+      if (call) lists.set(call, true);
+    }
+    if (isMethodCall(node, "map") && !lists.has(node)) lists.set(node, false);
+    if (node.type === "MemberExpression" && node.computed && isIdentifier(node.object) && isIdentifier(node.property)) {
+      const call = isModuleBinding(node.object.name, ancestors, moduleNames) && mapOf(node.property.name, ancestors);
+      if (call) readByPath.set(node.object.name, (readByPath.get(node.object.name) ?? new Set()).add(call));
     }
     if (node.type === "LogicalExpression" && node.operator === "||") {
       const operands = [];
@@ -294,15 +343,12 @@ export function planSettingsNav(source) {
       const compared = operands.map((n) => comparedToString(n, "/settings/projects")).find(Boolean);
       if (compared)
         for (const n of operands)
-          if (
-            n.type === "CallExpression" &&
-            isMember(n.callee, "has") &&
-            isIdentifier(n.callee.object) &&
-            isIdentifier(n.arguments[0], compared) &&
-            isModuleBinding(n.callee.object.name, ancestors, moduleNames)
-          )
-            globals.add(n.callee.object.name);
+          if (askedSet(n, ancestors) && isIdentifier(n.arguments[0], compared))
+            globals.compared.add(askedSet(n, ancestors));
     }
+    if (node.type === "Property" && propertyKey(node) === "deviceOnly")
+      for (const value of isIdentifier(node.value) ? assignedValues(node.value.name, ancestors) : [node.value])
+        if (askedSet(value, ancestors)) globals.deviceOnly.add(askedSet(value, ancestors));
     if (
       node.type === "CallExpression" &&
       isIdentifier(node.callee) &&
@@ -320,31 +366,66 @@ export function planSettingsNav(source) {
     )
       factories.add(node.callee.name);
   });
-  if (lists.length !== 1) fail(`the settings sidebar's items found ${lists.length}x (need 1)`);
-  const globalPaths = globals.top();
-  if (!globalPaths) fail("the settings without an environment not found");
-  const factory = factories.top() ?? null;
 
-  const labsProperty = getProperty(icons[0].node, LABS_PATH);
+  // { "/settings/general": GearIcon, ..., "/settings/labs": FlaskIcon, ... }
+  const maps = pathMaps(ast, labs.path);
+  const variableOf = ({ ancestors }) => ancestors.findLast((node) => node.type === "VariableDeclarator")?.id.name;
+  const icons = agree(
+    "the settings sidebar's icons",
+    {
+      "a component for each path": maps
+        .filter(({ node }) => node.properties.every((p) => p.type === "Property" && isIdentifier(p.value)))
+        .map(({ node }) => node),
+      "read by the path of an item": maps.filter((map) => readByPath.has(variableOf(map))).map(({ node }) => node),
+    },
+    notes,
+  );
+  const labsProperty = getProperty(icons, labs.path);
+  if (getProperty(icons, EXTRAS_PATH)) fail("the entry is already there");
+  const iconsRead = readByPath.get(variableOf(maps.find(({ node }) => node === icons))) ?? new Set();
+  const labsIcon = isIdentifier(labsProperty.value) && moduleNames.has(labsProperty.value.name);
+
+  const list = agree(
+    "the settings sidebar's items",
+    {
+      "data-settings-section": [...lists].filter(([, marked]) => marked).map(([call]) => call),
+      "a list of paths": [...lists.keys()].filter((call) => isMember(call.callee.object, "paths")),
+      "their icons": [...iconsRead],
+    },
+    notes,
+  ).callee.object;
+  // Without it the page has an environment picker above it, like most of T3's: no reason to lose the entry.
+  let globalPaths = null;
+  try {
+    globalPaths = agree(
+      "the settings without an environment",
+      { "the paths compared next to them": globals.compared, "what switches the picker off": globals.deviceOnly },
+      notes,
+    );
+  } catch (error) {
+    notes?.push(`nav: the page has an environment picker (${error.message})`);
+  }
+
   const edits = [
     { start: labsProperty.end, end: labsProperty.end, text: `,${JSON.stringify(EXTRAS_PATH)}:${NAV}.Icon` },
-    { start: lists[0].start, end: lists[0].start, text: `${NAV}.paths(` },
-    { start: lists[0].end, end: lists[0].end, text: `)` },
+    { start: list.start, end: list.start, text: `${NAV}.paths(` },
+    { start: list.end, end: list.end, text: `)` },
   ];
   return {
     edits,
-    bindings: { factory, fallback: labsIcon.name, globalPaths },
-    list: text(lists[0]),
+    bindings: { factory: factories.top() ?? null, fallback: labsIcon ? labsProperty.value.name : null, globalPaths },
+    after: labs.path,
+    list: text(list),
   };
 }
 
-export function navPrelude(bindings) {
-  const config = { path: EXTRAS_PATH, after: LABS_PATH, icon: { name: "t3code-extras", node: PUZZLE } };
+export function navPrelude(bindings, after = LABS_PATH) {
+  const config = { path: EXTRAS_PATH, after, icon: { name: "t3code-extras", node: PUZZLE } };
   const getter = (key, expression) => `get ${key}(){return ${expression}}`;
   const page = [
     getter("factory", bindings.factory ?? "null"),
-    getter("fallback", bindings.fallback),
-    getter("globalPaths", bindings.globalPaths),
+    getter("fallback", bindings.fallback ?? "()=>null"),
+    getter("globalPaths", bindings.globalPaths ?? "null"),
   ].join(",");
   return `\nvar ${NAV}=(${createSettingsNav.toString()})(${JSON.stringify(config)},()=>({${page}}));\n`;
 }
@@ -362,11 +443,11 @@ export function selfTestSettingsNav(code, plan) {
     [plan.bindings.globalPaths, globalPaths],
   ]);
   const nav = evaluatePrelude(code, NAV, stubs);
-  assert.ok(globalPaths.has(EXTRAS_PATH), "a page without an environment picker");
-  const more = ["/settings/maintenance", LABS_PATH, "/settings/about", "/settings/archived"];
+  if (plan.bindings.globalPaths) assert.ok(globalPaths.has(EXTRAS_PATH), "a page without an environment picker");
+  const more = ["/settings/maintenance", plan.after, "/settings/about", "/settings/archived"];
   assert.deepEqual(nav.paths(more), [
     "/settings/maintenance",
-    LABS_PATH,
+    plan.after,
     EXTRAS_PATH,
     "/settings/about",
     "/settings/archived",
@@ -379,20 +460,20 @@ export function selfTestSettingsNav(code, plan) {
     assert.equal(made[0].node[0][0], "path");
     report.push("nav: a puzzle icon made with T3's lucide factory");
   } else {
-    assert.equal(nav.Icon, fallback);
+    if (plan.bindings.fallback) assert.equal(nav.Icon, fallback);
     report.push("nav: lucide's icon factory not found, the Labs icon is used");
   }
   assert.equal(nav.Icon, nav.Icon, "made once");
 
   const ast = parseModule(code);
-  const icons = objectsWith(ast, [LABS_PATH, EXTRAS_PATH]);
+  const icons = objectsWith(ast, [plan.after, EXTRAS_PATH]);
   assert.equal(icons.length, 1, "an icon for the entry");
   assert.equal(
     code.slice(getProperty(icons[0].node, EXTRAS_PATH).value.start, getProperty(icons[0].node, EXTRAS_PATH).value.end),
     `${NAV}.Icon`,
   );
   assert.ok(code.includes(`${NAV}.paths(${plan.list}).map(`), "the sidebar lists the entry");
-  report.push(`nav: "${EXTRAS_LABEL}" after Labs, without an environment picker`);
+  report.push(`nav: "${EXTRAS_LABEL}" after Labs${plan.bindings.globalPaths ? ", without an environment picker" : ""}`);
   return report;
 }
 
@@ -407,33 +488,48 @@ async function assertLabsReady(labsReady, context) {
 }
 
 // `built`: the route must be there.
-export async function buildSettingsNavPatch(source, { built = [], archive, labsReady } = {}) {
+export async function buildSettingsNavPatch(source, { built = [], archive, labsReady, labs, notes } = {}) {
   if (!built.includes("settings-route")) throw new Error("the settings route was not added (settings-route skipped)");
   await assertLabsReady(labsReady, { archive, built });
-  const plan = planSettingsNav(source);
+  const plan = planSettingsNav(source, { labs, notes });
   const at = afterImports(parseModule(source));
-  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: navPrelude(plan.bindings) }]);
+  const code = applyEdits(source, [...plan.edits, { start: at, end: at, text: navPrelude(plan.bindings, plan.after) }]);
   parseModule(code); // throws on a syntax error
   return { code, plan, report: selfTestSettingsNav(code, plan) };
 }
 
-export function settingsRouteFeatureFor(labsReady) {
+// The Labs page: { path, file }. Its address is that of the route loading its chunk, so that the entry still
+// goes right after the page if T3 gives it another address.
+function labsPage(archive, findLabs, notes) {
+  const file = findLabs(archive).split("/").at(-1);
+  let path = null;
+  archive.findScripts(CLIENT_ASSETS, (source) => {
+    path ??= settingsRoutes(source).find((route) => route.file === file)?.path;
+    return false;
+  });
+  if (path && path !== LABS_PATH) notes?.push(`clues: T3's Labs page is at ${path} now, known by its content`);
+  return { path: path ?? LABS_PATH, file };
+}
+
+// `labsReady`, `findLabs(archive)`: see index.mjs.
+export function settingsRouteFeatureFor(labsReady, findLabs) {
   return {
     id: "settings-route",
     title: "A route for the T3 Code Extras settings page",
-    findTarget: (archive) => findClientChunk(archive, "the router's route tree", isRouteTreeChunk),
-    async build(source, { built, archive }) {
+    findTarget: (archive, notes) => findChunkByClues(archive, "the router's route tree", routeTreeClues, notes),
+    async build(source, { built, archive, notes }) {
       await assertLabsReady(labsReady, { archive, built });
-      return buildSettingsRoutePatch(source);
+      return buildSettingsRoutePatch(source, { labs: labsPage(archive, findLabs, notes), notes });
     },
   };
 }
 
-export function settingsNavFeature(labsReady) {
+export function settingsNavFeature(labsReady, findLabs) {
   return {
     id: "settings-nav",
     title: "T3 Code Extras entry in the Settings sidebar, under Labs",
-    findTarget: (archive) => findClientChunk(archive, "the settings sidebar", isSettingsLayoutChunk),
-    build: (source, { built, archive }) => buildSettingsNavPatch(source, { built, archive, labsReady }),
+    findTarget: (archive, notes) => findChunkByClues(archive, "the settings sidebar", layoutClues, notes),
+    build: (source, { built, archive, notes }) =>
+      buildSettingsNavPatch(source, { built, archive, labsReady, labs: labsPage(archive, findLabs), notes }),
   };
 }
