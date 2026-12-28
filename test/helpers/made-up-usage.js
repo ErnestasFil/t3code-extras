@@ -317,6 +317,7 @@ export function madeUpUsage({ marker, version }) {
       look();
       return true;
     },
+    hasChanged: () => madeUp.frames.some((frame) => frame.total !== madeUp.frames[0].total),
     stop() {
       madeUp.isRecording = false;
       return madeUp.frames;

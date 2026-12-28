@@ -16,6 +16,10 @@ const two = (second) => [
   { id: "two", label: "Laptop", size: 0.4, own: 200, marked: 400, ...second },
 ];
 
+async function until(test) {
+  for (const end = Date.now() + 10_000; Date.now() < end; await sleep(50)) if (await test()) return;
+}
+
 // What is on the page, without how much it is dimmed.
 const CONTENT = ["total", "dates", "chartTitle", "legend", "lines", "counts", "list", "notice", "menu", "height"];
 const contentOf = (frame) => JSON.stringify(CONTENT.map((key) => frame[key]));
@@ -33,10 +37,16 @@ describe("frame by frame", { ...skip, concurrency: 3 }, () => {
     try {
       await usage.call("setMachines", machines);
       await sleep(900);
+      await until(async () => (await usage.call("state")).list !== null);
       await first(usage);
       await usage.call("record");
       await act(usage);
       await sleep(wait);
+      // On a busy computer: until the page has changed, then time to see whether it does again.
+      if (!(await usage.call("hasChanged"))) {
+        await until(() => usage.call("hasChanged"));
+        await sleep(wait);
+      }
       const frames = await usage.call("stop");
       assert.deepEqual(usage.errors, []);
       return frames;
