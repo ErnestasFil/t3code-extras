@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createFeatureFlags } from "../../src/client/feature-flags.js";
 import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
-import { SWITCHES, buildSettingsPatch } from "../../src/features/settings/index.mjs";
+import { SWITCHES, buildSettingsPatch, isLabsChunk } from "../../src/features/settings/index.mjs";
 import { CLIENT, planSettings } from "../../src/features/settings/locate.mjs";
 import {
   fakeSettingsService,
@@ -142,6 +142,34 @@ test("a section kept in a local first (memoized) is found too", () => {
     "let v = (0, K.jsxs)(R, { id: `beta`, title: `Beta`, children: [] }); return (0, K.jsx)(L, { children: v });";
   const { edits } = planSettings(chunk({ page }));
   assert.equal(edits[0].start, chunk({ page }).indexOf("children: v") + "children: ".length);
+});
+
+// Since 0.1.19-nightly.20261228.6911: <SettingsSection {...subsection("beta")}>, as T3's compiler writes it.
+test("the Beta section with its id and title spread from a call is found", () => {
+  const rows = "children: [(0, K.jsx)(A, {}), (0, K.jsx)(S, {})]";
+  for (const [what, before, spread] of [
+    [
+      "kept by the compiler",
+      "let e = c(3), t = z(), r; e[1] === t ? r = e[2] : (r = t(`beta`), e[1] = t, e[2] = r);",
+      "r",
+    ],
+    ["in place", "let t = z();", "t(`beta`)"],
+  ]) {
+    const section = `(0, K.jsxs)(R, { ...${spread}, ${rows} })`;
+    const source = chunk({ page: `${before} return (0, K.jsx)(L, { banner: n, children: ${section} });` });
+    const { bindings } = planSettings(source);
+    assert.deepEqual([bindings.Section, bindings.PageWrapper], ["R", "L"], what);
+    const ours = `(0,K.jsxs)(K.Fragment,{children:[${section},(0,K.jsx)(${CLIENT}.Section,{})]})`;
+    assert.ok(placed(source).includes(`{ banner: n, children: ${ours} }`), what);
+    assert.ok(isLabsChunk(`${source}export { Page as component };`), what);
+    // Another section's name, or two Beta sections of different kinds: skip.
+    assert.throws(() => planSettings(source.replace("`beta`", "`other`")), /settings section component .* found 0x/);
+    const two = source.replace(
+      "function Page()",
+      `function X() { let t = z(); return (0, K.jsx)(W, { ...t(\`beta\`), children: 1 }); }\nfunction Page()`,
+    );
+    assert.throws(() => planSettings(two), /settings section component .* found 2x/);
+  }
 });
 
 test("without T3's plain switch its scoped switch is used, with no settings of its own", async () => {

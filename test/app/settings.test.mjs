@@ -57,10 +57,15 @@ test("the React imported for the Labs chunk is React", skipWithoutApp, async (t)
 
 test("the section follows T3's own Beta section on the Labs page", skipWithoutApp, async () => {
   const { code } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
-  assert.match(
-    code,
-    /\(0,[\w$]+\.jsxs\)\([\w$]+\.Fragment,\{children:\[\(0,[\w$]+\.jsxs\)\([\w$]+,\{id:`beta`,[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
+  // T3 names the section with id:`beta`, or since 0.1.19 build 6911 with the props kept in a local.
+  const found = code.match(
+    /\(0,[\w$]+\.jsxs\)\([\w$]+\.Fragment,\{children:\[\(0,[\w$]+\.jsxs\)\([\w$]+,\{(?:id:`beta`|\.\.\.([\w$]+)),[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
   );
+  assert.ok(found, "our section right after the Beta section");
+  if (found[1]) {
+    const name = found[1].replace(/\$/g, "\\$");
+    assert.match(code, new RegExp(`[^\\w$]${name}=[\\w$]+\\(\`beta\`\\)`), "its props are the Beta section's");
+  }
 });
 
 test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
