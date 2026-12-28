@@ -285,6 +285,14 @@ test("a row never says something else than T3's own sidebar row", skipWithoutApp
     assert.equal(status(made), expected, `T3: ${what}`);
     assert.equal(threadStateOf(made).state, state, what);
   }
+  // The review asked for again: compared with when T3 says the last turn started, not when it finished.
+  const asked = [];
+  const again = (since) => (asked.push(since), "again");
+  assert.equal(threadStateOf(thread({ latestRunCompletedAt: time("2026-12-01T12:00:00.000Z") }), again).state, "again");
+  assert.deepEqual(asked.map(Date.parse), [at.epochMilliseconds]);
+  assert.equal(threadStateOf(thread(running), again).state, "working");
+  assert.equal(threadStateOf(thread(never), again).state, null);
+
   // A thread T3 lost its connection to while it worked: T3 says so, the row says nothing.
   assert.equal(status({ ...thread(running), connectionPhase: "offline" }), "offline");
   assert.equal(threadStateOf({ ...thread(running), connectionPhase: "offline" }).state, null);

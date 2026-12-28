@@ -198,15 +198,23 @@ export function createReviewViews() {
   // What the pull request's thread is doing (client.js, threadStateOf): the row's word for it, its
   // urgency color, and its icon, a filled circle with the sign in the background's color (12px, in
   // place of the dot of a thread with nothing to tell). "working" has the spinner of "Preparing…".
+  // "again" is no result, so it has a line icon: an arrow turning back. `said` is what a screen
+  // reader says before the word, instead of "thread".
   const THREAD_STATES = {
     working: { text: "working", tone: "info", sign: null },
     done: { text: "done", tone: "ok", sign: "M4.8 8.2l2.2 2.2 4.2-4.6" },
     needs: { text: "needs you", tone: "warn", sign: "M8 4.4v4.2M8 11.3v.2" },
     failed: { text: "failed", tone: "late", sign: "M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" },
+    again: {
+      text: "requested again",
+      tone: "info",
+      line: "M6 9.6L2.6 6.2 6 2.8M2.6 6.2h7.2a3.6 3.6 0 0 1 0 7.2H7",
+      said: "review",
+    },
   };
   function threadIcon({ jsx, jsxs }, state) {
-    const { sign } = THREAD_STATES[state];
-    if (!sign) return jsx("i", { className: "t3x-rr-spin", "aria-hidden": true });
+    const { sign, line } = THREAD_STATES[state];
+    if (!sign && !line) return jsx("i", { className: "t3x-rr-spin", "aria-hidden": true });
     return jsxs("svg", {
       className: "t3x-rr-ico",
       viewBox: "0 0 16 16",
@@ -217,10 +225,12 @@ export function createReviewViews() {
       strokeWidth: 1.8,
       strokeLinecap: "round",
       strokeLinejoin: "round",
-      children: [
-        jsx("circle", { cx: 8, cy: 8, r: 7, fill: "currentColor" }, "circle"),
-        jsx("path", { d: sign, stroke: "var(--background)" }, "sign"),
-      ],
+      children: line
+        ? [jsx("path", { d: line, stroke: "currentColor" }, "line")]
+        : [
+            jsx("circle", { cx: 8, cy: 8, r: 7, fill: "currentColor" }, "circle"),
+            jsx("path", { d: sign, stroke: "var(--background)" }, "sign"),
+          ],
     });
   }
 
@@ -275,7 +285,7 @@ export function createReviewViews() {
             {
               className: `t3x-rr-ts t3x-rr-${known.tone}`,
               // Read out as "thread done": the thread is, not the pull request.
-              children: [threadIcon(h, m.threadState), span("t3x-rr-sr", "thread "), known.text],
+              children: [threadIcon(h, m.threadState), span("t3x-rr-sr", `${known.said ?? "thread"} `), known.text],
             },
             "thread",
           )

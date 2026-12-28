@@ -248,23 +248,31 @@ My PRs can be turned off in the extras settings (**Show my PRs**), or per reposi
 In Reviews and My PRs, in every timer style, the second line of a row with a thread says how the thread is doing (in
 Filling pill, the first line):
 
-| The row says  | Icon               | Meaning                                                                        |
-| ------------- | ------------------ | ------------------------------------------------------------------------------ |
-| **thread**    | blue dot           | There is a thread, and no result to show: nothing has run, or you stopped it.  |
-| **working**   | blue spinner       | A turn is running or queued, or background work or a subagent hasn't finished. |
-| **done**      | green, check       | The last turn finished and nothing is running.                                 |
-| **needs you** | amber, exclamation | It waits for you: a question, an approval, or something only you can do.       |
-| **failed**    | red, cross         | The last turn stopped with an error or at a usage limit.                       |
+| The row says        | Icon                     | Meaning                                                                        |
+| ------------------- | ------------------------ | ------------------------------------------------------------------------------ |
+| **thread**          | blue dot                 | There is a thread, and no result to show: nothing has run, or you stopped it.  |
+| **working**         | blue spinner             | A turn is running or queued, or background work or a subagent hasn't finished. |
+| **done**            | green, check             | The last turn finished and nothing is running.                                 |
+| **needs you**       | amber, exclamation       | It waits for you: a question, an approval, or something only you can do.       |
+| **failed**          | red, cross               | The last turn stopped with an error or at a usage limit.                       |
+| **requested again** | blue, arrow turning back | Reviews only: your review was requested again after the last turn started.     |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-thread-states-dark.png">
-  <img src="../images/review-reminders-thread-states-light.png" width="334" alt="Rows in Reviews whose second line ends with failed, needs you, done, working and thread, each with its icon; a row without a thread shows only the author">
+  <img src="../images/review-reminders-thread-states-light.png" width="334" alt="Rows in Reviews whose second line ends with requested again, failed, needs you, done, working and thread, each with its icon; a row without a thread shows only the author">
 </picture>
 
 _Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet, not a screenshot of a running app._
 
 - **Done is about the thread, not the pull request.** It doesn't mean that the pull request is approved, reviewed or
   fine. The hover card says so too.
+- **A result counts only for the latest request.** When your review is requested again after the thread's last turn
+  started, that turn looked at the code from before, even if it finished later. The row then says **requested again**
+  instead of **done** or **failed**, until you send a message in the thread. **working** and **needs you** always show.
+  - If it's the first request for you, or the pull request was only marked ready for review since, the row says
+    **thread**, and the hover card says why.
+  - A team request counts the same way when one team is asked. With several teams, or when GitHub's answer doesn't have
+    the time of the request, the row keeps the thread's result.
 - A new message puts the row back to **working**, then to its new result. This needs no check of GitHub.
 - The states are T3 Code's own, the ones its sidebar shows on the thread itself, with these differences:
   - T3 Code marks a finished or failed thread only until you open it. The row keeps **done** and **failed** until the

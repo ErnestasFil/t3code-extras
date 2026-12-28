@@ -83,6 +83,40 @@ test("the clock starts at the latest request for you, or at ready-for-review if 
   );
 });
 
+test("what asked for the review since a thread's last turn: again, a first request, ready, or not known", () => {
+  const [before, turn, after, later] = [9, 10, 11, 12].map((h) => `2026-01-05T${String(h).padStart(2, "0")}:00:00Z`);
+  const me = (at) => ({ type: "requested", login: "Dev-Sam", at });
+  const other = (at) => ({ type: "requested", login: "dev-kim", at });
+  const team = (at, name = "web") => ({ type: "requested", team: name, at });
+  const ready = (at) => ({ type: "ready", at });
+  const direct = "dev-sam";
+  for (const [what, login, events, expected, requestedTeams] of [
+    ["one request, then the turn", direct, [me(before)], null],
+    ["asked again after it", direct, [me(before), me(after)], "again"],
+    ["events in any order", direct, [me(after), me(before)], "again"],
+    ["asked again before it", direct, [me(before), me(before)], null],
+    ["asked the moment it started", direct, [me(before), me(turn)], null],
+    ["the first request came after it", direct, [me(after)], "requested"],
+    ["both requests came after it", direct, [me(after), me(later)], "requested"],
+    ["only someone else was asked again", direct, [me(before), other(before), other(after)], null],
+    ["a team first, then the user", direct, [team(before), me(after)], "requested"],
+    ["marked ready after it", direct, [me(before), ready(after)], "ready"],
+    ["marked ready, then asked again", direct, [me(before), ready(after), me(later)], "again"],
+    ["marked ready before it", direct, [me(before), ready(before)], null],
+    ["the request is older than the history", direct, [other(after)], null],
+    ["no history", direct, undefined, null],
+    ["a request without a time", direct, [me(before), me(null), me("made up")], null],
+    ["the team asked again", null, [team(before), team(after)], "again", ["web"]],
+    ["the team's first request", null, [team(after)], "requested", ["web"]],
+    ["another team, not asked now", null, [team(before), team(after, "docs")], null, ["web"]],
+    ["two teams: which is the user's isn't known", null, [team(before), team(after)], null, ["web", "docs"]],
+    ["a team that isn't named", null, [{ type: "requested", at: after }], null, []],
+  ])
+    assert.equal(rules.askedSince({ events, requestedTeams }, login, turn), expected, what);
+  for (const unknown of [null, undefined, "", "made up"])
+    assert.equal(rules.askedSince({ events: [me(before), me(after)] }, direct, unknown), null, "the turn's time");
+});
+
 test("countdown, urgency and how the time reads", () => {
   const start = at("2026-01-12T10:15:00Z");
   const c = rules.countdown(london, start, 1, at("2026-01-12T12:20:00Z"));
