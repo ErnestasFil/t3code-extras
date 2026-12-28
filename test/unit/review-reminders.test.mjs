@@ -2385,6 +2385,28 @@ test("client: a remembered thread that is archived, deleted or gone isn't opened
     }
   }));
 
+test("client: the thread of someone else's pull request is remembered as a review, for usage by project", () =>
+  withPage(async () => {
+    const marks = () => JSON.parse(globalThis.localStorage.getItem("t3code-extras:review-threads:v1") ?? "[]");
+    for (const [viewer, expected] of [
+      ["me", ["thread-1"]],
+      [fakeAnswer(Date.now()).byRepo[REPO].requests.find((pr) => pr.number === 412).author, []],
+    ]) {
+      globalThis.localStorage.removeItem("t3code-extras:reviews:state:v1");
+      globalThis.localStorage.removeItem("t3code-extras:review-threads:v1");
+      const t3 = fakeT3();
+      const app = t3.open();
+      globalThis.fetch = async () => ({ headers: new Map(), json: async () => null });
+      app.start();
+      app.setState({ answer: { ...fakeAnswer(Date.now()), viewer } });
+      await app.click();
+      assert.deepEqual(marks(), expected, viewer);
+      // T3's "New thread" takes the unsent draft: it is no review any more.
+      await t3.handleNewThread({ environmentId: "local", projectId: "p1" });
+      assert.deepEqual(marks(), []);
+    }
+  }));
+
 test("client: an unsent draft taken for something else is no longer the pull request's", () =>
   withPage(async () => {
     const t3 = fakeT3();

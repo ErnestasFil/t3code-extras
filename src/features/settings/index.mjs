@@ -42,6 +42,13 @@ export const SWITCHES = [
     needs: ["usage"],
   },
   {
+    id: "usage-projects",
+    title: "Usage by project",
+    description:
+      "Where the usage goes on the Usage page: by project, by kind of work and by thread. Worked out on this device.",
+    needs: ["usage", "usage-projects", "usage-projects-service"],
+  },
+  {
     id: "quick-actions",
     title: "Quick actions",
     description: "Saved prompts in the thread panel that one click sends to the current thread.",

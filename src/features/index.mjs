@@ -11,6 +11,7 @@ import { reviewDraftTitleFeature } from "./review-reminders/draft-title.mjs";
 import { pinnedDragFeature } from "./pinned-drag/index.mjs";
 import { settingsFeature, settingsNavigationFeature, settingsRouteFeature } from "./settings/index.mjs";
 import { usageFeature } from "./usage/index.mjs";
+import { usageProjectsFeature, usageProjectsServiceFeature } from "./usage-projects/index.mjs";
 
 // Settings comes last: its switches show which of the others were applied. Before it, the settings
 // route (main chunk) and then the Settings sidebar entry (layout chunk, only with the route): with
@@ -19,9 +20,11 @@ import { usageFeature } from "./usage/index.mjs";
 // item in the Show in thread details menu right after the section (same file). The
 // setup lock patches the chat chunk after Quick actions; the draft title patches the chunk with
 // T3's builder of a draft's thread (its chat header). Dragging pinned threads patches the sidebar's
-// chunk after Review reminders.
+// chunk after Review reminders. Usage by project patches the Usage page right after Usage.
 export const features = [
   usageFeature,
+  usageProjectsFeature,
+  usageProjectsServiceFeature,
   quickActionsSectionFeature,
   quickActionsVisibilityFeature,
   quickActionsFeature,

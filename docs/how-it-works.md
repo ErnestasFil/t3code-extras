@@ -35,6 +35,8 @@ clues; missing: …`). When clues point at different places, nothing is guessed:
   automatic install did is in `auto-install.json` next to it, and the last answers from GitHub are in
   `update-check.json` and `t3-check.json`. That you chose **Wait for the fix** is in T3 Code's settings storage.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
+- [Usage by project](features/usage-by-project.md#privacy) reads the projects, threads and sessions in the same database too, only while
+  the Usage page is open, without changing it. What it finds goes to T3's own Usage page and isn't saved.
 
 ## Privacy
 

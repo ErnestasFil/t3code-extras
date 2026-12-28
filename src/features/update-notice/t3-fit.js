@@ -34,8 +34,11 @@ export function createT3Fit(flags) {
     name: "the Usage extras",
     lost: "Usage per account and custom time ranges",
   };
+  const PROJECTS = { switches: ["usage-projects"], name: "usage by project", lost: "Usage by project", one: true };
   const FEATURES = {
     usage: USAGE,
+    "usage-projects": PROJECTS,
+    "usage-projects-service": PROJECTS,
     "quick-actions": QUICK,
     "quick-actions-section": QUICK,
     "quick-actions-visibility": QUICK,

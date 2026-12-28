@@ -22,7 +22,8 @@ Settings → T3 Code Extras → Usage tab → **Custom time ranges**. It is on b
 - A range of up to 24 hours gets an hourly chart.
 - A longer range gets a daily chart.
 - Totals always use the exact hours you picked, also for a range longer than a day.
-- With [Usage per account](usage-per-account.md) on, the accounts are split out in every range.
+- With [Usage per account](usage-per-account.md) on, the accounts are split out in every range, and so are the
+  projects with [Usage by project](usage-by-project.md).
 
 ## Known limits
 

@@ -13,7 +13,7 @@ Settings → T3 Code Extras → Usage tab → **Usage per account**. It is on by
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/extras-tab-usage-dark.png">
-  <img src="../images/extras-tab-usage.png" width="800" alt="The Usage tab of the T3 Code Extras settings: Usage per account and Custom time ranges">
+  <img src="../images/extras-tab-usage.png" width="800" alt="The Usage tab of the T3 Code Extras settings: Usage per account, Custom time ranges and Usage by project">
 </picture>
 
 _Rendered with made-up data: the real page code and T3 Code's own stylesheet, not a screenshot of a running app._
@@ -35,7 +35,8 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
 
 ## Options
 
-None, apart from the switch. It works together with [Custom time ranges](custom-time-ranges.md).
+None, apart from the switch. It works together with [Custom time ranges](custom-time-ranges.md) and
+[Usage by project](usage-by-project.md).
 
 ## Known limits
 
