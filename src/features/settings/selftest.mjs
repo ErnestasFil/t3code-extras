@@ -168,6 +168,8 @@ function selfTestActions(patchedSource, plan) {
 
 const switchRowsOf = (sections) =>
   sections.flatMap((s) => s.rows).filter((row) => row.props["data-t3code-extras-switch"]);
+// The one switch without options, so without a tab: it is on Overview only.
+const NO_TAB = "pinned-drag";
 const TAB_IDS = ["overview", "reviews", "quick-actions", "usage", "updates"];
 
 export async function selfTest(
@@ -205,7 +207,7 @@ export async function selfTest(
     assert.equal(storage.get("t3code-extras:labs:tab"), "usage", "the tab is remembered");
     assert.equal(render(client.internals.Page()).type, "Fragment", "the header and the tab's sections, side by side");
 
-    // Overview: a row per feature, in T3's row and switch, each linking to its tab.
+    // Overview: a row per feature, in T3's row and switch, linking to its tab when it has one.
     const overview = pageOn(client, "overview");
     const rows = switchRowsOf(overview);
     assert.deepEqual(
@@ -222,15 +224,15 @@ export async function selfTest(
       assert.equal(control.props.disabled, !item.available);
       assert.equal(Boolean(row.props.status), !item.available, `${item.id}: a note only when unavailable`);
       const link = elements(row.props.description).find((e) => e.props?.["data-t3code-extras-tab-link"]);
-      assert.ok(link, `${item.id}: a link to its tab`);
+      assert.equal(Boolean(link), item.id !== NO_TAB, `${item.id}: a link to its tab`);
     }
     report.push(`overview: ${rows.length} switches`);
 
-    // Every switch is also on its own tab; the restart setting is on Updates.
+    // Every switch with a tab of its own is on it too; the restart setting is on Updates.
     const where = {};
     for (const tab of TAB_IDS.slice(1))
       for (const row of switchRowsOf(pageOn(client, tab))) where[row.props["data-t3code-extras-switch"]] = tab;
-    for (const item of switches) assert.ok(where[item.id], `${item.id} on a tab`);
+    for (const item of switches) assert.equal(Boolean(where[item.id]), item.id !== NO_TAB, `${item.id} on a tab`);
     assert.equal(where["auto-restart"], "updates", "the restart setting on Updates");
     assert.equal(where["auto-install"], "updates", "installing by itself, next to it");
     report.push(`tabs: ${TAB_IDS.join(", ")}`);

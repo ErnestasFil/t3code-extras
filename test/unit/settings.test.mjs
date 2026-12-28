@@ -26,7 +26,15 @@ const overviewRows = (client) =>
     .flatMap((s) => s.rows)
     .filter((row) => row.props["data-t3code-extras-switch"]);
 
-const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
+const ALL = [
+  "usage",
+  "quick-actions",
+  "update-service",
+  "update-notice",
+  "review-service",
+  "review-reminders",
+  "pinned-drag",
+];
 
 // T3's Labs page in miniature: its section (R), row (B), plain switch (W) and scoped switch (F),
 // one row rendering each, and the page (L) around the Beta section. `page` replaces the page.
@@ -292,7 +300,7 @@ test("a switch reaches the features in other chunks right away, and follows chan
 });
 
 test("every switch is a flag its feature reads, and every feature flag has a switch", () => {
-  const sources = ["usage", "quick-actions", "update-notice", "review-reminders"].map((dir) =>
+  const sources = ["usage", "quick-actions", "update-notice", "review-reminders", "pinned-drag"].map((dir) =>
     fs.readFileSync(new URL(`../../src/features/${dir}/client.js`, import.meta.url), "utf8"),
   );
   // The constants the clients pass to flags.isEnabled / useFlag / whenEnabled, and their values.

@@ -11,7 +11,7 @@
 // when there is one, and a tab bar), then the chosen tab's sections, all in T3's own section and row
 // components:
 //
-//   Overview       one switch per feature, each with a link to its tab
+//   Overview       one switch per feature, with a link to its tab if it has one
 //   Reviews        the Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one
 //                  row per GitHub repository, with its own interval, My PRs and provider)
 //   Quick actions  its switch, then every action, one T3 section per scope (all projects, each project)

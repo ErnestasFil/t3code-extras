@@ -261,7 +261,15 @@ test("no route when the Labs chunk can't draw the page", async () => {
   await assert.rejects(feature.build(mainChunk(), { built: [] }), /the extras page can't be drawn: locate: nope/);
 });
 
-const ALL = ["usage", "quick-actions", "update-service", "update-notice", "review-service", "review-reminders"];
+const ALL = [
+  "usage",
+  "quick-actions",
+  "update-service",
+  "update-notice",
+  "review-service",
+  "review-reminders",
+  "pinned-drag",
+];
 
 test("with the entry, the Labs route draws the extras on their path and the Labs page links there", async () => {
   const { code, report } = await buildSettingsPatch(labsChunk(), { built: [...ALL, "settings-route", "settings-nav"] });
