@@ -1007,11 +1007,34 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   function remember(pr, environmentId, draft, { branch = null, worktreePath = null, checkedOut = false } = {}) {
     if (!environmentId || !draft?.threadId) return;
     const { threadId, draftId = null } = draft;
+    const viewer = state.answer?.viewer ?? null;
+    markReview(threadId, viewer && !rules.sameLogin(pr.author, viewer) ? threadId : null);
     setLocal((s) => {
       // T3 reuses a project's unsent draft: it is the last pull request's, and no longer another's.
       s.made = Object.fromEntries(Object.entries(s.made).filter(([, m]) => m.threadId !== threadId));
       s.made[pr.url] = { environmentId, threadId, draftId, branch, worktreePath, checkedOut, at: Date.now() };
     });
+  }
+  // The threads opened to review someone else's pull request, for "usage by project" (kinds.js): it counts
+  // them as reviews. Kept longer than `made`, as usage goes back months. `next` null: `threadId` is none.
+  const REVIEW_THREADS_KEY = "t3code-extras:review-threads:v1";
+  const MAX_REVIEW_THREADS = 5000;
+  function reviewThreads() {
+    try {
+      const saved = JSON.parse(globalThis.localStorage?.getItem(REVIEW_THREADS_KEY) ?? "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  }
+  function markReview(threadId, next) {
+    try {
+      const others = reviewThreads().filter((id) => id !== threadId && id !== next);
+      const ids = (next ? [...others, next] : others).slice(-MAX_REVIEW_THREADS);
+      globalThis.localStorage?.setItem(REVIEW_THREADS_KEY, JSON.stringify(ids));
+    } catch {
+      // full or blocked: such a thread's kind comes from what T3 knows about it
+    }
   }
   const draftSession = (draftId) => {
     try {
@@ -1047,7 +1070,11 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         const title = s.titles[titleKey(m.environmentId, m.threadId)];
         delete s.titles[titleKey(m.environmentId, m.threadId)];
         delete s.made[url];
-        if (!threadId) continue;
+        if (!threadId) {
+          markReview(m.threadId, null);
+          continue;
+        }
+        if (reviewThreads().includes(m.threadId)) markReview(m.threadId, threadId);
         s.made[url] = { ...m, threadId };
         if (title) s.titles[titleKey(m.environmentId, threadId)] = title;
       }

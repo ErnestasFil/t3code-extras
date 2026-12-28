@@ -2226,7 +2226,7 @@ export function createSettingsClient(
     { id: "overview", label: "Overview" },
     { id: "reviews", label: "Reviews", switches: ["review-reminders"] },
     { id: "quick-actions", label: "Quick actions", switches: ["quick-actions"] },
-    { id: "usage", label: "Usage", switches: ["usage-accounts", "usage-ranges"] },
+    { id: "usage", label: "Usage", switches: ["usage-accounts", "usage-ranges", "usage-projects"] },
     { id: "updates", label: "Updates", switches: ["update-notice"] },
   ];
   const TAB_KEY = "t3code-extras:labs:tab";
@@ -2317,6 +2317,7 @@ export function createSettingsClient(
         section("usage", "Usage page", "Extras on T3 Code's Usage page.", [
           switchRow("usage-accounts"),
           switchRow("usage-ranges"),
+          switchRow("usage-projects"),
         ]),
       ];
     if (id === "updates")

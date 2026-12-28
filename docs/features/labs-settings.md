@@ -30,7 +30,7 @@ the update dialog). The tab you last opened is shown again next time.
 | Overview      | One switch per feature, with **Settings ›** to its own tab if it has one.                                                                |
 | Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).                                      |
 | Quick actions | The Quick actions switch, and every action by project: add, edit, remove, restore the defaults.                                          |
-| Usage         | Usage per account and Custom time ranges.                                                                                                |
+| Usage         | Usage per account, Custom time ranges and Usage by project.                                                                              |
 | Updates       | The installed version and links, Update notice and **Check now**, **Install updates automatically**, **Restart T3 Code** (how and when). |
 
 ### Where the page is
@@ -65,6 +65,7 @@ settings work the same, and `plan` says which one is `our own`.
 | ----------------------------- | ------- | ----------------------- | ------------------------------------------------------------------------------- |
 | Usage per account             | On      | Overview, Usage         | [Usage per account](usage-per-account.md)                                       |
 | Custom time ranges            | On      | Overview, Usage         | [Custom time ranges](custom-time-ranges.md)                                     |
+| Usage by project              | On      | Overview, Usage         | [Usage by project](usage-by-project.md)                                         |
 | Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                                               |
 | Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)                                   |
 | Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings)                     |

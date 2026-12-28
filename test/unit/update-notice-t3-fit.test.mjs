@@ -77,6 +77,10 @@ test("only features the user has on count; what has no name is said vaguely", ()
   assert.equal(say(check(broken), without("review-reminders", "quick-actions")).state, "works");
   assert.equal(say(check(["usage"]), without("usage-accounts")).state, "wait", "one of its switches is still on");
   assert.equal(say(check(["usage"]), without("usage-accounts", "usage-ranges")).state, "works");
+  for (const id of ["usage-projects", "usage-projects-service"]) {
+    assert.equal(say(check([id])).line, "Wait with this update: usage by project doesn't work on it yet");
+    assert.equal(say(check([id]), without("usage-projects")).state, "works");
+  }
   for (const id of ["app-tests", "something-new", "constructor"]) {
     const vague = say(check([id]));
     assert.equal(vague.line, "Wait with this update: something in Extras may not work on it yet", id);

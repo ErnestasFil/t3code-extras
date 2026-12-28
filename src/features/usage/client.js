@@ -77,6 +77,7 @@ export function createUsageClient(getPage, flags) {
   // page's result as `providers[].accounts`, `daily[].byAccount` and `hourly[].byAccount`. They are
   // added even while the switch is off (the page ignores them), so turning it on needs no reload.
   function mergeWithAccounts(originalMerge, args) {
+    pageMerge = { merge: originalMerge, rest: args.slice(1) };
     const result = originalMerge(...args);
     try {
       return addAccounts(originalMerge, args, result);
@@ -84,6 +85,32 @@ export function createUsageClient(getPage, flags) {
       warn(error);
       return result;
     }
+  }
+
+  // The buckets the page counts, of those of `environments` ([{ environmentId, label, summary }]): two
+  // machines can report the same folder, and the page's merge counts it once. The merge itself says
+  // which, by reading a bucket's cost. For "usage by project". Null before the page has merged anything.
+  let pageMerge = null;
+  function countedBuckets(environments) {
+    if (!pageMerge) return null;
+    const counted = new Set();
+    const watched = environments.map((environment) => ({
+      ...environment,
+      summary: {
+        ...environment.summary,
+        buckets: environment.summary.buckets.map((bucket) =>
+          Object.defineProperty({ ...bucket }, "costUsd", {
+            enumerable: true,
+            get() {
+              counted.add(bucket);
+              return bucket.costUsd;
+            },
+          }),
+        ),
+      },
+    }));
+    const merged = pageMerge.merge(watched, ...pageMerge.rest);
+    return { counted, costUsd: merged.costUsd, totalTokens: merged.totalTokens };
   }
 
   // Buckets of old servers may lack sourcePath; with exactly one source per provider it is that one.
@@ -282,8 +309,12 @@ export function createUsageClient(getPage, flags) {
 
   // The page reads `providerTable[key]` for chart series. Account series keys are added to this map,
   // so the same lookup also gives their label and color (see chartProps).
+  // `extraSeries`: lines another feature (usage by project) draws with the page's chart, with or
+  // without the accounts.
   const accountSeries = new Map();
+  const extraSeries = new Map();
   function seriesMeta(key) {
+    if (extraSeries.has(key)) return extraSeries.get(key);
     if (!accountsOn()) return bindings().providerTable?.[key];
     return accountSeries.get(key) ?? providerMeta(key);
   }
@@ -584,12 +615,15 @@ export function createUsageClient(getPage, flags) {
   }
 
   // The chart's band helpers iterate the page's provider list; account series are appended to it.
-  let seriesKeysCache = { list: null, size: -1, keys: null };
+  let seriesKeysCache = { list: null, accounts: -1, extra: -1, keys: null };
   function seriesKeys(list) {
-    if (!accountsOn()) return list;
-    if (seriesKeysCache.list !== list || seriesKeysCache.size !== accountSeries.size) {
-      const extra = [...accountSeries.keys()].filter((key) => !list.includes(key));
-      seriesKeysCache = { list, size: accountSeries.size, keys: [...list, ...extra] };
+    const accounts = accountsOn() ? accountSeries.size : 0;
+    const extra = extraSeries.size;
+    if (accounts + extra === 0) return list;
+    const cache = seriesKeysCache;
+    if (cache.list !== list || cache.accounts !== accounts || cache.extra !== extra) {
+      const more = [...(accounts ? accountSeries.keys() : []), ...extraSeries.keys()];
+      seriesKeysCache = { list, accounts, extra, keys: [...list, ...more.filter((key) => !list.includes(key))] };
     }
     return seriesKeysCache.keys;
   }
@@ -605,6 +639,10 @@ export function createUsageClient(getPage, flags) {
       style: { display: "inline-block", width: 10, height: 3, backgroundColor: color },
     });
   }
+
+  const AccountSwatch = whenEnabled(ACCOUNTS, TooltipSwatch);
+  const SeriesSwatch = (props) =>
+    bindings().jsx(extraSeries.has(props.seriesKey) ? TooltipSwatch : AccountSwatch, props);
 
   // ---------------------------------------------------------------- breakdown: "Account" tab
   // The page memoizes its tab list, so a changed switch shows here the next time the page opens.
@@ -1384,7 +1422,7 @@ export function createUsageClient(getPage, flags) {
     accountTabOptions,
     accountsEnabled: accountsOn,
     ProviderAccountRows: whenEnabled(ACCOUNTS, ProviderAccountRows),
-    TooltipSwatch: whenEnabled(ACCOUNTS, TooltipSwatch),
+    TooltipSwatch: SeriesSwatch,
     AccountTable: whenEnabled(ACCOUNTS, AccountTable, () =>
       bindings().jsx("p", {
         className: "py-6 text-center text-sm text-muted-foreground",
@@ -1400,6 +1438,18 @@ export function createUsageClient(getPage, flags) {
     readSummary,
     refresh,
     RangePicker: whenEnabled(RANGES, RangePicker),
+    // for the feature "usage-projects", in the same chunk
+    shared: {
+      safely,
+      useFlag,
+      format,
+      countedBuckets,
+      extraSeries,
+      requestsFor,
+      sessionsRequestFor,
+      isJoinedWindow,
+      ALL_TIME,
+    },
     // for tests
     internals: {
       safely,

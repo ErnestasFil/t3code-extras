@@ -6,8 +6,8 @@
 
 # T3 Code Extras
 
-Extra features for the [T3 Code](https://t3.codes) desktop app: usage per account, custom time ranges, quick
-actions, review reminders, dragging pinned threads in folder view and in-app updates.
+Extra features for the [T3 Code](https://t3.codes) desktop app: usage per account and by project, custom time
+ranges, quick actions, review reminders, dragging pinned threads in folder view and in-app updates.
 
 [![Latest release](https://img.shields.io/github/v/release/ErnestasFil/t3code-extras?label=release)](https://github.com/ErnestasFil/t3code-extras/releases/latest)
 [![macOS](https://img.shields.io/badge/platform-macOS-lightgrey)](#compatibility)
@@ -33,6 +33,7 @@ Then restart T3 Code. To uninstall, run the same command with `uninstall.sh` (se
 | ------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
 | Usage per account         | A row, a chart line and a Breakdown tab for each provider account on the Usage page.       | [Details](docs/features/usage-per-account.md)  |
 | Custom time ranges        | **All time** and **Custom…** (dates and hours) next to T3 Code's own periods.              | [Details](docs/features/custom-time-ranges.md) |
+| Usage by project          | Where the usage goes: by project, by kind of work and by thread, on the Usage page.        | [Details](docs/features/usage-by-project.md)   |
 | Quick actions             | Saved prompts in the thread panel, sent with one click, for all projects or only some.     | [Details](docs/features/quick-actions.md)      |
 | Update notice and restart | Installs new releases in one click. Warns before a T3 Code update Extras can't handle yet. | [Details](docs/features/update-notice.md)      |
 | Review reminders          | Pull requests waiting for your review, with Worky review times, and My PRs in the sidebar. | [Details](docs/features/review-reminders.md)   |

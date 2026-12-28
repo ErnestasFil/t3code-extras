@@ -28,7 +28,9 @@ Only where T3 has nothing to reuse, build it yourself and match T3:
   the sidebar `--sidebar-foreground`, `--sidebar-muted-foreground`, `--sidebar-row-hover` (with a fallback to the
   general variable). Tints are `color-mix(in srgb, var(--x) N%, transparent)`. The exceptions are the shadow of
   floating panels and a GitHub label, which has its own color from GitHub (`label` in `review-reminders/views.js`:
-  checked to be six hex digits, and mixed with the text color until its text has 4.5:1 contrast in both themes).
+  checked to be six hex digits, and mixed with the text color until its text has 4.5:1 contrast in both themes),
+  and the lines of a chart, for which T3 has no variables (`--t3x-up-1` to `-8` in `usage-projects/client.js`: a value for
+  each theme, checked to be told apart by colour-blind readers too).
 - **It must work in the light and the dark theme.** Check both before opening a pull request.
 - **CSS of our own, prefixed.** T3's stylesheet only contains the Tailwind classes T3 itself uses, so use a Tailwind
   class only if T3 already uses it; anything else goes in the feature's own CSS string, rendered once in a
