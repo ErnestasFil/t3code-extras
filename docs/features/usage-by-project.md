@@ -7,7 +7,7 @@ T3's own time range and Cost/Tokens buttons.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/usage-by-project-all-dark.png">
-  <img src="../images/usage-by-project-all-light.png" width="800" alt="The Usage page with the chart by project and the list of projects under it">
+  <img src="../images/usage-by-project-all-light.png" width="800" alt="The Usage page with the chart by project, and the list of projects after T3's Breakdown">
 </picture>
 
 _Made-up projects and numbers._
@@ -25,7 +25,8 @@ Settings → T3 Code Extras → Usage tab → **Usage by project**. It is on by 
 - By project, the chart has at most five lines. The rest is joined as **Other**; the list shows every project.
 - Under the account list: how many threads and pull requests, and the usage per thread and per day (per hour in a
   short time range).
-- **Projects**: each one's share, amount, threads and pull requests. Click one to open it.
+- **Projects**, at the end of the page, after T3's **Breakdown**: each one's share, amount, threads and pull requests.
+  Click one to open it.
 
 ### One project
 
@@ -41,6 +42,12 @@ Click a project, or choose it in the project menu at the top. **All projects** g
 - **Threads that used the most**, then all other threads together. Click a thread to open it.
 
 The project stays chosen when you change the time range. A project keeps its colour too.
+
+### When you change the time range
+
+The last numbers stay, dimmed, until all of the new ones are there: T3's, the split by project, and those of every
+connected machine. Then the whole page changes at once. A range you looked at before shows right away and is counted
+again quietly. If a machine takes longer than ten seconds, the page shows what is there without it.
 
 ## Kinds of work
 

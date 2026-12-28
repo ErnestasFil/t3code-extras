@@ -41,6 +41,36 @@ test("a future build with every identifier of the page renamed is still patched"
   assert.equal(plan.edits.length, planUsageProjects(page).edits.length);
 });
 
+test("each clue of T3's Breakdown and of the numbers on the page can go: the places stay", skipWithoutApp, () => {
+  const placed = (code) => {
+    const notes = [];
+    const { edits } = planUsageProjects(code, { notes });
+    return { at: edits.findIndex(({ text }) => text.includes(".ProjectList,")), notes, edits };
+  };
+  const all = placed(page);
+  // Same length, so the places can be compared.
+  const changes = {
+    "its heading": ["`Breakdown`", "`Breakdowm`"],
+    "the label of its switch": ["`Usage breakdown`", "`Usage breakdowm`"],
+    "its table": ["`table`", "`tablf`"],
+    "the chosen range it gets": [/\{days:([\w$]+),window:/, "{dayz:$1,window:"],
+  };
+  for (const [clue, [from, to]] of Object.entries(changes)) {
+    const changed = page.replaceAll(from instanceof RegExp ? new RegExp(from, "g") : from, to);
+    assert.notEqual(changed, page, clue);
+    const { at, notes, edits } = placed(changed);
+    assert.deepEqual([at, edits[at].start], [all.at, all.edits[all.at].start], clue);
+    assert.ok(
+      notes.some((note) => note.includes(`missing: ${clue}`)),
+      `${clue}: ${notes.join()}`,
+    );
+  }
+  // A name our code reads.
+  const without = page.replaceAll("shown:", "shewn:");
+  assert.notEqual(without, page);
+  assert.throws(() => planUsageProjects(without), /locate: the numbers on the page have no shown/);
+});
+
 test("one renamed function of the server doesn't lose it", skipWithoutApp, () => {
   for (const name of ["UsageAggregator", "preAggregateFileRecords", "readDirectoryVolumeId"]) {
     const notes = [];

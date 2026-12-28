@@ -44,6 +44,10 @@ T3CODE_EXTRAS_TEST_ASAR=/tmp/t3-6373.asar npm run test:app
 
 Without the variable it uses the first installed Nightly app or backup in `~/.t3code-extras` that isn't patched.
 
+`test/app/usage-projects-frames.test.mjs` draws T3's real Usage page in Google Chrome without a window, with made-up
+machines (`test/helpers/usage-page.mjs`), and looks at every frame. It is skipped without Chrome;
+`CHROME=/path/to/chrome` uses another Chromium.
+
 **Trying it in the app.** Never patch your real T3 Code from tests or experiments. Copy the app and work on the
 copy:
 

@@ -286,6 +286,12 @@ export function selfTestClient(code, plan) {
         checked++;
       }
     }
+  // What T3 says is on the page goes through when nothing is loading.
+  const environments = [read("one", summaryOf("host-a"), ready)];
+  const range = {};
+  const shown = { window: range, merged: {}, environments };
+  const page = { merged: shown.merged, environments, selectedEnvironments: environments, shown };
+  assert.equal(client.useSettled(page, [range, null, new Set()]), page, "selftest: complete numbers are kept back");
   // Not asked while T3 counts, and nothing at all while the switch is off.
   const before = asked.length;
   client.internals.flags.setEnabled("usage-projects", false);
