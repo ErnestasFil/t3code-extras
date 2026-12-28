@@ -76,6 +76,9 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     : plan.live
       ? null
       : "thread state: follows T3's list only (the end of the sidebar's component not found)";
+  const scrollNote = plan.inPlace
+    ? null
+    : `scroll: T3's list scrolls to a thread opened from a row (${plan.inPlaceNote})`;
   // T3's draft row: a draft made from a row shows the pull request's title (draft-title.mjs).
   let rowNote = null;
   try {
@@ -102,6 +105,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   if (checkoutNote) report.push(checkoutNote);
   if (setupNote) report.push(setupNote);
   if (stateNote) report.push(stateNote);
+  if (scrollNote) report.push(scrollNote);
   if (rowNote) report.push(rowNote);
   if (!plan.bindings.providers || !plan.bindings.draftStore)
     report.push("provider: new threads get T3's default (T3's provider list not found)");

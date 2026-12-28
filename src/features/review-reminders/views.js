@@ -43,6 +43,9 @@ export function createReviewViews() {
 .t3x-rr-team .t3x-rr-t{color:var(--t3x-muted)}
 .t3x-rr-stripe.t3x-rr-none{background:none}
 .t3x-rr-none .t3x-rr-num{color:var(--t3x-muted);font-weight:400}
+.t3x-rr-row.t3x-rr-open{background-color:var(--contrast-sidebar-row-active,var(--sidebar-row-active,var(--secondary)));box-shadow:inset 0 0 0 1px var(--sidebar-border,var(--border))}
+.t3x-rr-row.t3x-rr-open:hover,.t3x-rr-row.t3x-rr-open:focus-visible{outline-color:color-mix(in srgb,currentColor 45%,transparent)}
+@media (forced-colors:active){.t3x-rr-row.t3x-rr-open{outline:2px solid;outline-offset:-2px}}
 .t3x-rr-line{display:flex;align-items:center;gap:8px;min-width:0}
 .t3x-rr-top{align-items:flex-start}
 .t3x-rr-t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -237,7 +240,8 @@ export function createReviewViews() {
   // `h`: { jsx, jsxs } (React's runtime). `m`: a row model:
   //   { tone: ok|warn|late|team|none|info|wait, number, title, timer: { short, clock }, label, labelColor, author,
   //     thread, threadState? (THREAD_STATES; without one the row says "thread"), fraction (0..1 of the limit used), due, dueSub, limitText, status?, badge?,
-  //     pending? (a new thread's checkout or setup under way: "Preparing…", "Running setup…") }
+  //     pending? (a new thread's checkout or setup under way: "Preparing…", "Running setup…"),
+  //     open? (its thread is the one T3 shows now) }
   // `handlers`: props for the row's button (onClick, onContextMenu, onMouseEnter, ...).
   function row(h, m, style, handlers = {}) {
     const { jsx, jsxs } = h;
@@ -294,7 +298,7 @@ export function createReviewViews() {
           : null;
     const team = m.tone === "team";
     const timer = m.timer?.short ?? "";
-    const base = `t3x-rr-row t3x-rr-${m.tone}${m.pending ? " t3x-rr-busy" : ""}`;
+    const base = `t3x-rr-row t3x-rr-${m.tone}${m.pending ? " t3x-rr-busy" : ""}${m.open ? " t3x-rr-open" : ""}`;
     // A div with the button role, as T3's own sidebar rows: a <button> can't hold block content.
     const button = (className, children) =>
       jsxs("div", {
@@ -303,6 +307,7 @@ export function createReviewViews() {
         className: `${base} ${className}`,
         "data-t3x-review": m.key,
         ...(m.pending ? { "aria-busy": "true" } : {}),
+        ...(m.open ? { "aria-current": "page" } : {}),
         onKeyDown: (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();

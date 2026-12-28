@@ -168,6 +168,10 @@ _Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet,
   - Archived, deleted and subagent threads don't count.
   - A pull request from a fork matches a thread only by the pull request's link in it.
   - A head branch equal to the repository's default branch never matches the project's main folder.
+- The sidebar stays where it is after a click on a row, so the next row is right there. T3 Code itself
+  scrolls its thread list to a thread that opens. It still does when you open one any other way: with the keyboard,
+  from search, a notification or a link.
+- The row of the open thread is marked: see [The open thread](#the-open-thread).
 - Without a thread, T3 Code checks the branch out into a new worktree, runs the project's setup script and opens a
   new, empty thread on it. This is the same as T3 Code's own pull request checkout, one checkout at a time per
   folder. The worktree is on the pull request's head branch.
@@ -208,6 +212,24 @@ _Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet,
   a chosen provider instance or model is gone or turned off, the next choice is used (repository → global → T3
   default), and the extras settings mark the choice as unavailable.
 - Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
+
+### The open thread
+
+The row of the thread you have open is marked in Reviews and My PRs, with the background T3 Code gives the open thread
+in its own list. Its stripe, timer and state keep their colors.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/review-reminders-open-row-dark.png">
+  <img src="../images/review-reminders-open-row-light.png" width="256" alt="Reviews with three rows; the first one, overdue, is open: it has a filled background and a thin border, and keeps its red stripe and timer">
+</picture>
+
+_Taken from T3 Code's own page with made-up projects, threads and pull requests._
+
+- The mark follows the open thread however you opened it: from a row, T3 Code's list, the keyboard or a link. It goes
+  away when another thread or page is open.
+- The new thread a click makes is marked too, from the moment its draft opens.
+- With several threads for one pull request, only the one a click on the row opens counts.
+- Screen readers hear it as the current one (`aria-current`).
 
 ## My PRs
 
@@ -466,6 +488,8 @@ These show as a note in the section. The rest of the section keeps working.
 - Showing the name on the unsent draft relies on T3 Code's draft row in the sidebar and its builder of a draft's
   thread (the chat header). If a T3 Code build changes one of them, that place shows T3 Code's own label until
   the first message.
+- Keeping the sidebar in place after a click relies on T3 Code's own switch for not scrolling to an opened thread. If a
+  T3 Code build changes it, the sidebar scrolls to the thread as before. The rest works, and `plan` says so.
 - **New thread provider** relies on T3 Code's provider list and its draft model selection. If a T3 Code build
   changes them, the setting has no effect and new threads get T3 Code's default.
 - A T3 Code pop-up has at most two buttons. **Open on GitHub** is always in the row menu.

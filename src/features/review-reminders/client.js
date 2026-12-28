@@ -619,6 +619,68 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     return renameCommandValue;
   }
 
+  // ---------------------------------------------------------------- the open thread
+  // What T3 shows now, from its router: "thread:<environment>|<thread>" or "draft:<draft>", null on
+  // any other page. A string, so a render only follows when it changed.
+  function openKeyOf(router) {
+    let params = null;
+    try {
+      params = router?.state?.matches?.at?.(-1)?.params;
+    } catch {
+      // a router of another shape: no row is marked
+    }
+    if (typeof params?.draftId === "string") return `draft:${params.draftId}`;
+    if (typeof params?.threadId !== "string") return null;
+    return `thread:${params.environmentId ?? ""}|${params.threadId}`;
+  }
+  // A click, T3's list, the keyboard and a link all end in the router's "onResolved".
+  let routeSource = { router: null, subscribe: null, get: null };
+  function openRoute(router) {
+    if (routeSource.router !== router || !routeSource.get)
+      routeSource = {
+        router,
+        subscribe: (listener) => {
+          try {
+            return router?.subscribe?.("onResolved", listener) ?? (() => {});
+          } catch {
+            return () => {};
+          }
+        },
+        get: () => openKeyOf(router),
+      };
+    return routeSource;
+  }
+  // T3 reuses a project's unsent draft: a checkout under way in it comes before what was remembered.
+  function draftUrl(draftId) {
+    const owns = ([, made]) => made?.draftId === draftId;
+    return ([...checkingOut].find(owns) ?? Object.entries(getLocal().made).find(owns))?.[0] ?? null;
+  }
+  function isOpen({ pr, thread }, openKey) {
+    if (!openKey) return false;
+    if (openKey.startsWith("draft:")) return draftUrl(openKey.slice("draft:".length)) === pr.url;
+    return Boolean(thread) && openKey === `thread:${thread.environmentId ?? ""}|${thread.id}`;
+  }
+
+  // T3 scrolls the row of a newly opened thread into view in its list. It has a way to leave the list
+  // where it is, for a draft that just became a thread; a click on a row of ours asks for the same
+  // (locate.mjs, `inPlace`). T3 asks on every render, with the key of what is open:
+  // "<environment>:<thread>", "draft:<draft>", "page:<page>" or null. Only the opening the click leads
+  // to is answered: not a later one, nor one after something else was opened or IN_PLACE_MS passed.
+  const IN_PLACE_MS = 5000;
+  let routeKey; // what T3 showed at its last render
+  let awaited = null; // { from, until, matches }
+  function stayInPlace({ pr, thread }) {
+    const matches = thread && !isPending(pr) ? (key) => key.endsWith(thread.id) : (key) => key.startsWith("draft:");
+    awaited = { from: routeKey, until: Date.now() + IN_PLACE_MS, matches };
+  }
+  function inPlace(key, t3Value) {
+    routeKey = key;
+    if (!awaited || (key === awaited.from && Date.now() <= awaited.until)) return t3Value;
+    const ours = Date.now() <= awaited.until && typeof key === "string" && awaited.matches(key);
+    awaited = null;
+    return ours || t3Value;
+  }
+
   // ---------------------------------------------------------------- actions
   // Set on every render of the section: T3's hooks only work inside React.
   const actions = { handleNewThread: null, navigate: null, prepare: null, rename: null };
@@ -1335,6 +1397,16 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     void newThread(entry.group, entry.pr);
   }
 
+  // A click on a row, and what its menu opens. Pop-ups open threads too, but not from the sidebar.
+  function openFromRow(entry) {
+    stayInPlace(entry);
+    openOrCreate(entry);
+  }
+  function newFromRow(entry) {
+    stayInPlace({ pr: entry.pr, thread: null });
+    void newThread(entry.group, entry.pr);
+  }
+
   function snooze(pr) {
     setLocal((s) => void (s.snoozed[pr.url] = Date.now() + SNOOZE_MS));
   }
@@ -1400,6 +1472,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     // Added below whatever is in the composer already; the user sends it (or not).
     store.getState().setPrompt(target, current.trim() ? `${current.replace(/\s+$/, "")}\n\n${text}` : text);
     markSeen(entry.pr);
+    stayInPlace(entry);
     openThread(entry.thread, entry.pr);
     toast({ type: "success", title: "Review comments are in the composer", description: "Read them over, then send." });
   }
@@ -1441,7 +1514,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
         { id: "hide", label: "Hide this PR" },
       ],
       (id) => {
-        if (id === "new") void newThread(entry.group, entry.pr);
+        if (id === "new") newFromRow(entry);
         if (id === "github") openExternal(entry.pr.url);
         if (id === "snooze") snooze(entry.pr);
         if (id === "hide") hide(entry);
@@ -1454,8 +1527,11 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     if (entry.thread) items.push({ id: "send", label: "Send review comments to thread" });
     items.push({ id: "github", label: "Open on GitHub" }, { id: "seen", label: "Mark as seen" });
     void showMenu(event, items, (id) => {
-      if (id === "open") openThread(entry.thread, entry.pr);
-      if (id === "new") void newThread(entry.group, entry.pr);
+      if (id === "open") {
+        stayInPlace(entry);
+        openThread(entry.thread, entry.pr);
+      }
+      if (id === "new") newFromRow(entry);
       if (id === "send") void sendComments(entry, viewer);
       if (id === "github") openExternal(entry.pr.url);
       if (id === "seen") markSeen(entry.pr);
@@ -1664,7 +1740,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   const labelColorOf = (pr, name) => pr.labelColors?.[(pr.labels ?? []).indexOf(name)] ?? null;
 
   // The row model views.row() draws.
-  function reviewModel(entry, s, now) {
+  function reviewModel(entry, s, now, openKey) {
     const { pr, item } = entry;
     const timer = rules.timerText(item, s);
     const c = item.countdown;
@@ -1685,6 +1761,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       dueSub: !c?.due ? "" : c.overdueMinutes > 0 ? `${timer.short.slice(1)} ago` : `in ${timer.short}`,
       limitText: item.limit ? `${rules.hoursText(item.limit.hours)} limit` : "no review time",
       pending: pendingText(pr),
+      open: isOpen(entry, openKey),
     };
   }
 
@@ -1976,6 +2053,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     // T3's own hooks, called on every render in the same order (which ones exist is fixed per build).
     const newThreadApi = useNewThread ? useNewThread() : null;
     const router = useRouter ? useRouter() : null;
+    // The row of the open thread is marked.
+    const route = openRoute(router);
+    const openKey = React.useSyncExternalStore(route.subscribe, route.get, route.get);
     const mutation = prepareMutation();
     const prepare = useMutation && mutation ? useMutation(mutation, { reportFailure: false }) : null;
     // T3's "Rename thread", the same way its sidebar makes it (with or without its checkout).
@@ -2186,9 +2266,9 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
             jsx(
               Fragment,
               {
-                children: views.row(h, reviewModel(entry, model.schedule, now), prefs.style, {
-                  onClick: () => openOrCreate(entry),
-                  onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openOrCreate(entry)),
+                children: views.row(h, reviewModel(entry, model.schedule, now, openKey), prefs.style, {
+                  onClick: () => openFromRow(entry),
+                  onKeyDown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), openFromRow(entry)),
                   onContextMenu: (e) => reviewMenu(e, entry),
                   ...hoverHandlers(entry.pr.url, () => hoverLines(entry, model.schedule, now)),
                 }),
@@ -2270,6 +2350,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
               thread: Boolean(entry.thread),
               threadState: threadStateOf(entry.thread).state,
               pending: pendingText(entry.pr),
+              open: isOpen(entry, openKey),
             };
             children.push(
               jsx(
@@ -2278,7 +2359,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
                   children: views.row(h, rowModel, "stripe", {
                     onClick: () => {
                       markSeen(entry.pr);
-                      openOrCreate(entry);
+                      openFromRow(entry);
                     },
                     onContextMenu: (e) => mineMenu(e, entry, model.viewer),
                     ...hoverHandlers(entry.pr.url, () => mineHoverLines(entry, model.viewer, now)),
@@ -2297,6 +2378,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
   return {
     Section: (props) => safely(Reviews, props),
     sync: syncThreads,
+    inPlace,
     useDraftTitle,
     draftTitle,
     providerChoices,
