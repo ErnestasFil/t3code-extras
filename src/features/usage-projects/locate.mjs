@@ -5,7 +5,10 @@
 //            `selectedEnvironments`: ours is drawn instead, around it
 //   chart    the chart in it, the one given `daily`, `hourly`, `days` and `hours`: ours is drawn instead,
 //            with T3's or our lines. The title before it gets the switch
-//   list     the element with the chart's section in its children: the projects go right after that section
+//   shown    T3's hook in the page that says which numbers are on it, called with the chosen time range: ours
+//            is around it, so that a new range shows when all of its numbers are there
+//   list     the element with the chart's section and T3's Breakdown in its children: the projects go right
+//            after the Breakdown
 //   counts   the column before the chart's in that section: the counts go to its end
 //   header   the two groups of controls in the page's header (wide and narrow windows), both ending in the
 //            refresh button: the project menu goes first
@@ -22,16 +25,18 @@ import {
   jsxCall,
   moduleBindings,
   parseModule,
+  propertyKey,
   stringValue,
   uiText,
   walk,
 } from "../../ast.mjs";
-import { agree, hasMost, only, propsOf } from "../lookups.mjs";
+import { agree, draws, hasMost, only, propsOf } from "../lookups.mjs";
 import { CLIENT as USAGE } from "../usage/locate.mjs";
 
 export const CLIENT = "__t3xProjects";
 
 const BODY_PROPS = ["merged", "shownWindow", "showingKept", "selectedEnvironments", "hiddenProviders", "metric"];
+const SHOWN_KEYS = ["merged", "environments", "selectedEnvironments", "shown", "isPartial", "refresh"];
 const CHART_PROPS = ["daily", "hourly", "days", "hours", "metric", "resolution"];
 
 export function planUsageProjects(source, { notes } = {}) {
@@ -108,7 +113,26 @@ export function planUsageProjects(source, { notes } = {}) {
   replace(Chart, `${CLIENT}.Chart`);
   insert(title.start, `${J}(${CLIENT}.ChartHeader,{title:`);
   insert(title.end, "})");
-  insert(section.call.end, `,${J}(${CLIENT}.ProjectList,{})`);
+
+  // ---- list: after the section of the Breakdown in the page's list
+  const inside = (test) =>
+    list.array.elements.filter((element) => element && draws(element, list.ancestors, (call) => test(call)));
+  const labelOf = (value) => {
+    const all = isIdentifier(value) ? assignedValues(value.name, chart.ancestors) : [value];
+    return all.map(uiText);
+  };
+  const breakdown = agree(
+    "T3's Breakdown",
+    {
+      "its heading": inside((call) => labelOf(getProperty(propsOf(call), "children")?.value).includes("Breakdown")),
+      "the label of its switch": inside((call) =>
+        labelOf(getProperty(propsOf(call), "aria-label")?.value).includes("Usage breakdown"),
+      ),
+      "its table": inside((call) => stringValue(call.arguments[0]) === "table"),
+    },
+    notes,
+  );
+  insert(breakdown.end, `,${J}(${CLIENT}.ProjectList,{})`);
 
   // ---- counts: the end of the accounts' column
   const values = isIdentifier(accounts) ? assignedValues(accounts.name, chart.ancestors) : [accounts];
@@ -116,9 +140,42 @@ export function planUsageProjects(source, { notes } = {}) {
   const accountColumn = childrenOf(only(columns, "the column of the accounts"));
   insert(accountColumn.elements.at(-1).end, `,${J}(${CLIENT}.Counts,{})`);
 
-  // ---- header
   const pageFunction = body.ancestors.find((node) => node.type === "FunctionDeclaration");
   if (!pageFunction) throw new Error("locate: the page's content is not drawn by a component of the module");
+
+  // ---- shown: `{ merged, selectedEnvironments, shown, ... } = useShown(window, selectedIds, hiddenProviders)`,
+  // straight in the page's component, where a hook of ours can be too
+  const calls = pageFunction.body.body
+    .filter((node) => node.type === "VariableDeclaration")
+    .flatMap((node) => node.declarations)
+    .filter(
+      ({ id, init }) => id.type === "ObjectPattern" && init?.type === "CallExpression" && init.arguments.length === 3,
+    );
+  const windowNames = calls
+    .map(({ init }) => init.arguments[0])
+    .filter((range) => isIdentifier(range))
+    .map(({ name }) => name);
+  const keyOf = (pattern, key) => pattern.properties.find((p) => propertyKey(p) === key);
+  const chosen = new Set();
+  walk.full(pageFunction, (node) => {
+    // { days, window: P } = state
+    const value = node.type === "ObjectPattern" && keyOf(node, "days") && keyOf(node, "window")?.value;
+    if (isIdentifier(value) && windowNames.includes(value.name)) chosen.add(value.name);
+  });
+  const shown = agree(
+    "the numbers on the page",
+    {
+      "what it gives": calls.filter(({ id }) => hasMost(id, SHOWN_KEYS)),
+      "the chosen range it gets": calls.filter(({ init }) => chosen.has(init.arguments[0].name)),
+    },
+    notes,
+  );
+  const absent = ["merged", "selectedEnvironments", "shown"].filter((key) => !keyOf(shown.id, key));
+  if (absent.length) throw new Error(`locate: the numbers on the page have no ${absent.join(", ")}`);
+  insert(shown.init.start, `${CLIENT}.useSettled(`);
+  insert(shown.init.end, `,[${shown.init.arguments.map(text).join(",")}])`);
+
+  // ---- header
   const inPage = elements.filter(({ ancestors }) => ancestors.includes(pageFunction));
   const refreshes = (value) =>
     jsxCall(value) && getProperty(propsOf(value), "aria-busy") && getProperty(propsOf(value), "onClick");

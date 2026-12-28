@@ -36,7 +36,7 @@ function setup({ on = true } = {}) {
   const asked = [];
   let refreshed = 0;
   // `own`: T3's answer; `marked`: the one with the split
-  const read = (own, marked) => {
+  const read = (own, marked, window = input) => {
     const get = Object.assign((atom) => (atom.marked ? marked : own), { refreshSelf: () => refreshed++ });
     const server = {
       usageSummary: (request) => {
@@ -45,10 +45,10 @@ function setup({ on = true } = {}) {
         return { marked: isMarked };
       },
     };
-    return client.readSummary(get, server, { environmentId: "one", input });
+    return client.readSummary(get, server, { environmentId: "one", input: window });
   };
   const text = (component, data) => textOf(draw(jsx(component, data), (type) => Object.values(T3).includes(type)));
-  return { client, flags, read, asked, text, refreshed: () => refreshed };
+  return { client, usage, page, flags, read, asked, text, refreshed: () => refreshed };
 }
 const warnings = (run) => {
   const { warn } = console;
@@ -133,4 +133,183 @@ test("the choice between accounts and projects is kept; the chosen project isn't
   client.internals.openProject({ key: "one:p1", title: "Acme Shop", label: null });
   const view = setup().client.internals.getView();
   assert.deepEqual([view.by, view.project], ["project", null]);
+});
+
+// ---------------------------------------------------------------- changing the range
+const other = { ...input, sinceDay: "2025-12-01" };
+const pending = { _tag: "Initial", waiting: true };
+const statusOf = (result) => result.value.t3xSplit.status;
+
+test("a range seen before keeps its split, also while T3 counts it again", () => {
+  const { read } = setup();
+  const answer = success(madeUpAnswer(summary));
+  const { split } = read(success(summary), answer).value.t3xSplit;
+  assert.equal(statusOf(read(success(summary), answer, other)), "ready");
+  const again = read(success(summary, true), null).value.t3xSplit;
+  assert.deepEqual([again.status, again.split === split], ["ready", true]);
+  // New numbers whose split isn't there yet.
+  assert.equal(statusOf(read(success(syntheticSummary({ contractVersion: 6, hostId: "b" })), pending)), "ready");
+  assert.equal(statusOf(read(success(summary, true), null, { ...input, sinceDay: "2025-11-01" })), "loading");
+});
+
+test("only the last ranges are kept", () => {
+  const { client, read } = setup();
+  const { known, MAX_KNOWN } = client.internals;
+  const day = (n) => ({ ...input, sinceDay: new Date(Date.UTC(2025, 0, 1 + n)).toISOString().slice(0, 10) });
+  for (let n = 0; n < MAX_KNOWN; n++) read(success(summary), success(madeUpAnswer(summary)), day(n));
+  read(success(summary, true), null, day(0)); // looked at again: not the oldest any more
+  read(success(summary), success(madeUpAnswer(summary)), day(MAX_KNOWN));
+  assert.equal(known.size, MAX_KNOWN);
+  assert.equal(statusOf(read(success(summary, true), null, day(0))), "ready");
+  assert.equal(statusOf(read(success(summary, true), null, day(1))), "loading");
+});
+
+test("a machine known to have no split is asked again quietly", () => {
+  const { client, read } = setup();
+  const own = success(summary);
+  read(own, own);
+  client.internals.without.set("one", Date.now() - 1); // ten minutes later
+  assert.equal(statusOf(read(own, pending)), "unsupported", "not loading");
+  assert.equal(statusOf(read(own, success(madeUpAnswer(summary)))), "ready");
+  assert.equal(client.internals.without.size, 0);
+  // Its first answer for another range isn't complete yet.
+  client.internals.without.set("one", Date.now() + 1000);
+  assert.equal(read(success(summary, true), null, other).value.t3xSplit.partial, true);
+  assert.equal(read(success(summary), null, other).value.t3xSplit.partial, false);
+  assert.equal(read(success(summary, true), null, other).value.t3xSplit.partial, false, "complete before");
+});
+
+// T3's page component around `useSettled`: hooks that keep their state from one draw to the next.
+function pageWith({ client, page }) {
+  const slots = [];
+  let at = 0;
+  const effects = [];
+  Object.assign(page.React, {
+    useRef: (first) => (slots[at++] ??= { current: first }),
+    useState: (first) => {
+      const slot = (slots[at++] ??= { value: first });
+      return [slot.value, (value) => (slot.value = value)];
+    },
+    useEffect: (run, deps) => {
+      const slot = (slots[at++] ??= {});
+      if (slot.deps?.every((dep, i) => dep === deps[i])) return;
+      slot.deps = deps;
+      effects.push(() => {
+        slot.end?.();
+        slot.end = run();
+      });
+    },
+  });
+  const machine = (status, more = {}) => ({
+    isConnected: true,
+    isPending: status === null,
+    summary: status === null ? null : { buckets: [], t3xSplit: { status, ...more } },
+  });
+  // As T3's hook: `shown` is the chosen range's as soon as one machine has answered, else what it kept.
+  const draw = (window, statuses, { kept = null, selection = null, hidden = new Set() } = {}) => {
+    const environments = statuses.map((s) => (typeof s === "object" && s !== null ? s : machine(s)));
+    const own = { window, merged: {}, environments };
+    const shown = environments.some((e) => e.summary) ? own : kept;
+    at = 0;
+    const result = client.useSettled({ merged: own.merged, environments, selectedEnvironments: environments, shown }, [
+      window,
+      selection,
+      hidden,
+    ]);
+    for (const effect of effects.splice(0)) effect();
+    return result.shown;
+  };
+  return { draw, machine };
+}
+const day30 = { sinceDay: "2026-01-01" };
+const day90 = { sinceDay: "2025-11-01" };
+
+test("another range: the last numbers stay until all of the new ones are there, then change once", () => {
+  const { draw, machine } = pageWith(setup());
+  const before = draw(day30, ["ready", "ready"]);
+  assert.equal(before.window, day30);
+  for (const statuses of [
+    [null, null],
+    ["loading", null],
+    ["ready", null],
+    ["ready", "loading"],
+    ["ready", machine("unsupported", { partial: true })],
+  ])
+    assert.equal(draw(day90, statuses, { kept: before }), before, JSON.stringify(statuses));
+  assert.equal(draw(day90, ["ready", "ready"]).window, day90);
+  assert.equal(draw(day30, ["ready", "unsupported"]).window, day30, "known: at once");
+  assert.equal(draw(day90, ["ready", "failed"]).window, day90);
+});
+
+test("quick changes: only the last range is shown", () => {
+  const { draw } = pageWith(setup());
+  const before = draw(day30, ["ready"]);
+  const day7 = { sinceDay: "2026-01-20" };
+  assert.equal(draw(day7, ["loading"]), before);
+  assert.equal(draw(day90, [null], { kept: { window: day7, merged: {}, environments: [] } }), before);
+  assert.equal(draw(day90, ["ready"]).window, day90);
+});
+
+test("a page just opened shows T3's numbers as they come", () => {
+  const { draw } = pageWith(setup());
+  assert.equal(draw(day30, [null]), null);
+  const first = draw(day30, ["loading"]);
+  assert.equal(first.window, day30);
+  assert.notEqual(draw(day30, ["loading"]), first, "T3 counts on");
+  const ready = draw(day30, ["ready"]);
+  assert.equal(draw(day30, ["loading"]), ready, "tried again: the numbers stay");
+});
+
+test("other machines or providers: the last numbers are not kept", () => {
+  const { draw } = pageWith(setup());
+  draw(day30, ["ready"]);
+  assert.equal(draw(day90, ["loading"], { selection: new Set(["one"]) }).window, day90);
+  const settled = draw(day30, ["ready"], { hidden: new Set(["codex"]) });
+  assert.equal(draw(day90, ["loading"], { hidden: new Set(["codex"]) }), settled, "the same ones, another set");
+});
+
+test("a machine that isn't connected is not waited for, a slow one not for ever", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const made = setup();
+  const { WAIT_MS, NEXT_WAIT_MS } = made.client.internals;
+  const { draw } = pageWith(made);
+  const gone = { isConnected: false, isPending: true, summary: null };
+  const before = draw(day30, ["ready", gone]);
+  assert.equal(before.window, day30);
+  assert.equal(draw(day90, ["loading"]), before);
+  t.mock.timers.tick(WAIT_MS - 1);
+  assert.equal(draw(day90, ["loading"]), before);
+  t.mock.timers.tick(1);
+  const late = draw(day90, ["loading"]);
+  assert.equal(late.window, day90);
+  // The next range waits less, and one that is there in time ends that.
+  assert.equal(draw(day30, ["loading"]), late);
+  t.mock.timers.tick(NEXT_WAIT_MS);
+  assert.equal(draw(day30, ["loading"]).window, day30);
+  const ready = draw(day90, ["ready"]);
+  draw(day30, ["loading"]);
+  t.mock.timers.tick(NEXT_WAIT_MS);
+  assert.equal(draw(day30, ["loading"]), ready);
+});
+
+test("All time: not before the oldest day is known", () => {
+  const made = setup();
+  const { draw, machine } = pageWith(made);
+  const { ALL_TIME } = made.usage.shared;
+  const all = (sinceDay) => ({ sinceDay, sinceTime: ALL_TIME });
+  const answered = machine("unsupported");
+  answered.summary.buckets = [{ day: "2025-06-01" }];
+  const before = draw(day30, ["ready"]);
+  assert.equal(draw(all("2026-01-01"), [answered]), before);
+  const known = all("2025-06-01");
+  assert.equal(draw(known, [answered]).window, known);
+});
+
+test("the switch off: what T3 shows", () => {
+  const made = setup();
+  made.usage.shared.useFlag = () => made.flags.isEnabled();
+  const { draw } = pageWith(made);
+  draw(day30, ["ready"]);
+  made.flags.turn(false);
+  assert.equal(draw(day90, ["loading"]).window, day90);
 });

@@ -40,11 +40,20 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
   // ---------------------------------------------------------------- the split of T3's numbers
   // In place of the page's (and feature "usage"'s) read of an environment's usage, inside T3's atom.
   // T3's answer always comes first; the split is asked for after it and added as `t3xSplit`:
-  //   { status: "ready", split } | { status: "loading" | "unsupported" | "failed", retry }
-  const lastSplit = new Map(); // environment -> { window, answers, split }: shown while new numbers load
-  const without = new Map(); // environment -> until when it is known to have no split
+  //   { status: "ready", split } | { status: "loading" | "failed", retry } |
+  //   { status: "unsupported", retry, partial: T3's own first answer isn't complete yet }
+  // What was found is kept per machine and range, so a range seen before shows at once, also while T3
+  // counts it again.
+  const MAX_KNOWN = 24;
+  const known = new Map(); // machine and requests -> { answers, split }, or { split: null }: complete, no split
+  const without = new Map(); // environment -> until when it isn't asked: it is known to have no split
   const attempts = new Map(); // environment -> how often "Try again" was pressed
   const NO_SPLIT_MS = 10 * MINUTE;
+  function remember(key, found) {
+    known.delete(key); // the last ones used stay
+    known.set(key, found);
+    if (known.size > MAX_KNOWN) known.delete(known.keys().next().value);
+  }
 
   function readSummary(get, server, request) {
     const result = bindings().usage.readSummary(get, server, request);
@@ -63,36 +72,47 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
   }
 
   function readSplit(get, server, { environmentId, input, ...rest }, result) {
-    const window = JSON.stringify(input);
-    const last = lastSplit.get(environmentId);
-    const loading = last?.window === window ? { status: "ready", split: last.split } : { status: "loading" };
+    const { requestsFor, sessionsRequestFor, isJoinedWindow, ALL_TIME } = shared();
+    const joined = isJoinedWindow(input) && input.sinceTime !== ALL_TIME;
+    const requests = (part) => (joined ? [...requestsFor(part), sessionsRequestFor(part)] : requestsFor(part));
+    const key = JSON.stringify([environmentId, requests(input)]);
+    const last = known.get(key);
+    if (last) remember(key, last);
     const retry = () => {
       without.delete(environmentId);
       attempts.set(environmentId, (attempts.get(environmentId) ?? 0) + 1);
       get.refreshSelf();
     };
-    if ((without.get(environmentId) ?? 0) > Date.now()) return { status: "unsupported", retry };
-    if (result.waiting) return loading; // T3 is still counting
+    const unsupported = () => {
+      if (!result.waiting && last?.split !== null) remember(key, { split: null });
+      return { status: "unsupported", retry, partial: result.waiting === true && !last };
+    };
+    // Until there is an answer: what is known already.
+    const loading = () =>
+      last?.split
+        ? { status: "ready", split: last.split }
+        : without.has(environmentId)
+          ? unsupported()
+          : { status: "loading" };
+    if ((without.get(environmentId) ?? 0) > Date.now()) return unsupported();
+    if (result.waiting) return loading(); // T3 is still counting
 
-    const { requestsFor, sessionsRequestFor, isJoinedWindow, ALL_TIME } = shared();
     const tag = `${split.signature(result.value)}:${attempts.get(environmentId) ?? 0}`;
-    const marked = split.mark(input, tag);
-    const joined = isJoinedWindow(input) && input.sinceTime !== ALL_TIME;
-    const inputs = joined ? [...requestsFor(marked), sessionsRequestFor(marked)] : requestsFor(marked);
-    const answers = inputs.map((part) =>
+    const answers = requests(split.mark(input, tag)).map((part) =>
       get(server.usageSummary({ ...rest, environmentId, input: split.notKept(part) })),
     );
     if (answers.some((answer) => answer?._tag === "Failure")) return { status: "failed", retry };
-    if (answers.some((answer) => answer?._tag !== "Success")) return loading;
+    if (answers.some((answer) => answer?._tag !== "Success")) return loading();
 
     const values = answers.map((answer) => answer.value);
-    if (last?.window === window && values.every((value, at) => value === last.answers[at]))
+    if (last?.split && values.every((value, at) => value === last.answers[at]))
       return { status: "ready", split: last.split };
     const parts = values.map((value) => ({ buckets: value.buckets, shares: split.sharesOf(value) }));
     if (parts.some(({ shares }) => shares === null)) {
       without.set(environmentId, Date.now() + NO_SPLIT_MS);
-      return { status: "unsupported", retry };
+      return unsupported();
     }
+    without.delete(environmentId);
     const failed = parts.find(({ shares }) => shares.error);
     if (failed) {
       warn(failed.shares.error);
@@ -100,15 +120,77 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     }
     const sessions = joined ? parts.pop() : parts[0];
     const combined = split.combine(parts, sessions);
-    lastSplit.set(environmentId, { window, answers: values, split: combined });
+    remember(key, { answers: values, split: combined });
     return { status: "ready", split: combined };
+  }
+
+  // ---------------------------------------------------------------- one change per range
+  // T3 keeps the last range's numbers on the page, dimmed, until a machine answers for the new one, and
+  // shows each answer as it comes. The split comes later still. So that the page doesn't change in steps
+  // (T3's total, another machine's, then our chart and list), the numbers kept by T3 stay until all of the
+  // new ones are there: `useSettled` is around T3's hook that says what is shown, in T3's page component.
+  // T3 then dims and changes everything on the page together, its own parts and ours.
+  //   result.shown  { window, merged, environments }: the numbers on the page; T3 dims them when `window`
+  //                 isn't the chosen one
+  // A machine that takes long must not keep T3's numbers away: after WAIT_MS the page shows what is there,
+  // and the next ranges wait less until the page was complete again.
+  const WAIT_MS = 10_000;
+  const NEXT_WAIT_MS = 1500;
+  const environmentsOf = new WeakMap(); // merged numbers -> the environments they are from
+  const overdue = new WeakSet(); // merged numbers shown although a machine hasn't answered
+  const sameSet = (a, b) => a === b || (!!a && !!b && a.size === b.size && [...a].every((item) => b.has(item)));
+
+  function isSettled(shown, window, environments) {
+    if (!shown || shown.window !== window) return false;
+    // "All time" starts at the oldest day known. A new oldest day gives another window right after this one.
+    const older = ({ buckets }) =>
+      window.sinceTime === shared().ALL_TIME && buckets.some(({ day }) => day < window.sinceDay);
+    return environments.every(({ summary, isPending, isConnected }) =>
+      summary
+        ? summary.t3xSplit?.status !== "loading" && !summary.t3xSplit?.partial && !older(summary)
+        : !(isPending && isConnected),
+    );
+  }
+
+  function useSettled(result, [window, selection, hidden]) {
+    const { React } = bindings();
+    const on = shared().useFlag(ID);
+    const onPage = React.useRef(null); // { shown, settled, selection, hidden } as last drawn
+    const [late, setLate] = React.useState(null); // the window that was waited for long enough
+    const { shown, selectedEnvironments } = result;
+    const settled = !on || isSettled(shown, window, selectedEnvironments);
+    React.useEffect(() => {
+      if (settled) return void setLate(null);
+      const timer = setTimeout(() => setLate(window), onPage.current?.settled === false ? NEXT_WAIT_MS : WAIT_MS);
+      return () => clearTimeout(timer);
+    }, [settled, window]);
+
+    const last = onPage.current;
+    // Other machines or providers: the last numbers are not of these. T3 drops its own then too.
+    const sameChoice = last !== null && sameSet(last.selection, selection) && sameSet(last.hidden, hidden);
+    // The first numbers of a page just opened aren't kept back: nothing is replaced, T3 counts on.
+    const canKeep = sameChoice && (last.settled || last.shown.window !== window);
+    const isLate = late === window && shown?.window === window;
+    if (!settled && canKeep && !isLate) return { ...result, shown: last.shown };
+    if (shown) {
+      environmentsOf.set(shown.merged, shown.environments);
+      if (!settled && isLate) overdue.add(shown.merged);
+    }
+    onPage.current = on && shown ? { shown, settled, selection, hidden } : null;
+    return result;
   }
 
   // ---------------------------------------------------------------- what is chosen
   // Shared by the header and the page, which T3 draws apart from each other. `menu`: the project menu's
-  // choices while the page shows usage, null while it doesn't (T3's Limits, nothing to show yet).
+  // choices while the page shows usage, null while it doesn't (T3's Limits, nothing to show yet). `trying`:
+  // the numbers on the page when "Try again" was pressed.
   const BY_KEY = "t3code-extras:usage-projects:chart:v1";
-  let view = { project: null, by: readStored(BY_KEY, "account") === "project" ? "project" : "account", menu: null };
+  let view = {
+    project: null,
+    by: readStored(BY_KEY, "account") === "project" ? "project" : "account",
+    menu: null,
+    trying: null,
+  };
   const viewListeners = new Set();
   function setView(changes) {
     view = { ...view, ...changes };
@@ -210,18 +292,17 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     const { React, jsx, jsxs, Body: T3Body } = bindings();
     const { merged, shownWindow, showingKept, metric, selectedEnvironments, hiddenProviders } = props;
     const { project } = useView();
-    // While another range loads, T3 keeps the last numbers on the page: they belong to these.
-    const shown = React.useRef(null);
-    if (!showingKept) shown.current = { merged, environments: selectedEnvironments };
-    const environments = shown.current?.merged === merged ? shown.current.environments : null;
+    // The numbers on the page can be older than `selectedEnvironments`.
+    const environments = environmentsOf.get(merged) ?? (showingKept ? null : selectedEnvironments);
     const hourly = shownWindow.resolution === "hour";
     const data = React.useMemo(() => {
       if (environments === null) return { status: "loading" };
       const analysis = analyse({ ...props, selectedEnvironments: environments });
       if (analysis === null) return { status: "failed", retry: null };
       const { unsplit } = analysis;
-      if (unsplit.some(({ status }) => status === "loading")) return { status: "loading" };
       const answered = environments.filter((e) => e.summary).length > unsplit.length;
+      if (unsplit.some(({ status }) => status === "loading") && !(answered && overdue.has(merged)))
+        return { status: "loading" };
       if (!answered && unsplit.length > 0)
         return { status: unsplit.some((e) => e.status === "failed") ? "failed" : "unsupported", unsplit };
       return { status: "ready", analysis };
@@ -235,17 +316,11 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
       return list.map((item) => ({ ...item, color: colors.get(item.key) ?? MUTED }));
     }, [analysis, metric]);
 
-    // While a new split loads, the last one stays on the page, dimmed.
-    const held = React.useRef(null);
-    let value = { ...data, projects, props, hourly };
-    if (data.status === "ready") held.current = value;
-    else if (data.status === "loading" && held.current)
-      value = { ...held.current, props: { ...held.current.props, metric }, stale: true };
-
-    const menu = value.projects;
+    const value = { ...data, projects, props, hourly };
+    // The menu keeps its choices while there are no new ones.
     React.useEffect(() => {
-      setView({ menu: menu ?? [] });
-    }, [menu]);
+      setView({ menu: projects ?? view.menu ?? [] });
+    }, [projects]);
     React.useEffect(() => () => setView({ menu: null }), []);
 
     return jsxs(context().Provider, {
@@ -288,10 +363,10 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     bindings().jsx("button", { type: "button", className: "t3x-up-button", onClick, ...props, children: label });
 
   // "Threads 12" and so on, one under the other.
-  function countList(items) {
+  function countList(items, className = "") {
     const { jsx, jsxs } = bindings();
     return jsx("dl", {
-      className: "t3x-up-counts",
+      className: `t3x-up-counts${className}`,
       "data-t3code-extras": "usage-counts",
       children: items.map(([label, text]) =>
         jsxs("div", { children: [jsx("dt", { children: label }), jsx("dd", { children: text })] }, label),
@@ -353,7 +428,8 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
         : "This usage could not be split by project."
       : `${label ?? "This T3 Code"} can't split its usage by project: it has no T3 Code Extras with this feature.`;
   // Loading, failed or not possible, for what stands in place of the numbers.
-  function notice({ status, unsplit = [], retry }) {
+  // While it is tried again the numbers stay, and with them this.
+  function notice({ status, unsplit = [], retry, props: { merged } }) {
     const { jsxs } = bindings();
     if (status === "loading")
       return jsxs("p", {
@@ -362,18 +438,26 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
         children: [spinner(), "Splitting the usage by project…"],
       });
     const again = unsplit.map((e) => e.retry).filter(Boolean);
-    const retryAll = again.length ? () => again.forEach((run) => run()) : retry;
+    const tryAgain = again.length
+      ? () => {
+          setView({ trying: merged });
+          again.forEach((run) => run());
+        }
+      : retry;
+    const trying = view.trying === merged;
     return jsxs("p", {
       className: "t3x-up-notice",
       role: "status",
       children: [
         unsplit.length ? unsplit.map(cantSplit).join(" ") : "This usage could not be split by project.",
-        retryAll ? button("Try again", retryAll) : null,
+        tryAgain ? button(trying ? "Trying again…" : "Try again", tryAgain, { disabled: trying }) : null,
       ],
     });
   }
 
   // ---------------------------------------------------------------- all projects
+  // T3's own look for numbers of the last range.
+  const kept = ({ props }) => ` t3x-up-part${props.showingKept ? " t3x-up-kept" : ""}`;
   const Counts = inPage(({ data }) => {
     const { analysis, props, hourly } = data;
     if (!analysis || !isUsed(analysis) || analysis.threads === 0) return null;
@@ -385,12 +469,15 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     const { metric } = props;
     const [perThread] = averages({ ...inThreads, threads: analysis.threads, periods: 0, hourly, metric });
     const [, perPeriod] = averages({ ...analysis, periods: periodsOf(data), hourly, metric });
-    return countList([
-      ["Threads", format("count", analysis.threads)],
-      ["Pull requests", format("count", analysis.pullRequests)],
-      perThread,
-      perPeriod,
-    ]);
+    return countList(
+      [
+        ["Threads", format("count", analysis.threads)],
+        ["Pull requests", format("count", analysis.pullRequests)],
+        perThread,
+        perPeriod,
+      ],
+      kept(data),
+    );
   });
   const periodsOf = ({ props, hourly }) => (hourly ? props.hours : props.days).length;
 
@@ -410,8 +497,8 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
     const { metric } = props;
     const wrap = (children) =>
       jsxs("section", {
-        className: `flex flex-col gap-2${data.stale ? " t3x-up-stale" : ""}`,
-        "aria-busy": data.stale === true || status === "loading",
+        className: `flex flex-col gap-2${kept(data)}`,
+        "aria-busy": props.showingKept || status === "loading",
         children: [heading("Projects"), ...children],
       });
     if (status !== "ready") return wrap([notice(data)]);
@@ -442,10 +529,14 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
         row(machine, {
           key: `machine:${machine.environmentId}`,
           title: machine.label,
-          details: "Not split by project",
+          details: machine.status === "loading" ? "Still splitting its usage" : "Not split by project",
         }),
       );
-    return wrap([listOf(rows, "usage-projects"), unsplit.length ? notice({ status: "failed", unsplit }) : null]);
+    const cant = unsplit.filter((machine) => machine.status !== "loading");
+    return wrap([
+      listOf(rows, "usage-projects"),
+      cant.length ? notice({ status: "failed", unsplit: cant, props }) : null,
+    ]);
   });
 
   // The lines of the chart by project: the five biggest projects, then everything else in one (also usage
@@ -533,7 +624,7 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
   const ownChart = (props, { providers, data }, hourly) => ({
     ...props,
     providers,
-    loadingProviders: undefined,
+    loadingProviders: props.loadingProviders?.size ? new Set(providers) : undefined,
     daily: hourly ? [] : data,
     hourly: hourly ? data : [],
   });
@@ -667,8 +758,8 @@ export function createUsageProjectsClient(getPage, flags, split, kinds, picker) 
         ),
       );
     return jsxs("div", {
-      className: `flex flex-col gap-6${data.stale ? " t3x-up-stale" : ""}`,
-      "aria-busy": data.stale === true,
+      className: `flex flex-col gap-6${kept(data)}`,
+      "aria-busy": props.showingKept,
       "data-t3code-extras": "usage-project",
       children: [
         jsx("div", { children: backButton() }, "back"),
@@ -764,7 +855,9 @@ button.t3x-up-row:focus-visible{box-shadow:inset 0 0 0 2px var(--ring);border-ra
 .t3x-up-amount{color:var(--muted-foreground)}
 @container (max-width:420px){.t3x-up-row{grid-template-columns:minmax(0,1fr) 48px minmax(68px,auto)}.t3x-up-bar{display:none}}
 .t3x-up-notice{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0;padding:8px 0;font-size:13px;color:var(--muted-foreground)}
-.t3x-up-stale{opacity:.5;transition:opacity .15s .15s}
+.t3x-up-part{transition:opacity .15s cubic-bezier(.4,0,.2,1)}
+.t3x-up-kept{opacity:.4;transition-delay:.15s}
+.t3x-up-button:disabled{opacity:.6;cursor:default}
 .t3x-up-spin{animation:t3x-up-spin 1s linear infinite}
 @keyframes t3x-up-spin{to{transform:rotate(1turn)}}
 @media (prefers-reduced-motion:reduce){.t3x-up-spin{animation:none}}
@@ -772,6 +865,7 @@ button.t3x-up-row:focus-visible{box-shadow:inset 0 0 0 2px var(--ring);border-ra
 
   return {
     readSummary,
+    useSettled,
     Body,
     Chart,
     ChartHeader,
@@ -790,7 +884,11 @@ button.t3x-up-row:focus-visible{box-shadow:inset 0 0 0 2px var(--ring);border-ra
       openAll,
       CSS,
       without,
-      lastSplit,
+      known,
+      isSettled,
+      WAIT_MS,
+      NEXT_WAIT_MS,
+      MAX_KNOWN,
     },
   };
 }
