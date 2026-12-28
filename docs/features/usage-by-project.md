@@ -50,10 +50,11 @@ The first rule that fits decides:
 1. **Reviews**: T3 opened the thread to review a pull request, or you opened it from
    [Review reminders](review-reminders.md) for someone else's pull request (from the version with this feature on).
 2. A provider's own subagent counts as the same kind as the thread that started it.
-3. **Planning**: the thread's agent started three or more other threads.
+3. **Planning**: the thread's agent started three or more other threads. Helpers it asked for a review or a check don't
+   count.
 4. **Reviews**: an agent started the thread, and its title says review, reviewer, audit, verify or double-check, or
    starts with check.
-5. **Releases**: the thread made or linked a pull request that is a release (its title or branch starts with
+5. **Releases**: all pull requests the thread made or linked are releases (the title or branch starts with
    `release`).
 6. **Building**: the thread made or linked a pull request itself.
 7. By the start of the title:

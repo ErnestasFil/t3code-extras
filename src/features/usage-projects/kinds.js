@@ -4,9 +4,9 @@
 // The rules, the first that fits (also in docs/features/usage-by-project.md; keep both the same):
 //   1 Reviews    T3 opened the thread to review a pull request, or a row of Review reminders did
 //   2 the parent's  a provider's own subagent does part of its parent's work
-//   3 Planning   the thread's agent started three or more other threads
+//   3 Planning   the thread's agent started three or more other threads, not counting its helpers
 //   4 Reviews    an agent started the thread, and its title says it is a review or a check
-//   5 Releases   the thread made or linked a pull request itself, and that is a release
+//   5 Releases   the thread made or linked pull requests itself, all of them releases
 //   6 Building   the thread made or linked a pull request itself
 //   7 by the start of the title, when it is plain
 //   8 Not known

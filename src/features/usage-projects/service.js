@@ -127,8 +127,8 @@ export function createUsageShares({ marker, version, loadModules }) {
   //   threads    { id: [title, project id, facts] }, facts only when there are any:
   //              { deleted, review: opened by T3 to review a pull request, agent: started by an agent
   //                through T3's tools, helper: a provider's own subagent, parent, starts: how many
-  //                threads its agent started, prs: [url], built: made or linked a pull request itself,
-  //                release: one of those is a release }
+  //                threads its agent started, without its helpers, prs: [url], built: made or linked a pull request itself,
+  //                release: all of those are releases }
   //   projects   { id: [title, deleted] }
   function readThreads(database) {
     const columnsOf = (table) =>
@@ -165,11 +165,13 @@ export function createUsageShares({ marker, version, loadModules }) {
       else if (row.relation === "subagent") facts.helper = true;
       if (row.parent) {
         facts.parent = row.parent;
-        if (byAgent) starts.set(row.parent, (starts.get(row.parent) ?? 0) + 1);
+        // A helper an agent asked for a review or a check is still its own work.
+        if (byAgent && row.relation !== "subagent") starts.set(row.parent, (starts.get(row.parent) ?? 0) + 1);
       }
       const links = parse(row.links);
       if (Array.isArray(links)) {
         const prs = [];
+        let others = false;
         for (const link of links) {
           if (!link || link.source === "stack-dismissed") continue;
           if (link.reviewTarget === true) {
@@ -181,7 +183,9 @@ export function createUsageShares({ marker, version, loadModules }) {
           facts.built = true;
           const { title, headBranch } = link.snapshot ?? {};
           if (/^release\b/i.test(title ?? "") || /^release[-/]/i.test(headBranch ?? "")) facts.release = true;
+          else others = true;
         }
+        if (others) delete facts.release;
         if (prs.length) facts.prs = [...new Set(prs)];
       }
       threads[row.id] = [row.title, row.project, facts];

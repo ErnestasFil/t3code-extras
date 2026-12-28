@@ -181,6 +181,8 @@ const example = () =>
       ["b", "p1", "Look at it", "3", null, { creationSource: "mcp", delegatedFrom: { threadId: "lead" }, pullRequests: [pr(1, "manual", { reviewTarget: true })] }],
       ["c", "p2", "Out it goes", "4", DAY, { pullRequests: [pr(2, "created", { snapshot: { title: "Release v2" } }), pr(3, "stack-dismissed")] }],
       ["helper", "p1", "Explore", "5", null, { lineage: { parentThreadId: "a", relationshipToParent: "subagent" } }],
+      ["reviewer", "p1", "Review the codes", "5", null, { creationSource: "mcp", lineage: { parentThreadId: "a", relationshipToParent: "subagent" } }],
+      ["mixed", "p1", "Codes and a release", "5", null, { pullRequests: [pr(4, "created", { snapshot: { title: "Release v3" } }), pr(5, "created", { snapshot: { title: "Fix codes" } })] }],
       ["fork", "p1", "Add codes again", "6", null, {}],
     ],
     sessions: [
@@ -218,6 +220,8 @@ test("sessions are matched to threads, and what T3 knows about the threads is re
   assert.deepEqual(threads.b[2], { agent: true, parent: "lead", review: true });
   assert.deepEqual(threads.c[2], { deleted: true, built: true, release: true, prs: [pr(2).url] });
   assert.deepEqual(threads.helper[2], { helper: true, parent: "a" });
+  assert.deepEqual(threads.reviewer[2], { agent: true, parent: "a" }); // and "a" has no `starts` for it
+  assert.deepEqual(threads.mixed[2], { built: true, prs: [pr(4).url, pr(5).url] }, "not only releases");
   assert.deepEqual(projects, { p1: ["Acme Shop", false], p2: ["Old Blog", true] });
 });
 
