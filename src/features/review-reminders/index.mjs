@@ -1,5 +1,5 @@
 // Features "review-service" and "review-reminders": Worky-style review time in T3 Code's sidebar
-// (see the README). Two files, so two features:
+// (see docs/features/review-reminders.md). Two files, so two features:
 //   review-service    T3 Code's desktop main process (main.cjs): worky.json, branches, Worky's
 //                     working hours and the GitHub CLI (service.js)
 //   review-reminders  the main web chunk: "Reviews" and "My PRs" at the top of the sidebar, under

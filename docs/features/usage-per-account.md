@@ -42,6 +42,6 @@ None, apart from the switch. It works together with [Custom time ranges](custom-
 
 - An account is told apart by its home folder. Two accounts that share one folder count as one.
 - If a T3 Code build changes the Usage page too much, this feature is skipped and the page works as before. See
-  [Troubleshooting](../../README.md#troubleshooting).
+  [Troubleshooting](../troubleshooting.md).
 
 [Back to README](../../README.md)

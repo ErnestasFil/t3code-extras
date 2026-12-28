@@ -24,8 +24,8 @@
 ## Checklist
 
 - [ ] One feature or fix; no unrelated changes.
-- [ ] Docs updated: `docs/features/<feature>.md`, the README if a feature or setting changed, `docs/how-it-works.md`
-      if network use or stored data changed.
+- [ ] Docs updated: `docs/features/<feature>.md`, `docs/features/labs-settings.md` if a setting changed, the README's
+      list if a feature is new, `docs/how-it-works.md` if network use or stored data changed.
 - [ ] Screenshots of every visible state in light and dark (the more the better), with fake data only; images in
       `docs/images/` that show what changed are updated.
 - [ ] No AI attribution lines (`Co-Authored-By:` naming an AI tool, "Generated with …") in the description or

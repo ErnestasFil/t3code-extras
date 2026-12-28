@@ -25,6 +25,7 @@ npm ci
 npm run lint      # Prettier (also Markdown and YAML) and the design lint
 npm test          # unit tests, no T3 Code needed (this is what CI runs, with lint)
 npm run test:app  # every feature against a real, unpatched T3 Code archive (read only)
+npm run build     # dist/t3code-extras.mjs, the release bundle, and the zip
 ```
 
 `npm run lint` must pass: fix formatting with `npx prettier --write .`. The design lint
@@ -53,6 +54,12 @@ node bin/t3code-extras.mjs apply --app /tmp/T3-test.app   # then open /tmp/T3-te
 ```
 
 Set `T3CODE_EXTRAS_HOME` to an empty folder to keep the copy's backups out of `~/.t3code-extras`.
+
+## Pictures in the README
+
+`npm run readme-images` draws the banner and the feature pictures again, light and dark, into
+`docs/images/readme-*.png`. Change them in `scripts/readme-images/` (`banner.mjs`, `features.mjs`), not by hand, and
+use made-up data only. It needs macOS and Google Chrome; `CHROME=/path/to/chrome` uses another Chromium.
 
 ## Rules for patches
 
@@ -135,7 +142,7 @@ node scripts/pr-rules.mjs --title "Reviews: …" --body-file description.md   # 
 - **Description (checked)**: the template's sections `## What and why`, `## How it was tested` and
   `## Checklist` are there, and What and why says what changes and why. The template's comments may stay.
 - **Docs with the code (checked)**: a change under `src/features/<feature>/` also changes the feature's page in
-  `docs/features/` or the README (its feature table or settings). When nothing a user sees or reads changed, the
+  `docs/features/` or the README (its list of features). When nothing a user sees or reads changed, the
   maintainer adds the `no-docs-needed` label (only the maintainer can set labels). Privacy-relevant changes
   update [How it works](docs/how-it-works.md).
 - **Screenshots (checked)** of every visible state of a change (closed and open, empty, loading, error, …), each

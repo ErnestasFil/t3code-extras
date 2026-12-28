@@ -12,7 +12,8 @@
     "test": "node --test \"test/unit/**/*.test.mjs\"",
     "lint": "prettier --check . && node scripts/design-lint.mjs",
     "test:app": "node --test --test-concurrency=1 \"test/app/**/*.test.mjs\"",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "readme-images": "node scripts/readme-images/draw.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

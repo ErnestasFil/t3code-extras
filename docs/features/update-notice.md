@@ -32,7 +32,7 @@ new T3 Code build.
 
 <img src="../images/update-notice-dialog.png" width="480" alt="Update t3code-extras dialog: What's new in v2.4.0, v2.3.1 and v2.3.0 with made-up notes, Full release notes, Cancel and Update">
 
-Running the [install command](../../README.md#install) again also updates.
+Running the [install command](../install.md) again also updates.
 
 ## What's new
 

@@ -54,7 +54,7 @@ T3's Labs page shows its own switches, then one row leading to the extras:
 If a T3 Code version changes its sidebar or routes so that the entry can't be added safely, nothing of it is added
 and the extras stay on the **Labs** page instead, below T3's own switches, exactly as before. The
 `status` command then lists `settings-nav` as `skipped` and says why (see
-[Troubleshooting](../../README.md#troubleshooting)). T3's own settings pages keep working either way.
+[Troubleshooting](../troubleshooting.md)). T3's own settings pages keep working either way.
 
 If only T3's settings row or its switch can't be found, the extras settings draw plain ones of their own instead. The
 settings work the same, and `plan` says which one is `our own`.
@@ -79,7 +79,7 @@ settings work the same, and `plan` says which one is `our own`.
 - A feature's switch is on the Overview tab and on its own tab; both are the same setting. **Drag pinned threads** has
   no other settings, so it is on Overview only.
 - A feature this T3 Code version couldn't get shows as unavailable: its switch is off and disabled, with "Not
-  added to this T3 Code version". The [`status` command](../../README.md#troubleshooting) says why.
+  added to this T3 Code version". The [`status` command](../troubleshooting.md#check-the-status) says why.
 - T3 Code Extras has no switch of its own, so it can't hide itself.
 - A setting with many choices (**New thread provider**) is a dropdown in T3 Code's own style, with a search field.
   It follows T3 Code's light or dark theme.
@@ -99,7 +99,7 @@ settings work the same, and `plan` says which one is `our own`.
   Using that switch keeps only on (Automatically, with the default timing) or off (Never); the other options go
   back to their defaults.
 - **Restart T3 Code** works only in the T3 Code desktop app. If it is set to Automatically or Ask first but the
-  background job is missing, the row says so: run the [install command](../../README.md#install) again.
+  background job is missing, the row says so: run the [install command](../install.md) again.
 - The dropdowns are drawn by the extras, styled with T3 Code's colours: T3 Code's own select has no search, and its
   searchable model picker can't be reused on this page. If the dropdown can't be shown, a plain system list with
   the same choices is used.

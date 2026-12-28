@@ -33,6 +33,6 @@ Settings → T3 Code Extras → Overview tab → **Drag pinned threads**. It is 
   to that project. Unpin the thread first, or turn this off.
 - If a T3 Code build changes its sidebar too much, this feature is skipped and pinned threads stay where they are, as
   in T3 Code itself. It is also skipped once T3 Code can do this by itself. See
-  [Troubleshooting](../../README.md#troubleshooting).
+  [Troubleshooting](../troubleshooting.md).
 
 [Back to README](../../README.md)
