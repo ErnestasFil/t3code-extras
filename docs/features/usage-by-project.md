@@ -98,6 +98,6 @@ isn't saved. What is saved in T3 Code's settings storage: the colour of each pro
 - In a very narrow window the project menu is hidden. The list and **All projects** still work.
 - If a T3 Code build changes the Usage page or its server too much, only this feature is skipped. The Usage page,
   [Usage per account](usage-per-account.md) and [Custom time ranges](custom-time-ranges.md) keep working. See
-  [Troubleshooting](../../README.md#troubleshooting).
+  [Troubleshooting](../troubleshooting.md).
 
 [Back to README](../../README.md)

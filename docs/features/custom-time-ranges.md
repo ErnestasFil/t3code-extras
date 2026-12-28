@@ -30,6 +30,6 @@ Settings → T3 Code Extras → Usage tab → **Custom time ranges**. It is on b
 - Hours are whole hours.
 - The picked range is remembered on this Mac.
 - If a T3 Code build changes the period selector too much, this feature is skipped and T3 Code's own periods
-  keep working. See [Troubleshooting](../../README.md#troubleshooting).
+  keep working. See [Troubleshooting](../troubleshooting.md).
 
 [Back to README](../../README.md)

@@ -5,8 +5,8 @@
 Only the [latest release](https://github.com/ErnestasFil/t3code-extras/releases/latest) gets security fixes.
 
 T3 Code Extras runs on macOS only and patches the T3 Code Nightly app installed on your Mac. A fix is shipped as
-a new release: run the install command again to get it (see the [README](README.md#install)); the launch agent
-then keeps it applied after T3 Code updates.
+a new release: run the [install command](docs/install.md) again to get it; the launch agent then
+keeps it applied after T3 Code updates.
 
 ## Reporting a vulnerability
 
