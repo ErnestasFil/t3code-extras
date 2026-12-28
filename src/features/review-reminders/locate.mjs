@@ -39,6 +39,9 @@
 //   live        (optional) the component's own return at the end of its body: the threads are handed to
 //               the client right before it, on every render of the sidebar. The section's element is
 //               inside parts T3's compiler keeps, so its props alone would show a thread's old state.
+//   inPlace     (optional) whether T3 leaves its list where it is when another thread opens: the value
+//               `routeKeyInPlace` the component passes along with `routeKey` (what is open). Without it
+//               T3 scrolls to the opened thread after a click on a row too.
 //   threadStatus (optional) T3's status of a thread ("working", "input", "failed", "ready", ...), S of
 //               `s = S({ ...thread, lastVisitedAt })` in the function that answers a sidebar row's
 //               { status: s, topStatus, isWoke, isUnread }. Without it a row only says "thread".
@@ -326,7 +329,42 @@ export function planReviewReminders(source) {
   );
   const live = declared && last?.type === "ReturnStatement";
   if (live) edits.unshift({ start: last.start, end: last.start, text: `${CLIENT}.sync(${threads});` });
-  return { edits, bindings, live, props: { projects, threads }, component: component.id?.name ?? null };
+  // T3's reveal of the open thread: { routeKey: k, routeKeyInPlace: v } -> v goes through the client.
+  let inPlaceNote = null;
+  try {
+    const { key, value: stays } = only(
+      inPlaceSites(component),
+      "where T3 scrolls to the open thread (routeKeyInPlace)",
+    );
+    edits.push(
+      { start: stays.start, end: stays.start, text: `${CLIENT}.inPlace(${key.name},` },
+      { start: stays.end, end: stays.end, text: ")" },
+    );
+  } catch (error) {
+    inPlaceNote = error.message;
+  }
+  return {
+    edits,
+    bindings,
+    live,
+    inPlace: inPlaceNote === null,
+    inPlaceNote,
+    props: { projects, threads },
+    component: component.id?.name ?? null,
+  };
+}
+
+// The { routeKey, routeKeyInPlace } the sidebar's component passes on, as [{ key, value }].
+function inPlaceSites(component) {
+  const found = [];
+  walk.simple(component.body, {
+    ObjectExpression(node) {
+      const key = getProperty(node, "routeKey")?.value;
+      const stays = getProperty(node, "routeKeyInPlace");
+      if (isIdentifier(key) && stays && !stays.shorthand) found.push({ key, value: stays.value });
+    },
+  });
+  return found;
 }
 
 // G of `a = G(t.environmentId) ?? []`, `a` passed as `{ providers: a }`, in T3's function giving a

@@ -353,6 +353,13 @@ export function pageStubs(bindings, t3) {
       t3.navigations.push(to);
       return Promise.resolve();
     },
+    // What is open: t3.open, the params of T3's innermost route.
+    state: {
+      get matches() {
+        return [{ params: {} }, { params: t3.open ?? {} }];
+      },
+    },
+    subscribe: () => () => {},
   };
   const stubs = new Map([
     [bindings.jsx, { jsx, jsxs: jsx, Fragment: "Fragment" }],
@@ -845,6 +852,33 @@ export async function selfTestReviews(patchedSource, plan) {
         assert.match(rowText(), text, `requested again, ${status}`);
       }
       report.push(`thread state: T3's own status${plan.live ? ", live" : ""}`);
+    }
+
+    // The open thread's row is marked, and no other; nothing is on another page.
+    const openT3 = newT3();
+    const opened = evaluatePrelude(patchedSource, CLIENT, pageStubs(plan.bindings, openT3));
+    opened.internals.setState({ answer: fakeAnswer() });
+    const allRows = () => elements(opened.internals.Reviews(sidebar)).filter((e) => e.props?.["data-t3x-review"]);
+    const marked = () => allRows().flatMap((e) => (e.props["aria-current"] ? [e.props["data-t3x-review"]] : []));
+    assert.deepEqual(marked(), [], "another page");
+    openT3.open = { environmentId: "local", threadId: "t1" };
+    assert.deepEqual(marked(), [`https://github.com/${REPO}/pull/418`]);
+    openT3.open = { environmentId: "local", threadId: "t2" };
+    assert.deepEqual(marked(), [], "another thread");
+    report.push("open thread's row: marked");
+
+    // A click on a row leaves T3's list where it is, for the thread it opens; T3 decides for every other.
+    if (plan.inPlace) {
+      assert.equal(patchedSource.split(`${CLIENT}.inPlace(`).length, 2, "one place asks");
+      const { inPlace } = opened;
+      assert.equal(inPlace("local:t2", false), false, "T3 scrolls to a thread it opens");
+      assert.equal(inPlace("local:t3", true), true, "T3's own reason to stay");
+      allRows()[0].props.onClick({});
+      assert.equal(inPlace("local:t3", false), false, "still the thread from before");
+      assert.equal(inPlace("local:t1", false), true, "the click's thread");
+      assert.equal(inPlace("local:t2", false), false, "the next one");
+      assert.equal(inPlace("local:t1", false), false, "the same thread, not from a row");
+      report.push("scroll: T3's list stays where it is after a click on a row");
     }
 
     // Switched off: nothing.
