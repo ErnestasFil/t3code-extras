@@ -334,3 +334,41 @@ test("Check now is off with the update notice, and not there without its patches
     assert.equal(unpatched.internals.CheckRow(), null);
   });
 });
+
+test("the Updates tab says whether the extras work with the T3 Code build T3's updater offers", async () => {
+  await withStorageAsync(async (storage) => {
+    const client = (await render(RELEASE)).client();
+    const { T3UpdateRow, loadUpdate } = client.internals;
+    const offered = "9.9.9-nightly.20300102.7140";
+    const load = (t3Check) => withFetch(updateService({ status: "none", latest: null, t3Check }).fetch, loadUpdate);
+    const facts = (broken) => ({
+      ...{ offered, installed: "2.4.0", newer: [], soon: false },
+      current: { version: "2.4.0", ok: broken.length === 0, broken },
+    });
+    const said = () => {
+      const row = T3UpdateRow();
+      return row && [row.props.title, row.props.description.props.children, row.props.description.props.className];
+    };
+    assert.equal(said(), null, "nothing known yet");
+    await load(facts([]));
+    assert.deepEqual(said(), ["T3 Code build 7140", "Works with your T3 Code Extras.", undefined]);
+    await load(facts(["quick-actions"]));
+    assert.deepEqual(said(), [
+      "T3 Code build 7140",
+      "Wait with this update: Quick actions don't work on it yet.",
+      "t3x-x-warn",
+    ]);
+    for (const odd of [undefined, null, "x", { offered: 5 }]) {
+      await load(odd);
+      assert.equal(said(), null, JSON.stringify(odd));
+    }
+    await load(facts([]));
+    storage.set("t3code-extras:features:v1", JSON.stringify({ "update-notice": false }));
+    const off = (await render(RELEASE)).client();
+    await withFetch(
+      updateService({ status: "none", latest: null, t3Check: facts([]) }).fetch,
+      off.internals.loadUpdate,
+    );
+    assert.equal(off.internals.T3UpdateRow(), null, "switched off");
+  });
+});

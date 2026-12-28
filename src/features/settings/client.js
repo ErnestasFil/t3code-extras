@@ -43,6 +43,9 @@
 //
 // `actionStore` (quick-actions/store.js) keeps the quick actions and `actionEditor`
 // (quick-actions/editor.js) is the dialog that edits them, both shared with the thread panel.
+//
+// `createT3Fit` (update-notice/t3-fit.js) puts in words whether the extras work with the T3 Code build T3's
+// updater offers, as the sidebar does.
 export function createSettingsClient(
   getPage,
   flags,
@@ -53,6 +56,7 @@ export function createSettingsClient(
   picker,
   actionStore,
   actionEditor,
+  createT3Fit,
 ) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
@@ -254,6 +258,7 @@ export function createSettingsClient(
           status: answer.status,
           latest: answer.latest,
           check: answer.check ?? null,
+          t3Check: answer.t3Check ?? null,
         });
     } catch {
       // offline, or not the desktop app: no update shown
@@ -286,6 +291,7 @@ export function createSettingsClient(
         status: answer.status,
         latest: answer.latest,
         check: answer.check ?? null,
+        t3Check: answer.t3Check ?? null,
         checking: false,
         checkNow: answer.checkNow === "too-soon" ? "too-soon" : "checked",
         retryAt: Number.isFinite(answer.retryAt) ? answer.retryAt : null,
@@ -382,6 +388,32 @@ export function createSettingsClient(
         children: [icon, busy ? "checking…" : "Check now"],
       }),
       "data-t3code-extras-check-row": "",
+    });
+  }
+
+  // While T3 Code's updater offers a build: whether the extras work with it, in the words of the line in the
+  // sidebar button's tooltip. Nothing when that isn't known.
+  const t3Fit = createT3Fit?.(flags) ?? null;
+  function t3Verdict(u) {
+    try {
+      return t3Fit?.verdict(u?.t3Check) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  function T3UpdateRow() {
+    const { React, jsx, Row } = bindings();
+    const on = React.useSyncExternalStore(flags.subscribe, updateUsable, updateUsable);
+    const u = React.useSyncExternalStore(subscribeUpdate, getUpdate, getUpdate);
+    const verdict = on ? t3Verdict(u) : null;
+    if (!verdict) return null;
+    return jsx(Row, {
+      title: `T3 Code build ${verdict.build}`,
+      description: jsx("span", {
+        className: verdict.asks ? "t3x-x-warn" : undefined,
+        "data-t3code-extras-t3-fit": verdict.state,
+        children: `${verdict.line}.`,
+      }),
     });
   }
 
@@ -2293,6 +2325,7 @@ export function createSettingsClient(
           jsx(VersionRow, {}, "version"),
           switchRow("update-notice"),
           jsx(CheckRow, {}, "check"),
+          safely(T3UpdateRow, {}, "t3-update"),
           jsx(AutoInstallRow, {}, "auto-install"),
           jsx(RestartRow, {}, "auto-restart"),
         ]),
@@ -2442,6 +2475,7 @@ export function createSettingsClient(
       checkText,
       checkUpdateNow,
       CheckRow,
+      T3UpdateRow,
       loadUpdate,
       getUpdate,
       openUpdateDialog,

@@ -9,6 +9,9 @@ Nothing is installed or restarted until you click, unless you switch on
 
 <img src="../images/update-notice-sidebar.png" width="300" alt="Update button at the bottom of the sidebar, with the tooltip t3code-extras v2.4.0 available and the first three changes of that made-up release">
 
+It also tells you [before you update T3 Code itself](#before-you-update-t3-code) whether T3 Code Extras works with the
+new T3 Code build.
+
 ## Where to turn it on or off
 
 - Settings → T3 Code Extras → Updates tab → **Update notice**. It is on by default. While it is off, no update check is
@@ -45,6 +48,51 @@ Long notes scroll; **Full release notes** below them opens the releases page on 
   request number such as #23 links to that pull request.
 - After **Update**, while T3 Code waits for its restart, the dialog shows the same notes.
 
+## Before you update T3 Code
+
+When T3 Code offers an update of its own, the tooltip of T3 Code's update button gets one more line:
+
+| What it says                                              | What it means                                                                               |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Works with your T3 Code Extras                            | Go ahead.                                                                                   |
+| Wait with this update: Reviews … don't work on it yet     | You would be without these features until the next release. The button gets an amber dot.   |
+| Update T3 Code Extras to v2.4.1 first, then this          | A newer release already works with that build, yours doesn't fully. Also with an amber dot. |
+| Not tested with T3 Code Extras yet, usually within 35 min | The build is too new to know.                                                               |
+| Not tested with your T3 Code Extras                       | Only the latest release is tested, or a newer T3 Code build is out already.                 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/update-notice-t3-update-dark.png">
+  <img src="../images/update-notice-t3-update.png" width="400" alt="Tooltip of T3 Code's update button for a made-up build: Wait with this update: Reviews and Quick actions don't work on it yet. The button has an amber dot">
+</picture>
+
+With an amber dot, the click that would install the update asks first. Downloading it never asks.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/update-notice-t3-question-dark.png">
+  <img src="../images/update-notice-t3-question.png" width="480" alt="Update T3 Code now? Until a fix is out, you'd be without Reviews and My PRs in the sidebar, and Quick actions. Your settings are kept. Buttons: Update anyway and Wait for the fix">
+</picture>
+
+- **Wait for the fix** installs nothing. Once an installed T3 Code Extras works with the offered build, one message
+  says "You can update T3 Code now".
+- **Update Extras first** is there instead when a newer release already works. It opens the T3 Code Extras update.
+- **Update anyway** always works: T3 Code goes on exactly as without T3 Code Extras.
+- Only features you have switched on count. If it isn't clear what is affected, it says that something in Extras may
+  not work.
+- The question also comes for the update button in T3 Code's settings and for **Restart** after updating several
+  machines. **Check for Updates…** in the menu has a question of T3 Code's own; the line is added to its text.
+- The Updates tab shows the same line under **Update check**.
+
+It never holds you back by mistake: if nothing is known about the build, GitHub can't be reached, or T3 Code changed so
+much that its button isn't found, T3 Code updates as usual, without a question.
+
+It doesn't ask when another device updates T3 Code on this Mac, or in the window T3 Code shows when it can't start.
+
+**Where it knows this from.** Every new T3 Code Nightly build is [tested automatically](../t3-nightly-check.md) with the
+latest T3 Code Extras release, and the results are public on GitHub. While T3 Code offers an update, T3 Code Extras
+reads them with one request, in the rhythm of [the update check](#the-update-check), and stops once your version is
+known to work. The answer is kept in `~/.t3code-extras/t3-check.json`. What counts is the exact pair: the build T3 Code
+offers and the T3 Code Extras version installed on this Mac.
+
 ## The update check
 
 - It runs only while T3 Code is open, about every ten minutes.
@@ -56,7 +104,8 @@ Long notes scroll; **Full release notes** below them opens the releases page on 
 - It stays quiet when GitHub can't be reached.
 - If GitHub's public API doesn't answer with a release (rate limited, or no release it can see), it may ask the
   [GitHub CLI](https://cli.github.com), if installed, and then also download the update with it.
-- It only asks GitHub for the list of recent releases. Nothing about you is sent.
+- It asks GitHub for the list of recent releases and, while T3 Code offers an update of its own, for the
+  [test results](#before-you-update-t3-code) of that build. Nothing about you is sent.
 
 ## Install updates automatically
 
