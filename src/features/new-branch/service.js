@@ -1,0 +1,332 @@
+// The main-process half of "New branch": what the dialog (client.js) can't ask T3 Code for.
+//   roots    which of T3's project folders are git checkouts on this Mac, and which are linked worktrees
+//   info     a repository's remote, its branches, and the base to start with (worky.json's baseBranch,
+//            else the remote's default branch)
+//   refresh  `git fetch` of the remote, so the dialog knows the branches that are there now
+//   check    whether a branch exists here or on the remote, and its worktree
+//   prepare  right before the branch is made: `git fetch` of the base and of the branch itself, then `check`
+//
+// It never makes, moves or deletes a branch or a worktree, and never pushes: T3 Code's server makes them
+// (see locate.mjs). All it writes are the remote-tracking refs that `git fetch` updates.
+//
+// The page reaches it through T3 Code's own app protocol, like the review service. What it sends is
+// checked here: the folder must be a git checkout, names must pass git's rules, and git gets them in an
+// argument list, as full refs or after `--`. There is no shell.
+//
+// Runs inside T3 Code's main process (injected with Function.prototype.toString), so it must stay
+// self-contained: `require` (Node's), `config` ({ route }), `host` (globalThis), `createRules` (rules.js).
+export function createNewBranchService(require, config, host, createRules) {
+  const childProcess = require("node:child_process");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const rules = createRules();
+
+  const MAX_ROOTS = 200;
+  const MAX_BASES = 500;
+  const LOCAL_MS = 15 * 1000;
+  const FETCH_MS = 2 * 60 * 1000;
+  const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
+
+  const isRoot = (p) => typeof p === "string" && p.length > 1 && p.length < 4096 && path.isAbsolute(p);
+  const isRemote = (name) => /^[\w][\w./-]*$/.test(name) && !name.includes("..");
+
+  // An error with words for the user.
+  class Told extends Error {
+    constructor(code, message) {
+      super(message);
+      this.code = code;
+    }
+  }
+
+  // ---------------------------------------------------------------- git
+  function findGit() {
+    const usual = host.process.env.T3CODE_EXTRAS_GIT_FOLDERS?.split(":") ?? GIT_FOLDERS;
+    const folders = [...String(host.process.env.PATH || "").split(":"), ...usual];
+    for (const folder of folders.filter((f) => path.isAbsolute(f))) {
+      const file = path.join(folder, "git");
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return file;
+      } catch {
+        // not here
+      }
+    }
+    return null;
+  }
+
+  // Never prompts. The repository is the one at `cwd`, whatever the environment says.
+  function environment() {
+    const env = { ...host.process.env };
+    for (const key of Object.keys(env))
+      if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE)$/.test(key)) delete env[key];
+    return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", SSH_ASKPASS_REQUIRE: "never", LC_ALL: "C" };
+  }
+
+  // { ok, out, err }
+  function git(cwd, args, { timeout = LOCAL_MS, signal } = {}) {
+    const file = findGit();
+    if (!file) throw new Told("no-git", "git isn't installed");
+    return new Promise((resolve) => {
+      childProcess.execFile(
+        file,
+        ["-C", cwd, ...args],
+        { timeout, signal, maxBuffer: 16 * 1024 * 1024, env: environment() },
+        (error, stdout, stderr) =>
+          resolve({
+            ok: !error,
+            out: String(stdout ?? ""),
+            err: error?.killed ? "timed out" : String(stderr ?? "") || (error?.message ?? ""),
+          }),
+      );
+    });
+  }
+  const lines = (text) => text.split("\n").filter(Boolean);
+
+  async function repository(root) {
+    if (!isRoot(root)) throw new Told("folder", "The project's folder isn't known");
+    if (!fs.existsSync(root)) throw new Told("folder", "The project's folder isn't on this Mac");
+    const { ok } = await git(root, ["rev-parse", "--show-toplevel"]);
+    if (!ok) throw new Told("folder", "The project's folder isn't a git repository");
+    return root;
+  }
+
+  // origin, else the first remote; null without one.
+  async function remoteOf(root) {
+    const names = lines((await git(root, ["remote"])).out).filter(isRemote);
+    return names.includes("origin") ? "origin" : (names[0] ?? null);
+  }
+
+  // The branches under `prefix`, the newest commit first.
+  async function branches(root, prefix) {
+    const { out } = await git(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", prefix]);
+    return lines(out)
+      .map((ref) => ref.slice(prefix.length + 1))
+      .filter((name) => name && name !== "HEAD");
+  }
+  const hasRef = async (root, ref) =>
+    (await git(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`])).ok;
+
+  // Every worktree: { path, branch, gone }. The first one is the main checkout.
+  async function worktrees(root) {
+    const { out } = await git(root, ["worktree", "list", "--porcelain"]);
+    return out
+      .split("\n\n")
+      .filter((block) => block.startsWith("worktree "))
+      .map((block) => {
+        const folder = block.split("\n")[0].slice("worktree ".length);
+        const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? null;
+        return { path: folder, branch, gone: !fs.existsSync(folder) };
+      });
+  }
+
+  // ---------------------------------------------------------------- the default base
+  const baseIn = (text, remote) => {
+    try {
+      const base = JSON.parse(text)?.baseBranch;
+      if (typeof base !== "string") return null;
+      const name = remote && base.startsWith(`${remote}/`) ? base.slice(remote.length + 1) : base;
+      return rules.branchProblem(name) ? null : name;
+    } catch {
+      return null; // Review reminders says when a worky.json is broken
+    }
+  };
+  // The checkout's worky.json, else the one on the remote's default branch.
+  async function workyBase(root, remote, main) {
+    try {
+      const own = baseIn(fs.readFileSync(path.join(root, "worky.json"), "utf8"), remote);
+      if (own) return own;
+    } catch {
+      // none here
+    }
+    if (!remote || !main) return null;
+    const { ok, out } = await git(root, ["show", `refs/remotes/${remote}/${main}:worky.json`]);
+    return ok ? baseIn(out, remote) : null;
+  }
+
+  async function info({ root }) {
+    await repository(root);
+    const remote = await remoteOf(root);
+    const bases = await branches(root, remote ? `refs/remotes/${remote}` : "refs/heads");
+    let main = null;
+    if (remote) {
+      const head = await git(root, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`]);
+      const prefix = `refs/remotes/${remote}/`;
+      if (head.ok && head.out.startsWith(prefix)) main = head.out.trim().slice(prefix.length);
+    } else {
+      const head = await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      if (head.ok) main = head.out.trim();
+    }
+    main ??= ["main", "master"].find((name) => bases.includes(name)) ?? null;
+    const base = (await workyBase(root, remote, main)) ?? main ?? bases[0] ?? null;
+    return { remote, bases: bases.slice(0, MAX_BASES), base };
+  }
+
+  // ---------------------------------------------------------------- the branch
+  function valid(name) {
+    const problem = rules.branchProblem(name);
+    if (problem) throw new Told("name", problem);
+    return name;
+  }
+
+  // { state: "new" | "local" | "remote", worktree, isMain, conflict }: what is there for `branch`.
+  async function look(root, branch, remote) {
+    const local = await branches(root, "refs/heads");
+    const at = (await worktrees(root)).map((tree, i) => ({ ...tree, isMain: i === 0 }));
+    const tree = at.find((t) => t.branch === branch) ?? null;
+    const state = local.includes(branch)
+      ? "local"
+      : remote && (await hasRef(root, `refs/remotes/${remote}/${branch}`))
+        ? "remote"
+        : "new";
+    return {
+      branch,
+      state,
+      remote,
+      worktree: tree && !tree.gone ? tree.path : null,
+      isMain: Boolean(tree?.isMain),
+      missing: tree?.gone ? tree.path : null,
+      conflict: state === "local" ? null : rules.conflictOf(branch, local),
+    };
+  }
+
+  async function check({ root, branch }) {
+    await repository(root);
+    return look(root, valid(branch), await remoteOf(root));
+  }
+
+  // One fetch per folder at a time: two would fight over the same refs. Making a branch doesn't wait for
+  // the dialog's refresh; it stops it.
+  const refreshing = new Map(); // root -> { done, stop }
+  async function refresh({ root }) {
+    await repository(root);
+    const remote = await remoteOf(root);
+    if (!remote) return { refreshed: false };
+    if (!refreshing.has(root)) {
+      const stop = new AbortController();
+      const done = git(root, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote], {
+        timeout: FETCH_MS,
+        signal: stop.signal,
+      }).finally(() => refreshing.delete(root));
+      refreshing.set(root, { done, stop });
+    }
+    const { ok, err } = await refreshing.get(root).done;
+    return { refreshed: ok, problem: ok ? null : rules.fetchProblem(err, { name: "its branches", remote }).message };
+  }
+
+  // The remote's `name` now, into its remote-tracking ref. Throws in plain words.
+  async function fetchBranch(root, remote, name) {
+    const spec = `+refs/heads/${name}:refs/remotes/${remote}/${name}`;
+    const { ok, err } = await git(
+      root,
+      ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, spec],
+      { timeout: FETCH_MS },
+    );
+    if (ok) return;
+    const { code, message } = rules.fetchProblem(err, { name, remote });
+    throw new Told(code, message);
+  }
+
+  async function prepare({ root, branch, base }) {
+    await repository(root);
+    valid(branch);
+    const running = refreshing.get(root);
+    if (running) {
+      running.stop.abort();
+      await running.done;
+    }
+    const remote = await remoteOf(root);
+    let onRemote = false;
+    if (remote && !(await hasRef(root, `refs/heads/${branch}`)))
+      try {
+        await fetchBranch(root, remote, branch);
+        onRemote = true;
+      } catch (error) {
+        if (error.code !== "gone") throw error;
+      }
+    const found = await look(root, branch, remote);
+    // Known here from before, but no longer on the remote: a new branch.
+    if (found.state === "remote" && !onRemote) found.state = "new";
+    if (found.missing)
+      throw new Told(
+        "worktree",
+        `The worktree of ${branch} is gone from ${found.missing}. Run "git worktree prune" first`,
+      );
+    if (found.state === "local") return found;
+    if (found.conflict)
+      throw new Told("conflict", `The branch ${found.conflict} exists, so git can't make ${branch} next to it`);
+    if (found.state === "remote") return found;
+    if (rules.branchProblem(base)) throw new Told("base", "Choose a branch to start from");
+    if (remote) await fetchBranch(root, remote, base);
+    else if (!(await hasRef(root, `refs/heads/${base}`))) throw new Told("gone", `There is no branch ${base}`);
+    return { ...found, baseRef: remote ? `${remote}/${base}` : base };
+  }
+
+  // T3 keeps a project per worktree folder too. A linked worktree's .git is a file.
+  function roots({ roots: list }) {
+    const known = (Array.isArray(list) ? list : []).filter(isRoot).slice(0, MAX_ROOTS);
+    return {
+      roots: known.map((root) => {
+        const stat = fs.statSync(path.join(root, ".git"), { throwIfNoEntry: false });
+        return { root, here: fs.existsSync(root), worktree: Boolean(stat?.isFile()) };
+      }),
+    };
+  }
+
+  // ---------------------------------------------------------------- the app protocol
+  const json = (body, status = 200) =>
+    new host.Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+
+  // Only the app's own pages may ask (see the update service).
+  function allowed(request, url) {
+    const origin = request.headers.get("origin");
+    const site = request.headers.get("sec-fetch-site");
+    return (
+      request.method === "POST" &&
+      request.headers.get("x-t3code-extras") === "1" &&
+      (!origin || origin === `${url.protocol}//${url.host}`) &&
+      (!site || site === "same-origin")
+    );
+  }
+
+  const ACTIONS = new Map(Object.entries({ roots, info, refresh, check, prepare }));
+  async function answer(action, request) {
+    try {
+      const body = await request.json().catch(() => null);
+      return json({ t3codeExtrasNewBranch: 1, ...(await action(body && typeof body === "object" ? body : {})) });
+    } catch (error) {
+      const told = error instanceof Told;
+      return json({
+        t3codeExtrasNewBranch: 1,
+        error: { code: told ? error.code : "unknown", message: String(error?.message ?? error) },
+      });
+    }
+  }
+
+  // A Response promise for our requests, or null for anything else.
+  function handle(request) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith(config.route)) return null;
+    if (!allowed(request, url)) return Promise.resolve(json({ error: "forbidden" }, 403));
+    const action = ACTIONS.get(url.pathname.slice(config.route.length));
+    return action ? answer(action, request) : Promise.resolve(json({ error: "not found" }, 404));
+  }
+
+  return {
+    // Wraps T3 Code's handler of its app protocol (or another service's wrapper of it).
+    protocolHandler(original) {
+      return function (request, ...rest) {
+        let response = null;
+        try {
+          response = handle(request);
+        } catch {
+          response = null;
+        }
+        return response ?? original.call(this, request, ...rest);
+      };
+    },
+    internals: { roots, info, refresh, check, prepare },
+  };
+}

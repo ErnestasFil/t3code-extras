@@ -422,6 +422,7 @@ export function planReviewReminders(source, { notes } = {}) {
   // Not tied to `mutation`: a thread is named after its pull request without the checkout too.
   bindings.threadCommands = bindings.hook ? threadCommands.top() : null;
   bindings.providers = providersGetter(modelDefaults, moduleNames);
+  bindings.modelDefaults = modelDefaults.length === 1 ? modelDefaults[0] : null; // New branch reads it
   bindings.threadStatus = statuses.size === 1 ? [...statuses][0] : null;
 
   const ns = bindings.jsx;
@@ -560,7 +561,8 @@ export function clientPrelude(
 // ---- the main process
 // The handler T3 serves its pages with, as it is written there: a function, or a wrapper around it (the
 // update service's, or T3's own). It is only wrapped once more.
-export function planReviewService(source, { notes } = {}) {
+// `service`: the wrapper's name (New branch wraps it once more, under its own).
+export function planReviewService(source, { notes, service = SERVICE } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const calls = [];
@@ -586,7 +588,7 @@ export function planReviewService(source, { notes } = {}) {
   return {
     at,
     edits: [
-      { start: handler.start, end: handler.start, text: `${SERVICE}.protocolHandler(` },
+      { start: handler.start, end: handler.start, text: `${service}.protocolHandler(` },
       { start: handler.end, end: handler.end, text: `)` },
     ],
   };
@@ -644,7 +646,7 @@ const checkoutChunks = (archive) =>
 // `mainSource` under names of our own. R is also what T3's other chunks give F.
 // Returns { edits, mutation: { factory, registry, tags } }. Throws "locate: ..." otherwise.
 const MUTATION_NAMES = { factory: "__t3xRrFactory", registry: "__t3xRrMutations", tags: "__t3xRrTags" };
-export function planPrepareMutation(archive, mainSource, notes) {
+export function planPrepareMutation(archive, mainSource, notes, names = MUTATION_NAMES) {
   const found = [];
   for (const source of checkoutChunks(archive)) {
     const ast = parseModule(source);
@@ -682,8 +684,8 @@ export function planPrepareMutation(archive, mainSource, notes) {
     ),
   );
   const ast = parseModule(mainSource);
-  const edits = importEdits(ast, MUTATION_NAMES, specs);
-  return { edits, mutation: { ...MUTATION_NAMES } };
+  const edits = importEdits(ast, names, specs);
+  return { edits, mutation: { ...names } };
 }
 
 // The imports that the chunks without the checkout give the same factory: `F(R, { label, tag, ... })`.
@@ -710,7 +712,7 @@ function otherRegistries(archive, factory) {
 }
 
 // Edits importing `specs` ({ key: { name, from } }) into the main chunk as `names` ({ key: local }).
-function importEdits(ast, names, specs) {
+export function importEdits(ast, names, specs) {
   const used = moduleBindings(ast);
   if (Object.values(names).some((name) => used.has(name))) fail("our import names are taken");
   return Object.entries(names).map(([key, local]) => {
@@ -797,7 +799,7 @@ export function planCheckoutOptions(archive, mainSource) {
 // imports too; they are imported into `mainSource` under names of our own. Returns
 // { edits, setupWatch: { registry, terminals } }. Throws "locate: ..." otherwise.
 const SETUP_NAMES = { registry: "__t3xRrRegistry", terminals: "__t3xRrTerminals" };
-export function planSetupWatch(archive, mainSource) {
+export function planSetupWatch(archive, mainSource, names = SETUP_NAMES) {
   const hits = archive
     .findScripts(CLIENT_ASSETS, (source) => source.includes(".metadata({environmentId:"))
     .map((relPath) => archive.readText(relPath));
@@ -824,12 +826,12 @@ export function planSetupWatch(archive, mainSource) {
   }
   if (found.size !== 1) fail(`T3's terminal metadata (R.get(T.metadata(...))) found ${found.size}x (need 1)`);
   const [specs] = found.values();
-  const edits = importEdits(parseModule(mainSource), SETUP_NAMES, specs);
-  return { edits, setupWatch: { ...SETUP_NAMES } };
+  const edits = importEdits(parseModule(mainSource), names, specs);
+  return { edits, setupWatch: { ...names } };
 }
 
 // A module's named imports: local name -> { name, from }.
-function importsOf(ast) {
+export function importsOf(ast) {
   const imports = new Map();
   for (const node of ast.body)
     if (node.type === "ImportDeclaration")

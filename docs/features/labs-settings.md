@@ -69,6 +69,7 @@ settings work the same, and `plan` says which one is `our own`.
 | Quick actions                 | On      | Overview, Quick actions | [Quick actions](quick-actions.md)                                               |
 | Update notice                 | On      | Overview, Updates       | [Update notice and restart](update-notice.md)                                   |
 | Review reminders              | On      | Overview, Reviews       | [Review reminders](review-reminders.md#options-in-settings)                     |
+| New branch button             | On      | Overview                | [New branch](new-branch.md)                                                     |
 | Drag pinned threads           | On      | Overview                | [Drag pinned threads](pinned-drag.md)                                           |
 | Install updates automatically | Off     | Updates                 | [Install updates automatically](update-notice.md#install-updates-automatically) |
 | Restart T3 Code               | Never   | Updates                 | [Automatic restart](update-notice.md#automatic-restart)                         |
@@ -76,8 +77,8 @@ settings work the same, and `plan` says which one is `our own`.
 ## How it behaves
 
 - A change applies right away, in every window. Nothing needs a restart.
-- A feature's switch is on the Overview tab and on its own tab; both are the same setting. **Drag pinned threads** has
-  no other settings, so it is on Overview only.
+- A feature's switch is on the Overview tab and on its own tab; both are the same setting. **New branch
+  button** and **Drag pinned threads** have no other settings, so they are on Overview only.
 - A feature this T3 Code version couldn't get shows as unavailable: its switch is off and disabled, with "Not
   added to this T3 Code version". The [`status` command](../troubleshooting.md#check-the-status) says why.
 - T3 Code Extras has no switch of its own, so it can't hide itself.

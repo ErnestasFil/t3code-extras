@@ -57,6 +57,18 @@ curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download
 </td></tr></table>
 <table align="right"><tr><td>
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-new-branch-dark.png">
+    <img src="docs/images/readme-new-branch-light.png" width="380" alt="A small form for a new branch: the name SHOP-214, from development, then send Implement issue">
+  </picture><br>
+  <b>New branch</b><br>
+  A branch with your exact name,<br>its worktree and a thread, in one step.<br>
+  <a href="docs/features/new-branch.md">Learn more</a>
+</td></tr></table>
+
+<br clear="all">
+
+<table align="left"><tr><td>
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pinned-drag-dark.png">
     <img src="docs/images/readme-pinned-drag-light.png" width="380" alt="A pinned thread being dragged between two others">
   </picture><br>
@@ -64,10 +76,7 @@ curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download
   Put them in your own order,<br>with project folders on.<br>
   <a href="docs/features/pinned-drag.md">Learn more</a>
 </td></tr></table>
-
-<br clear="all">
-
-<table align="left"><tr><td>
+<table align="right"><tr><td>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-safe-updates-dark.png">
     <img src="docs/images/readme-safe-updates-light.png" width="380" alt="A question before a T3 Code update: two features don't work with the new version yet, with the buttons Update anyway and Wait for the fix">
@@ -76,7 +85,10 @@ curl -fsSL https://github.com/ErnestasFil/t3code-extras/releases/latest/download
   One-click updates, and a warning when<br>a T3 Code update breaks something.<br>
   <a href="docs/features/update-notice.md">Learn more</a>
 </td></tr></table>
-<table align="right"><tr><td>
+
+<br clear="all">
+
+<table align="left"><tr><td>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-settings-dark.png">
     <img src="docs/images/readme-settings-light.png" width="380" alt="The T3 Code Extras settings with a switch for each feature">

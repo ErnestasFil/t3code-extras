@@ -68,6 +68,13 @@ export const SWITCHES = [
     needs: ["review-reminders", "review-service"],
   },
   {
+    id: "new-branch",
+    title: "New branch button",
+    description:
+      "A button next to Search that makes a branch with the name you type, its worktree and a thread on it, and can send a quick action once the setup is done.",
+    needs: ["new-branch", "new-branch-service"],
+  },
+  {
     id: "pinned-drag",
     title: "Drag pinned threads",
     description:

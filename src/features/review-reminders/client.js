@@ -2428,6 +2428,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       openOrCreate,
       checkDrafts,
       waitForSetup,
+      watchTerminals,
       isPending,
       lockStore,
       timing,

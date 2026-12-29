@@ -1,0 +1,572 @@
+// New branch's dialog and what follows Create, with stand-ins for T3 (see selftest.mjs).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createFeatureFlags } from "../../src/client/feature-flags.js";
+import { createNewBranchClient } from "../../src/features/new-branch/client.js";
+import { clientPrelude, CLIENT, ROUTE } from "../../src/features/new-branch/locate.mjs";
+import { createNewBranchRules } from "../../src/features/new-branch/rules.js";
+import {
+  PROJECT,
+  ROOT,
+  answerWith,
+  fakeT3,
+  ready,
+  setupDone,
+  setupFailed,
+  setupRunning,
+  tick,
+} from "../../src/features/new-branch/selftest.mjs";
+import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
+import { createQuickActionsStore } from "../../src/features/quick-actions/store.js";
+import { elements, textOf, withPage } from "../../src/features/review-reminders/selftest.mjs";
+import { createSetupLockStore } from "../../src/features/review-reminders/setup-lock-store.js";
+import { createPicker } from "../../src/features/settings/picker.js";
+
+const STATE_KEY = "t3code-extras:new-branch:v1";
+const NAMES = Object.fromEntries(
+  [
+    "jsx",
+    "React",
+    "useRouter",
+    "draftStore",
+    "toasts",
+    "hook",
+    "threadCommands",
+    "ProjectIcon",
+    "registry",
+    "IconButton",
+    "vcs",
+    "Dialog",
+    "DialogPopup",
+    "DialogHeader",
+    "DialogTitle",
+    "DialogDescription",
+    "DialogPanel",
+    "DialogFooter",
+    "Input",
+    "Button",
+  ].map((key) => [key, `$${key}`]),
+);
+const bindings = {
+  ...NAMES,
+  defaults: { apply: "$apply", uses: ["$settings"], settings: "(e)=>$settings(e).settings" },
+  launch: { factory: "$factory", registry: "$mutations", tags: "$tags" },
+};
+const code = clientPrelude(
+  bindings,
+  {
+    client: createNewBranchClient.toString(),
+    flags: createFeatureFlags.toString(),
+    rules: createNewBranchRules.toString(),
+    actions: createQuickActionsStore.toString(),
+    picker: createPicker.toString(),
+    lockStore: createSetupLockStore.toString(),
+  },
+  { route: ROUTE },
+);
+
+// fn({ it, t3, asked, state }): the client on a page of its own. `reviews`: Review reminders' client.
+const on = (options, fn) => () =>
+  withPage(async (data) => {
+    if (options.features) data.set("t3code-extras:features:v1", JSON.stringify(options.features));
+    if (options.state) data.set(STATE_KEY, JSON.stringify(options.state));
+    const asked = answerWith(options.answers);
+    const { t3, stubs } = fakeT3({ ...bindings, ...options.bindings }, options);
+    if (options.reviews) stubs.set("__t3xReviews", { internals: options.reviews });
+    options.before?.(t3);
+    const client = evaluatePrelude(code, CLIENT, stubs);
+    const it = ready(client, t3);
+    const state = () => JSON.parse(data.get(STATE_KEY) ?? "{}");
+    const toast = () => [...t3.toasts.values()].at(-1);
+    const open = async (text, send) => {
+      await it.openDialog();
+      await tick(2);
+      if (text !== undefined) it.setText(text);
+      if (send) it.setUi({ send });
+      await tick(3);
+    };
+    const locked = () => globalThis.__t3xSetupLockStore?.size() ?? 0;
+    await fn({ client, it, t3, asked, state, data, toast, open, locked });
+  });
+const local = (branch, more) => ({ branch, state: "local", remote: "origin", worktree: null, ...more });
+const both = (found) => ({ check: () => found, prepare: () => found });
+
+test(
+  "the defaults: the open thread's project, its base, nothing to send",
+  on(
+    {
+      projects: [
+        PROJECT,
+        { ...PROJECT, id: "p2", title: "Docs", workspaceRoot: "/work/docs", repositoryIdentity: null },
+      ],
+      threads: [{ id: "t1", environmentId: "local", projectId: "p2", branch: "main" }],
+      before: (t3) => (t3.params = { threadId: "t1" }),
+    },
+    async ({ it, open }) => {
+      await open();
+      assert.deepEqual(
+        [it.getUi().key, it.getUi().info.base, it.getUi().send],
+        ["project:local:p2", "development", ""],
+      );
+    },
+  ),
+);
+
+test(
+  "the project used last comes before the open one, with its own quick action",
+  on(
+    {
+      projects: [
+        PROJECT,
+        { ...PROJECT, id: "p2", title: "Docs", workspaceRoot: "/work/docs", repositoryIdentity: null },
+      ],
+      threads: [{ id: "t1", environmentId: "local", projectId: "p2", branch: "main" }],
+      state: {
+        project: "repo:github.com/acme/shop",
+        send: { "repo:github.com/acme/shop": "review", "project:local:p2": "gone" },
+      },
+      before: (t3) => (t3.params = { threadId: "t1" }),
+    },
+    async ({ it, open }) => {
+      await open();
+      assert.deepEqual([it.getUi().key, it.getUi().send], ["repo:github.com/acme/shop", "review"]);
+      it.chooseProject("project:local:p2");
+      assert.equal(it.getUi().send, "", "an action that is gone is not chosen");
+    },
+  ),
+);
+
+test(
+  "one entry per repository, on its main checkout",
+  on(
+    {
+      projects: [{ ...PROJECT, id: "w", title: "SHOP-1", workspaceRoot: "/worktrees/shop/1" }, PROJECT],
+      answers: {
+        roots: ({ roots }) => ({ roots: roots.map((root) => ({ root, here: true, worktree: root !== ROOT })) }),
+      },
+    },
+    async ({ it, open }) => {
+      await open();
+      assert.deepEqual(
+        it.entries().map((e) => [e.title, e.project.id]),
+        [["Acme Shop", "p1"]],
+      );
+    },
+  ),
+);
+
+test(
+  "only the quick actions of the project are offered",
+  on({}, async ({ it, open, data }) => {
+    const action = (id, projects) => ({ id, label: id, prompt: "x", ...(projects ? { projects } : {}) });
+    data.set(
+      "t3code-extras:quick-actions:v1",
+      JSON.stringify({
+        actions: [
+          action("all"),
+          action("shop", [{ key: "repo:github.com/acme/shop", name: "x" }]),
+          action("other", [{ key: "repo:x", name: "x" }]),
+        ],
+      }),
+    );
+    await open();
+    assert.deepEqual(
+      it.actionsFor(it.entries()[0]).map((a) => a.id),
+      ["all", "shop"],
+    );
+  }),
+);
+
+test(
+  "a wrong name says so and makes nothing",
+  on({}, async ({ it, t3, open, asked }) => {
+    await open("two words");
+    assert.deepEqual(it.nameNote(), { text: "No spaces in a branch name", error: true });
+    const field = elements(it.Form()).find((e) => e.type?.name === "Input");
+    assert.equal(field.props["aria-invalid"], true);
+    await it.create();
+    assert.equal(t3.launched.length, 0);
+    assert.ok(!asked.some(([action]) => action === "prepare"));
+  }),
+);
+
+test(
+  "Create: the exact name from the chosen base, sent once however often it's pressed",
+  on({}, async (page) => {
+    const { it, t3, open, asked, state, toast, locked } = page;
+    await open("fix/Rounding_v2", "implement");
+    it.setUi({ base: "main" });
+    await Promise.all([it.create(), it.create(), it.create()]);
+    assert.equal(t3.launched.length, 1);
+    assert.deepEqual(
+      asked.filter(([a]) => a === "prepare").map(([, body]) => body),
+      [{ root: ROOT, branch: "fix/Rounding_v2", base: "main" }],
+    );
+    assert.deepEqual(t3.launched[0].workspaceStrategy, {
+      type: "worktree",
+      branch: "fix/Rounding_v2",
+      baseRef: "origin/main",
+      startFromOrigin: true,
+    });
+    assert.ok(!("initialMessage" in t3.launched[0]));
+    assert.deepEqual([it.getUi().open, it.getUi().text], [false, ""]);
+    t3.setup(setupRunning);
+    await tick(3);
+    assert.equal(locked(), 1);
+    assert.match(toast().title, /^Running the setup script/);
+    assert.equal(Object.keys(state().jobs).length, 1, "kept while it waits");
+    for (let i = 0; i < 3; i++) t3.setup(setupDone);
+    await tick(5);
+    assert.equal(t3.turns.length, 1);
+    assert.match(t3.turns[0].message.text, /^Read the task/);
+    assert.equal(t3.turns[0].threadId, t3.launched[0].threadId);
+    assert.deepEqual(t3.renames, [{ threadId: t3.launched[0].threadId, title: "fix/Rounding_v2" }]);
+    assert.deepEqual(
+      [locked(), state().jobs, state().send, t3.watchers()],
+      [0, {}, { "repo:github.com/acme/shop": "implement" }, 0],
+    );
+    assert.equal(toast().description, 'Sent "Implement".');
+    await open();
+    assert.equal(it.getUi().send, "implement", "remembered for the project");
+  }),
+);
+
+test(
+  "nothing to send: the thread is opened and unlocked",
+  on({}, async ({ it, t3, open, toast, locked, state }) => {
+    await open("SHOP-1");
+    await it.create();
+    t3.setup(setupDone);
+    await tick(3);
+    assert.deepEqual([t3.turns.length, locked(), toast().title], [0, 0, "SHOP-1 is ready"]);
+    assert.deepEqual(state().jobs, {});
+  }),
+);
+
+for (const [name, act, title, why] of [
+  [
+    "the setup script fails",
+    ({ t3 }) => t3.setup(setupFailed),
+    /was not set up/,
+    /setup script failed \(exited with 1\)/,
+  ],
+  ["it is cancelled in T3", ({ t3 }) => t3.setup({ phase: "cancelled", stages: [] }), /was cancelled/, /./],
+  [
+    "Use now",
+    ({ t3 }) => globalThis.__t3xSetupLockStore.release(t3.launched[0].threadId),
+    /is unlocked/,
+    /may still be running/,
+  ],
+])
+  test(
+    `${name}: nothing is sent by itself, one click sends it once`,
+    on({}, async (page) => {
+      const { it, t3, open, toast, locked } = page;
+      await open("SHOP-2", "implement");
+      await it.create();
+      t3.setup(setupRunning);
+      await tick(3);
+      act(page);
+      await tick(3);
+      t3.setup(setupDone); // whatever comes later
+      await tick(3);
+      assert.deepEqual([t3.turns.length, locked()], [0, 0]);
+      assert.match(toast().title, title);
+      assert.match(toast().description, why);
+      assert.match(toast().description, /"Implement" was not sent\.$/);
+      const { children, onClick } = toast().actionProps;
+      assert.equal(children, "Send now");
+      onClick();
+      onClick();
+      await tick(3);
+      assert.equal(t3.turns.length, 1);
+    }),
+  );
+
+test(
+  "the worktree can't be made: T3's reason, nothing sent, and the dialog has what was typed",
+  on({}, async ({ it, t3, open, toast, locked, state }) => {
+    await open("SHOP-2", "implement");
+    it.setUi({ base: "main" });
+    await it.create();
+    t3.setup({
+      phase: "failed",
+      stages: [],
+      error: "Workspace preparation failed during provision worktree: the folder is taken",
+    });
+    await tick(3);
+    assert.deepEqual([t3.turns.length, locked(), state().jobs], [0, 0, {}]);
+    assert.equal(toast().title, "The worktree for SHOP-2 was not made");
+    assert.equal(toast().description, 'the folder is taken. "Implement" was not sent.');
+    assert.equal(it.getUi().open, false);
+    toast().actionProps.onClick();
+    await tick(3);
+    const { open: shown, text, base, send } = it.getUi();
+    assert.deepEqual([shown, text, base, send], [true, "SHOP-2", "main", "implement"]);
+  }),
+);
+
+test(
+  "the remote's branches are read again when the dialog opens; offline it says so and goes on",
+  on({ answers: { refresh: () => ({ refreshed: false, problem: "GitHub can't be reached" }) } }, async (page) => {
+    page.it.timing.refreshMs = 1000;
+    await page.open("SHOP-2");
+    assert.equal(page.asked.filter(([action]) => action === "refresh").length, 1);
+    assert.match(textOf(page.it.Form()), /GitHub can't be reached\. The branches may be out of date/);
+    await page.it.create();
+    assert.equal(page.t3.launched.length, 1);
+  }),
+);
+
+test(
+  "a script that runs next to the agent and fails is a failure too",
+  on({}, async ({ it, t3, open }) => {
+    await open("SHOP-2", "implement");
+    await it.create();
+    t3.setup({ ...setupDone, stages: [{ id: "setup-script", status: "failed" }] });
+    await tick(3);
+    assert.equal(t3.turns.length, 0);
+  }),
+);
+
+test(
+  "sending fails: tried again with the same ids",
+  on({}, async ({ it, t3, open, toast }) => {
+    t3.answers.startTurn = { _tag: "Failure", failure: { message: "Not connected" } };
+    await open("SHOP-3", "implement");
+    await it.create();
+    t3.setup(setupDone);
+    await tick(3);
+    assert.match(toast().title, /was not sent/);
+    assert.equal(toast().description, "Not connected.");
+    delete t3.answers.startTurn;
+    toast().actionProps.onClick();
+    await tick(3);
+    assert.equal(t3.turns.length, 2);
+    assert.equal(t3.turns[0].commandId, t3.turns[1].commandId, "T3 takes a command once");
+    assert.equal(t3.turns[0].message.messageId, t3.turns[1].message.messageId);
+  }),
+);
+
+const job = (aliveAt) => ({
+  environmentId: "local",
+  threadId: "t9",
+  branch: "SHOP-9",
+  label: "Implement",
+  text: "Do it",
+  at: Date.now(),
+  aliveAt,
+});
+test(
+  "after a restart in the middle nothing is sent by itself, and it is offered once",
+  on(
+    {
+      state: { jobs: { a: job(Date.now() - 60_000), b: job(Date.now()), c: { at: Date.now() } } },
+    },
+    async ({ it, t3, toast, state }) => {
+      it.offerLost();
+      it.offerLost();
+      assert.equal(t3.turns.length, 0);
+      assert.equal(t3.toasts.size, 1);
+      assert.deepEqual(Object.keys(state().jobs), ["b"], "another window still waits for that one");
+      toast().actionProps.onClick();
+      await tick(3);
+      assert.deepEqual([t3.turns.length, t3.turns[0].commandId], [1, "t3code-extras:new-branch:a:send"]);
+    },
+  ),
+);
+
+test(
+  "failures in the dialog keep what was typed",
+  on(
+    {
+      answers: {
+        prepare: () => ({
+          error: { code: "network", message: "origin can't be reached. Check your internet connection" },
+        }),
+      },
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-4", "implement");
+      await it.create();
+      const { open: isOpen, text, send, busy, error } = it.getUi();
+      assert.deepEqual([isOpen, text, send, busy], [true, "SHOP-4", "implement", false]);
+      assert.match(error, /can't be reached/);
+      assert.ok(textOf(it.Form()).includes(error));
+      assert.equal(t3.launched.length, 0);
+      it.closeDialog();
+      await open();
+      assert.equal(it.getUi().text, "SHOP-4", "also after it was closed");
+    },
+  ),
+);
+
+test(
+  "T3 refuses: its reason is in the dialog, nothing waits",
+  on({}, async ({ it, t3, open, state, locked }) => {
+    t3.answers.launch = {
+      _tag: "Failure",
+      failure: { message: 'Branch "SHOP-4" already exists in project "Acme Shop".' },
+    };
+    await open("SHOP-4", "implement");
+    await it.create();
+    assert.match(it.getUi().error, /already exists/);
+    assert.deepEqual(
+      [it.getUi().open, it.getUi().text, locked(), t3.watchers(), state().jobs, t3.toasts.size],
+      [true, "SHOP-4", 0, 0, {}, 0],
+    );
+  }),
+);
+
+test(
+  "a branch that turns out to exist is said before it is used",
+  on(
+    {
+      answers: { prepare: ({ branch }) => local(branch) },
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-5");
+      await it.create();
+      assert.match(it.getUi().error, /exists already/);
+      assert.equal(t3.launched.length + t3.worktrees.length, 0);
+      assert.match(it.nameNote().text, /^Uses the existing branch/);
+      await it.create();
+      assert.deepEqual([t3.worktrees.length, t3.launched.length], [1, 1]);
+    },
+  ),
+);
+
+const reviews = (how) => ({ watchTerminals: () => ({ close() {} }), waitForSetup: async () => how });
+test(
+  "an existing branch: a worktree on it, without a new branch or a base",
+  on(
+    {
+      answers: both(local("SHOP-6")),
+      reviews: reviews("none"),
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-6", "implement");
+      assert.equal(it.nameNote().text, "Uses the existing branch");
+      await it.create();
+      await tick(40);
+      assert.deepEqual(t3.worktrees, [{ cwd: ROOT, path: null, refName: "SHOP-6" }]);
+      assert.deepEqual(t3.launched[0].workspaceStrategy, {
+        type: "existing_worktree",
+        worktreePath: "/worktrees/shop/made",
+        branch: "SHOP-6",
+      });
+      assert.equal(t3.turns.length, 1, "no setup script: sent");
+    },
+  ),
+);
+
+test(
+  "a branch on the remote only gets a local one that follows it",
+  on(
+    {
+      answers: both(local("SHOP-6", { state: "remote" })),
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-6");
+      assert.equal(it.nameNote().text, "Uses the existing branch on origin");
+      await it.create();
+      assert.deepEqual(t3.worktrees, [{ cwd: ROOT, path: null, refName: "origin/SHOP-6", newRefName: "SHOP-6" }]);
+    },
+  ),
+);
+
+test(
+  "its worktree is used; a script T3 doesn't report on is not taken as a success",
+  on(
+    {
+      answers: both(local("SHOP-7", { worktree: "/worktrees/shop/7" })),
+      reviews: reviews("done"),
+    },
+    async ({ it, t3, open, toast }) => {
+      await open("SHOP-7", "implement");
+      assert.equal(it.nameNote().text, "Uses the existing branch and its worktree");
+      await it.create();
+      await tick(40);
+      assert.equal(t3.worktrees.length, 0);
+      assert.equal(t3.launched[0].workspaceStrategy.worktreePath, "/worktrees/shop/7");
+      assert.equal(t3.turns.length, 0);
+      assert.match(toast().description, /doesn't say if the setup worked/);
+      assert.equal(toast().actionProps.children, "Send now");
+    },
+  ),
+);
+
+test(
+  "a branch open in the project's folder: a thread there",
+  on(
+    {
+      answers: both(local("SHOP-7", { worktree: ROOT, isMain: true })),
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-7", "implement");
+      await it.create();
+      await tick(40);
+      assert.deepEqual(t3.launched[0].workspaceStrategy, { type: "root", branch: "SHOP-7" });
+      assert.equal(t3.turns.length, 1);
+    },
+  ),
+);
+
+const thread = (id, more) => ({
+  id,
+  environmentId: "local",
+  projectId: "p1",
+  branch: "SHOP-8",
+  updatedAt: "2026-01-01T00:00:00Z",
+  ...more,
+});
+test(
+  "its thread is opened, and nothing is sent",
+  on(
+    {
+      answers: both(local("SHOP-8", { worktree: "/worktrees/shop/8" })),
+      threads: [
+        thread("old"),
+        thread("newest", { updatedAt: "2026-01-03T00:00:00Z", branch: "renamed", worktreePath: "/worktrees/shop/8" }),
+        thread("archived", { updatedAt: "2026-01-04T00:00:00Z", archivedAt: "2026-01-05T00:00:00Z" }),
+        thread("helper", { updatedAt: "2026-01-04T00:00:00Z", lineage: { relationshipToParent: "subagent" } }),
+        thread("elsewhere", { updatedAt: "2026-01-04T00:00:00Z", projectId: "p9" }),
+      ],
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-8", "implement");
+      assert.equal(it.nameNote().text, "Uses the existing branch: opens its thread");
+      await it.create();
+      await tick(3);
+      assert.deepEqual(
+        [t3.navigations, t3.launched.length, t3.worktrees.length, t3.turns.length],
+        [["newest"], 0, 0, 0],
+      );
+      assert.equal(it.getUi().open, false);
+    },
+  ),
+);
+
+test(
+  "a thread on a branch that is gone is not taken for a new branch's",
+  on({ threads: [thread("old")] }, async ({ it, t3, open }) => {
+    await open("SHOP-8");
+    await it.create();
+    assert.equal(t3.launched.length, 1);
+  }),
+);
+
+test(
+  "without T3's setup progress nothing is sent by itself",
+  on({ bindings: { registry: undefined } }, async ({ t3, it, open }) => {
+    await open("SHOP-1");
+    assert.ok(it.getUi().open && t3.launched.length === 0);
+  }),
+);
+
+test(
+  "switched off: no button, no dialog",
+  on({ features: { "new-branch": false } }, async ({ it }) => {
+    assert.equal(it.Control(), null);
+  }),
+);
