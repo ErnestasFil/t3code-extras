@@ -44,6 +44,9 @@
 // `actionStore` (quick-actions/store.js) keeps the quick actions and `actionEditor`
 // (quick-actions/editor.js) is the dialog that edits them, both shared with the thread panel.
 //
+// `choices` (provider-choices.js): the names, options and checks of New thread provider, shared with the
+// sidebar's Reviews and New branch.
+//
 // `createT3Fit` (update-notice/t3-fit.js) puts in words whether the extras work with the T3 Code build T3's
 // updater offers, as the sidebar does.
 export function createSettingsClient(
@@ -57,6 +60,7 @@ export function createSettingsClient(
   actionStore,
   actionEditor,
   createT3Fit,
+  choices,
 ) {
   const SECTION_ID = "t3code-extras";
   const TITLE = "T3 Code Extras";
@@ -1299,35 +1303,19 @@ export function createSettingsClient(
       return [];
     }
   }
-  const SEP = "\u0000";
-  const T3_DEFAULT = "T3 default";
-  // Whether a saved { instanceId, model } is one of T3's usable instances and models now.
-  const choiceUsable = (saved, providers) => {
-    const p = providers.find((x) => x.instanceId === saved.instanceId);
-    return Boolean(p && p.available && p.models.some((m) => m.slug === saved.model));
-  };
-  const choiceName = (saved, providers) => {
-    const p = providers.find((x) => x.instanceId === saved.instanceId);
-    const m = p?.models.find((x) => x.slug === saved.model);
-    return p && m ? `${p.name} · ${m.name}` : `${saved.instanceId} · ${saved.model}`;
-  };
-  // The end of a choice's name that its dropdown never cuts: the model, which has the version.
-  const modelPart = (saved, providers) => {
-    const p = providers.find((x) => x.instanceId === saved.instanceId);
-    return ` · ${p?.models.find((x) => x.slug === saved.model)?.name ?? saved.model}`;
-  };
+  const { T3_DEFAULT } = choices;
   // The global choice (prefs.newThreadModel): { value, saved, missing, text } — text is what a new
   // thread gets with it ("T3 default" when there is none, or it is gone).
   function providerState(prefs, providers = providerChoices()) {
     const saved = prefs.newThreadModel ?? null;
     if (!saved) return { value: "", providers, saved, missing: false, text: T3_DEFAULT };
-    const missing = !choiceUsable(saved, providers);
+    const missing = !choices.usable(saved, providers);
     return {
-      value: `${saved.instanceId}${SEP}${saved.model}`,
+      value: choices.valueOf(saved),
       providers,
       saved,
       missing,
-      text: missing ? T3_DEFAULT : choiceName(saved, providers),
+      text: missing ? T3_DEFAULT : choices.nameOf(saved, providers),
     };
   }
   // A repository's choice (its own `model`): "" follows the global one, "t3" is T3's default.
@@ -1336,57 +1324,21 @@ export function createSettingsClient(
     const own = reviewSettings.projectOf?.(repo, prefs)?.model ?? null;
     if (!own) return { value: "", providers, saved: null, missing: false, global, text: global.text };
     if (own === "t3") return { value: "t3", providers, saved: null, missing: false, global, text: T3_DEFAULT };
-    const missing = !choiceUsable(own, providers);
+    const missing = !choices.usable(own, providers);
     return {
-      value: `${own.instanceId}${SEP}${own.model}`,
+      value: choices.valueOf(own),
       providers,
       saved: own,
       missing,
       global,
-      text: missing ? global.text : choiceName(own, providers),
+      text: missing ? global.text : choices.nameOf(own, providers),
     };
-  }
-  // The choices: `first` are the ones above T3's instances ([value, text, keep]); then a saved choice
-  // that can't be used now, then one group per instance with its models. No icons: T3's provider
-  // icons aren't reachable from the Labs chunk, and the extras don't draw logos of their own.
-  function providerOptions({ state, first }) {
-    const { value, providers, saved, missing } = state;
-    const options = first.map(([v, text, keep]) => ({ value: v, label: text, keep }));
-    // A saved choice whose instance and model are still listed (the instance is off) is marked
-    // there; only one that is gone gets a row of its own at the top.
-    const listed = (v) => providers.some((p) => p.models.some((m) => `${p.instanceId}${SEP}${m.slug}` === v));
-    if (saved && missing && !listed(value))
-      options.push({
-        value,
-        label: choiceName(saved, providers),
-        keep: modelPart(saved, providers),
-        hint: "unavailable",
-        invalid: true,
-      });
-    for (const p of providers)
-      options.push({
-        group: p.name,
-        hint: p.available ? undefined : "unavailable",
-        items: p.models.map((m) => {
-          const v = `${p.instanceId}${SEP}${m.slug}`;
-          return {
-            value: v,
-            label: m.name,
-            display: `${p.name} · ${m.name}`,
-            keep: ` · ${m.name}`,
-            disabled: !p.available,
-            invalid: missing && v === value ? true : undefined,
-            keywords: [p.instanceId, m.slug],
-          };
-        }),
-      });
-    return options;
   }
   function providerSelect({ state, first, label, title = label, onPick }) {
     const { value, missing } = state;
     return dropdown({
       value,
-      options: providerOptions({ state, first }),
+      options: choices.options({ state, first }),
       label,
       title,
       invalid: missing,
@@ -1401,8 +1353,7 @@ export function createSettingsClient(
             : "chosen",
       onChange: (picked) => {
         if (picked === "" || picked === "t3") return onPick(picked);
-        const [instanceId, model] = String(picked).split(SEP);
-        onPick(instanceId && model ? { instanceId, model } : "");
+        onPick(choices.fromValue(picked) ?? "");
       },
     });
   }
@@ -1418,11 +1369,11 @@ export function createSettingsClient(
     const state = repoProviderState(prefs, repo);
     const { saved, missing, providers, text } = state.global;
     const defaultText = `Default (${text})`;
-    const defaultKeep = saved && !missing ? `${modelPart(saved, providers)})` : undefined;
+    const defaultKeep = saved && !missing ? `${choices.modelPart(saved, providers)})` : undefined;
     // The trigger has the same width in every row and cuts a long instance name (never the model):
     // the tooltip has all of it.
-    const shown =
-      state.value === "" ? defaultText : state.value === "t3" ? T3_DEFAULT : choiceName(state.saved, state.providers);
+    const own = state.saved && choices.nameOf(state.saved, state.providers);
+    const shown = state.value === "" ? defaultText : (own ?? T3_DEFAULT);
     return providerSelect({
       state,
       first: [
@@ -2491,7 +2442,7 @@ export function createSettingsClient(
       ProjectRow,
       RepoProviderSelect,
       ProviderSelect,
-      providerOptions,
+      providerOptions: choices.options,
       dropdown,
       providerState,
       repoProviderState,

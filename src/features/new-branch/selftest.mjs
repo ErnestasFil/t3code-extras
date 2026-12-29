@@ -20,6 +20,11 @@ export const PROJECT = {
   workspaceRoot: ROOT,
   repositoryIdentity: { canonicalKey: "github.com/acme/shop", displayName: "acme/shop" },
 };
+export const PROVIDERS = [
+  { instanceId: "codex", displayName: "Codex", models: [{ slug: "gpt-5", name: "GPT-5" }] },
+  { instanceId: "claude-work", displayName: "Claude Work", models: [{ slug: "opus", name: "Opus" }] },
+  { instanceId: "claude-home", displayName: "Claude Home", models: [{ slug: "opus", name: "Opus" }] },
+];
 export const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- the main process
@@ -97,6 +102,9 @@ export function fakeT3(b, { threads = [], projects = [PROJECT] } = {}) {
     projects,
     threads: [...threads],
     params: {},
+    providers: PROVIDERS,
+    // What T3 gives a new thread.
+    model: { instanceId: "codex", model: "gpt-5", options: [{ id: "reasoning", value: "high" }] },
     answers: {}, // launch, createWorktree, startTurn: another answer than success
     drafts: { "project-draft": { prompt: "unsent" } },
   };
@@ -114,7 +122,12 @@ export function fakeT3(b, { threads = [], projects = [PROJECT] } = {}) {
         branch: how.branch,
         worktreePath: how.worktreePath ?? null,
       };
-      t3.threads.push({ ...thread, runtimeMode: input.runtimeMode, interactionMode: input.interactionMode });
+      t3.threads.push({
+        ...thread,
+        modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+      });
       t3.sync?.();
       return ok({ threadId: id });
     },
@@ -194,13 +207,14 @@ export function fakeT3(b, { threads = [], projects = [PROJECT] } = {}) {
           ...state,
           draftsByThreadKey: {
             ...state.draftsByThreadKey,
-            [threadId]: {
-              activeProvider: "codex",
-              modelSelectionByProvider: { codex: { instanceId: "codex", model: "gpt-5" } },
+            [threadId]: t3.model && {
+              activeProvider: t3.model.instanceId,
+              modelSelectionByProvider: { [t3.model.instanceId]: t3.model },
             },
           },
         }),
     ],
+    ...(b.providers ? [[b.providers, (id) => (id === "local" ? t3.providers : undefined)]] : []),
     [b.launch.factory, (_registry, { tag }) => tag],
     [b.launch.registry, {}],
     [b.launch.tags, {}],
@@ -281,8 +295,22 @@ export async function selfTestNewBranch(code, plan) {
     it.setText("https://linear.app/acme/issue/SHOP-214/round-the-totals");
     it.setUi({ send: "implement" });
     await tick(5);
+    const field = elements(it.Form()).find((e) => e.props?.label === "Provider");
+    if (plan.bindings.providers) {
+      assert.deepEqual(
+        field.props.options.map((o) => o.group ?? o.label),
+        ["T3 default (Codex · GPT-5)", "Codex", "Claude Work", "Claude Home"],
+        "self-test: T3's default by its name, then T3's providers",
+      );
+      field.props.onChange(field.props.options[2].items[0].value);
+      report.push("provider: the one the dialog shows, for the thread and for the quick action");
+    } else {
+      assert.equal(field.props.options.length, 1);
+      report.push("provider: T3's default only (T3's provider list not found)");
+    }
+    const chosen = plan.bindings.providers ? { instanceId: "claude-work", model: "opus" } : t3.model;
     const form = textOf(it.Form());
-    for (const text of ["New branch", "Project", "Branch or issue", "From", "When ready, send", "Create"])
+    for (const text of ["New branch", "Project", "Branch or issue", "From", "Provider", "When ready, send", "Create"])
       assert.ok(form.includes(text), `self-test: the dialog has "${text}"`);
     await Promise.all([it.create(), it.create()]);
     assert.equal(t3.launched.length, 1, `self-test: one thread (${it.getUi().error})`);
@@ -294,7 +322,7 @@ export async function selfTestNewBranch(code, plan) {
       startFromOrigin: true,
     });
     assert.equal(launch.title, "SHOP-214");
-    assert.deepEqual(launch.modelSelection, { instanceId: "codex", model: "gpt-5" }, "self-test: T3's default model");
+    assert.deepEqual(launch.modelSelection, chosen, "self-test: the model that was shown");
     assert.equal(launch.runtimeMode, "full-access", "self-test: T3's default mode");
     assert.deepEqual(Object.keys(t3.drafts), ["project-draft"], "self-test: T3's drafts are as before");
     assert.ok(asked.some(([action]) => action === "prepare"));
@@ -307,7 +335,10 @@ export async function selfTestNewBranch(code, plan) {
       t3.setup(setupDone);
       await tick(5);
       assert.equal(locked(), 0, "self-test: unlocked");
-      if (plan.bindings.threadCommands) assert.equal(t3.turns.length, 1, "self-test: sent once");
+      if (plan.bindings.threadCommands) {
+        assert.equal(t3.turns.length, 1, "self-test: sent once");
+        assert.deepEqual(t3.turns[0].modelSelection, chosen, "self-test: sent with the same model");
+      }
       report.push("setup: locked, then the quick action is sent once");
     }
     assert.deepEqual(t3.navigations, [launch.threadId], "self-test: the thread is opened");

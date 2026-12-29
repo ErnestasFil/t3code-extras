@@ -17,6 +17,7 @@ import {
 import { createReviewSettings } from "../../src/features/review-reminders/settings-store.js";
 import { createSetupLockStore } from "../../src/features/review-reminders/setup-lock-store.js";
 import { createReviewViews } from "../../src/features/review-reminders/views.js";
+import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
 
 const jsx = (type, props, key) => ({ type, props, key });
 const H = { jsx, jsxs: jsx };
@@ -40,6 +41,7 @@ function makeClient(page = {}) {
     createReviewViews(),
     { route: "/__t3code-extras/reviews/" },
     createSetupLockStore,
+    createProviderChoices(),
   );
   client.internals.setState({ answer: fakeAnswer() });
   return client;

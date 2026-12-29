@@ -7,6 +7,7 @@ import { clientPrelude, CLIENT, ROUTE } from "../../src/features/new-branch/loca
 import { createNewBranchRules } from "../../src/features/new-branch/rules.js";
 import {
   PROJECT,
+  PROVIDERS,
   ROOT,
   answerWith,
   fakeT3,
@@ -20,7 +21,9 @@ import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
 import { createQuickActionsStore } from "../../src/features/quick-actions/store.js";
 import { elements, textOf, withPage } from "../../src/features/review-reminders/selftest.mjs";
 import { createSetupLockStore } from "../../src/features/review-reminders/setup-lock-store.js";
+import { createReviewSettings } from "../../src/features/review-reminders/settings-store.js";
 import { createPicker } from "../../src/features/settings/picker.js";
+import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
 
 const STATE_KEY = "t3code-extras:new-branch:v1";
 const NAMES = Object.fromEntries(
@@ -33,6 +36,7 @@ const NAMES = Object.fromEntries(
     "hook",
     "threadCommands",
     "ProjectIcon",
+    "providers",
     "registry",
     "IconButton",
     "vcs",
@@ -61,6 +65,8 @@ const code = clientPrelude(
     actions: createQuickActionsStore.toString(),
     picker: createPicker.toString(),
     lockStore: createSetupLockStore.toString(),
+    choices: createProviderChoices.toString(),
+    reviewSettings: createReviewSettings.toString(),
   },
   { route: ROUTE },
 );
@@ -70,6 +76,7 @@ const on = (options, fn) => () =>
   withPage(async (data) => {
     if (options.features) data.set("t3code-extras:features:v1", JSON.stringify(options.features));
     if (options.state) data.set(STATE_KEY, JSON.stringify(options.state));
+    if (options.settings) data.set("t3code-extras:reviews:settings:v1", JSON.stringify(options.settings));
     const asked = answerWith(options.answers);
     const { t3, stubs } = fakeT3({ ...bindings, ...options.bindings }, options);
     if (options.reviews) stubs.set("__t3xReviews", { internals: options.reviews });
@@ -330,6 +337,25 @@ test(
 );
 
 test(
+  "a script still running after the agent's part is done, then failed: nothing is sent",
+  on({}, async ({ it, t3, open, locked, toast }) => {
+    await open("SHOP-2", "implement");
+    await it.create();
+    const stages = (script) => [
+      { id: "agent", status: "done" },
+      { id: "setup-script", status: script },
+    ];
+    t3.setup({ ...setupRunning, stages: stages("running") });
+    await tick(5);
+    assert.deepEqual([t3.turns.length, locked()], [0, 1], "still waiting");
+    t3.setup({ ...setupDone, stages: stages("failed") });
+    await tick(5);
+    assert.deepEqual([t3.turns.length, locked()], [0, 0]);
+    assert.match(toast().title, /was not set up/);
+  }),
+);
+
+test(
   "sending fails: tried again with the same ids",
   on({}, async ({ it, t3, open, toast }) => {
     t3.answers.startTurn = { _tag: "Failure", failure: { message: "Not connected" } };
@@ -568,5 +594,170 @@ test(
   "switched off: no button, no dialog",
   on({ features: { "new-branch": false } }, async ({ it }) => {
     assert.equal(it.Control(), null);
+  }),
+);
+
+// ---------------------------------------------------------------- the provider
+const KEY = "repo:github.com/acme/shop";
+const WORK = { instanceId: "claude-work", model: "opus" };
+const HOME = { instanceId: "claude-home", model: "opus" };
+const CODEX = { instanceId: "codex", model: "gpt-5" };
+const field = (it, label = "Provider") => elements(it.Form()).find((e) => e.props?.label === label).props;
+const without = (id) => PROVIDERS.filter((p) => p.instanceId !== id);
+const off = (id) => PROVIDERS.map((p) => (p.instanceId === id ? { ...p, enabled: false } : p));
+const T3_NAME = "T3 default (Codex · GPT-5)";
+const all = {
+  state: { models: { [KEY]: HOME } },
+  settings: { newThreadModel: CODEX, projects: { "Acme/Shop": { model: WORK, seenAt: Date.now() } } },
+};
+
+for (const [name, options, title] of [
+  ["nothing saved: T3's default, by its name", {}, T3_NAME],
+  ["what was used here last comes first", all, "Claude Home · Opus"],
+  ["else the repository's New thread provider", { settings: all.settings }, "Claude Work · Opus"],
+  ["else the global one", { settings: { newThreadModel: WORK } }, "Claude Work · Opus"],
+  [
+    "T3's default set for the repository",
+    { settings: { newThreadModel: WORK, projects: { "acme/shop": { model: "t3", seenAt: Date.now() } } } },
+    T3_NAME,
+  ],
+  ["T3's default used here last", { ...all, state: { models: { [KEY]: "t3" } } }, T3_NAME],
+  ["the last one is off: the repository's", { ...all, providers: off("claude-home") }, "Claude Work · Opus"],
+  ["the repository's is gone too: the global one", { ...all, providers: [PROVIDERS[0]] }, "Codex · GPT-5"],
+  ["the model is gone", { settings: { newThreadModel: { ...WORK, model: "older" } } }, T3_NAME],
+  ["unreadable: passed over", { state: { models: { [KEY]: 7 } } }, T3_NAME],
+  [
+    "Review reminders switched off: its settings still count",
+    { settings: all.settings, features: { "review-reminders": false } },
+    "Claude Work · Opus",
+  ],
+  [
+    "T3's provider list isn't in this build: T3's default",
+    { ...all, bindings: { providers: null } },
+    "T3 default (codex · gpt-5)",
+  ],
+])
+  test(
+    `the provider: ${name}`,
+    on({ ...options, before: (t3) => (t3.providers = options.providers ?? PROVIDERS) }, async ({ it, t3, open }) => {
+      await open("SHOP-1");
+      assert.equal(field(it).title, title);
+      assert.equal(field(it).invalid, false);
+      const shown = it.providerState(it.entries()[0]).saved ?? t3.model;
+      await it.create();
+      assert.deepEqual(t3.launched[0].modelSelection, shown);
+    }),
+  );
+
+test(
+  "the thread and the message get the provider that was shown, whatever changes in between",
+  on({}, async ({ it, t3, open, state, data }) => {
+    await open("SHOP-1", "implement");
+    field(it).onChange(field(it).options[2].items[0].value);
+    assert.equal(state().models?.[KEY], undefined, "not remembered before Create");
+    await it.create();
+    assert.deepEqual(t3.launched[0].modelSelection, WORK);
+    assert.deepEqual(state().models, { [KEY]: WORK });
+    t3.setup(setupRunning);
+    // T3's default, the setting and the thread's own model are changed while it waits.
+    t3.model = HOME;
+    data.set("t3code-extras:reviews:settings:v1", JSON.stringify({ newThreadModel: HOME }));
+    t3.threads = t3.threads.map((thread) => ({ ...thread, modelSelection: HOME }));
+    t3.sync();
+    t3.setup(setupDone);
+    await tick(5);
+    assert.deepEqual(
+      t3.turns.map((turn) => turn.modelSelection),
+      [WORK],
+    );
+  }),
+);
+
+test(
+  "T3's default goes with its own options, and stays T3's default next time",
+  on({}, async ({ it, t3, open, state }) => {
+    await open("SHOP-1", "implement");
+    await it.create();
+    t3.setup(setupDone);
+    await tick(5);
+    assert.deepEqual([t3.launched[0].modelSelection, t3.turns[0].modelSelection], [t3.model, t3.model]);
+    assert.ok(t3.model.options);
+    assert.deepEqual(state().models, { [KEY]: "t3" });
+  }),
+);
+
+test(
+  "the shown provider is off or gone at Create: it says so and makes nothing",
+  on({ settings: { newThreadModel: WORK } }, async ({ it, t3, open, state }) => {
+    await open("SHOP-1", "implement");
+    for (const [providers, name] of [
+      [off("claude-work"), "Claude Work · Opus"],
+      [without("claude-work"), "claude-work · opus"],
+    ]) {
+      t3.providers = providers;
+      await it.create();
+      assert.equal(it.getUi().error, `${name} can't be used now. Choose another provider`);
+      assert.deepEqual([field(it).invalid, field(it).title], [true, name], "still shown, not replaced");
+    }
+    assert.deepEqual([t3.launched.length, t3.worktrees.length, state().models ?? {}], [0, 0, {}]);
+    assert.deepEqual([it.getUi().open, it.getUi().text], [true, "SHOP-1"]);
+  }),
+);
+
+test(
+  "T3's default changed since it was shown: said first, used after another Create",
+  on({}, async ({ it, t3, open }) => {
+    await open("SHOP-1");
+    t3.model = WORK;
+    await it.create();
+    assert.equal(t3.launched.length, 0);
+    assert.equal(it.getUi().error, "T3's default is Claude Work · Opus now. Press Create again to use it");
+    assert.equal(field(it).title, "T3 default (Claude Work · Opus)");
+    await it.create();
+    assert.deepEqual(t3.launched[0].modelSelection, WORK);
+  }),
+);
+
+test(
+  "T3 has no default: said, and another provider can be chosen",
+  on({ before: (t3) => (t3.model = null) }, async ({ it, t3, open }) => {
+    await open("SHOP-1");
+    assert.deepEqual([field(it).title, field(it).invalid], ["T3 default (no model)", true]);
+    await it.create();
+    assert.match(it.getUi().error, /no default model for a new thread\. Choose a provider/);
+    assert.equal(t3.launched.length, 0);
+    it.setUi({ model: HOME });
+    await it.create();
+    assert.deepEqual(t3.launched[0].modelSelection, HOME);
+  }),
+);
+
+test(
+  "a thread that exists keeps its own provider",
+  on(
+    {
+      answers: both(local("SHOP-8", { worktree: "/worktrees/shop/8" })),
+      threads: [thread("old", { modelSelection: HOME })],
+    },
+    async ({ it, t3, open, state }) => {
+      await open("SHOP-8", "implement");
+      const { value, disabled, emptyText } = field(it);
+      assert.deepEqual([value, disabled, emptyText], ["", true, "The thread's own"]);
+      t3.providers = []; // not even looked at
+      await it.create();
+      assert.deepEqual([t3.navigations, t3.launched.length, t3.turns.length], [["old"], 0, 0]);
+      assert.deepEqual([t3.threads[0].modelSelection, state().models], [HOME, {}]);
+    },
+  ),
+);
+
+test(
+  "T3 refuses the thread: the provider isn't remembered",
+  on({}, async ({ it, t3, open, state }) => {
+    t3.answers.launch = { _tag: "Failure", failure: { message: "Provider instance is disabled" } };
+    await open("SHOP-4");
+    it.setUi({ model: WORK });
+    await it.create();
+    assert.deepEqual([it.getUi().error, it.getUi().model, state().models], ["Provider instance is disabled", WORK, {}]);
   }),
 );

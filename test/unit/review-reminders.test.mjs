@@ -31,6 +31,7 @@ import {
 import { createReviewService } from "../../src/features/review-reminders/service.js";
 import { createReviewSettings } from "../../src/features/review-reminders/settings-store.js";
 import { createReviewViews } from "../../src/features/review-reminders/views.js";
+import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "t3code-extras-reviews-test-"));
 const service = (fake) =>
@@ -579,6 +580,7 @@ function makeClient(t3, extra = {}) {
     createReviewViews(),
     { route: "/__t3code-extras/reviews/" },
     createSetupLockStore,
+    createProviderChoices(),
   );
 }
 const newT3 = () => ({ newThreads: [], navigations: [], prompts: [], contexts: [], toasts: [], prepared: [] });

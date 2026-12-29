@@ -33,6 +33,7 @@ const MADE_UP = [
   "vcs",
   "atomRegistry",
   "draftStore",
+  "providersOf",
   "applyDefaults",
   "projectSettings",
 ];
@@ -83,7 +84,7 @@ function toastsOf(archive) {
 }
 
 // In the page.
-function madeUpSidebar({ projects, threads, rows, width }) {
+function madeUpSidebar({ projects, threads, rows, width, providers }) {
   const listeners = new Set();
   let setup = null;
   let drafts = {};
@@ -126,8 +127,13 @@ function madeUpSidebar({ projects, threads, rows, width }) {
     applyDefaults: ({ threadId }) =>
       (drafts = {
         ...drafts,
-        [threadId]: { activeProvider: "codex", modelSelectionByProvider: { codex: { model: "gpt-5" } } },
+        [threadId]: {
+          activeProvider: "codex",
+          modelSelectionByProvider: { codex: { instanceId: "codex", model: providers[0].models[0].slug } },
+        },
       }),
+    providersOf: () => providers,
+    setProviders: (next) => void (providers = next),
     projectSettings: () => ({ defaultRuntimeMode: "full-access" }),
     setup(next) {
       setup = next;
@@ -215,10 +221,30 @@ function madeUpSidebar({ projects, threads, rows, width }) {
 
 const run = promisify(execFile);
 
+export const PROVIDERS = [
+  {
+    instanceId: "codex",
+    displayName: "Codex",
+    models: [
+      { slug: "gpt-6", name: "GPT-6" },
+      { slug: "gpt-6-mini", name: "GPT-6 mini" },
+    ],
+  },
+  {
+    instanceId: "claude-work",
+    displayName: "Claude Work",
+    models: [
+      { slug: "opus", name: "Opus 5" },
+      { slug: "sonnet", name: "Sonnet 5" },
+    ],
+  },
+  { instanceId: "claude-home", displayName: "Claude Home", enabled: false, models: [{ slug: "opus", name: "Opus 5" }] },
+];
+
 // `root`: the project's git checkout; `env`: git's environment. Worktrees are made next to it.
 export async function openNewBranchPage(
   archive,
-  { page, root, env, projects, threads = [], rows = [], stored = {}, sidebar = 256, ...size },
+  { page, root, env, projects, threads = [], rows = [], stored = {}, sidebar = 256, providers = PROVIDERS, ...size },
 ) {
   const git = async (...args) => (await run("git", ["-C", root, ...args], { env })).stdout.trim();
   const host = { process: { env }, Response, Request, URL };
@@ -266,7 +292,7 @@ export async function openNewBranchPage(
 ${stylesheets(archive)}
 <style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div>
 <script>for (const [key, value] of Object.entries(${JSON.stringify(stored)})) localStorage.setItem(key, value);</script>
-<script>(${madeUpSidebar.toString()})(${JSON.stringify({ projects, threads, rows, width: sidebar })})</script>
+<script>(${madeUpSidebar.toString()})(${JSON.stringify({ projects, threads, rows, width: sidebar, providers })})</script>
 <script type="module" src="/assets/${page.file.split("/").at(-1)}"></script></body></html>`;
   const own = await openPage(archive, {
     html,

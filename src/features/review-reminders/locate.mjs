@@ -511,7 +511,16 @@ function providersGetter(modelDefaults, moduleNames) {
 // The client object, created right after the imports; page bindings are read lazily (getters).
 export function clientPrelude(
   bindings,
-  { clientSource, featureFlagsSource, settingsSource, rulesSource, viewsSource, lockStoreSource, config },
+  {
+    clientSource,
+    featureFlagsSource,
+    settingsSource,
+    rulesSource,
+    viewsSource,
+    lockStoreSource,
+    choicesSource,
+    config,
+  },
 ) {
   const getter = (key, expression) => `get ${key}(){return ${expression ?? "null"}}`;
   const m = bindings.mutation;
@@ -550,7 +559,7 @@ export function clientPrelude(
   ].join(",");
   return (
     `\nvar ${CLIENT}=(${clientSource})(()=>({${page}}),(${featureFlagsSource})(),(${settingsSource})(),` +
-    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)}${lockStoreSource ? `,(${lockStoreSource})` : ""});` +
+    `(${rulesSource})(),(${viewsSource})(),${JSON.stringify(config)},(${lockStoreSource}),(${choicesSource})());` +
     // The draft's chat header asks for its title from another chunk (draft-title.mjs).
     `globalThis.${DRAFT_TITLE}=${CLIENT}.draftTitle;` +
     // Labs lists T3's provider instances for "New thread provider" (settings/client.js).

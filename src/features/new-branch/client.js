@@ -2,7 +2,9 @@
 // happens after Create. Injected with Function.prototype.toString, so it must stay self-contained: T3's
 // bindings come in through `getPage()` (locate.mjs), and through `parts` the feature switches (flags), the
 // rules (rules.js), the saved quick actions (quick-actions/store.js), the searchable picker
-// (settings/picker.js) and the setup lock store's factory (review-reminders/setup-lock-store.js).
+// (settings/picker.js), the provider choices (settings/provider-choices.js) with the saved "New thread
+// provider" (review-reminders/settings-store.js), and the setup lock store's factory
+// (review-reminders/setup-lock-store.js).
 //
 // Create: the main process fetches the base and looks for the branch (service.js), then T3's server makes
 // the worktree and a thread on it (its launchThread, or createWorktree first for a branch that exists) and
@@ -13,10 +15,13 @@
 // command id once, so the same message can't start two turns, whatever is clicked or restarted. It is only
 // sent by itself when T3 says that the setup worked; in every other case a toast says why and offers it.
 //
-// Local state (localStorage, shared by the windows): the project used last, the quick action chosen for
-// each project, and the quick actions still waiting.
+// The provider: the thread is made with exactly the account and model the dialog shows, and the quick action
+// is sent with the same. When that can't be, Create stops and says so.
+//
+// Local state (localStorage, shared by the windows): the project used last, the quick action and the
+// provider used last for each project, and the quick actions still waiting.
 export function createNewBranchClient(getPage, parts, config) {
-  const { flags, rules, actions: quickActions, picker, makeLockStore } = parts;
+  const { flags, rules, actions: quickActions, picker, makeLockStore, choices, reviewSettings } = parts;
   const FEATURE = "new-branch";
   const LABEL = "New thread on a new branch";
   const STATE_KEY = "t3code-extras:new-branch:v1";
@@ -56,8 +61,9 @@ export function createNewBranchClient(getPage, parts, config) {
   }
 
   // ---------------------------------------------------------------- local state
-  // jobs: { [id]: { environmentId, threadId, branch, label, text, at, aliveAt } }
-  const EMPTY = { project: null, send: {}, jobs: {} };
+  // models: { [project]: a choice of the Provider field }
+  // jobs: { [id]: { environmentId, threadId, branch, label, text, model, at, aliveAt } }
+  const EMPTY = { project: null };
   function getLocal() {
     let saved = null;
     try {
@@ -66,10 +72,11 @@ export function createNewBranchClient(getPage, parts, config) {
       // unreadable: start over
     }
     const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? { ...value } : {});
-    if (!saved || typeof saved !== "object") return { ...EMPTY, send: {}, jobs: {} };
+    if (!saved || typeof saved !== "object") return { ...EMPTY, send: {}, models: {}, jobs: {} };
     return {
       project: typeof saved.project === "string" ? saved.project : null,
       send: object(saved.send),
+      models: object(saved.models),
       jobs: object(saved.jobs),
     };
   }
@@ -218,6 +225,8 @@ export function createNewBranchClient(getPage, parts, config) {
     key: null, // the project's entry
     text: "", // as typed
     base: null, // null: the project's default
+    model: choices.T3, // the Provider field: a model selection of T3's, or "t3" for T3's default
+    t3Model: null, // what T3's default is: the model selection T3 gives a new thread of the project
     send: "", // a quick action's id, "" for nothing
     touched: false,
     info: null, // { key, remote, bases, base } | { key, error }
@@ -251,7 +260,8 @@ export function createNewBranchClient(getPage, parts, config) {
     const entry = entryOf(key);
     const saved = getLocal().send[key];
     const send = entry && actionsFor(entry).some((action) => action.id === saved) ? saved : "";
-    setUi({ key, base: null, send, info: null, found: null, offline: null, error: null });
+    const provider = { model: entry ? firstModel(entry) : choices.T3, t3Model: entry ? t3ModelOf(entry) : null };
+    setUi({ key, base: null, send, ...provider, info: null, found: null, offline: null, error: null });
     if (!entry) return;
     void readInfo(key).then(() => refresh(key));
     checkSoon(0);
@@ -302,7 +312,10 @@ export function createNewBranchClient(getPage, parts, config) {
     const last = getLocal().project;
     const keep = ui.text !== "" && entryOf(ui.key) ? ui.key : null;
     const key = keep ?? (entryOf(last) ? last : null) ?? openProject()?.key ?? entries()[0]?.key ?? null;
-    if (ui.open && !ui.busy) keep ? (setUi({}), checkSoon(0)) : chooseProject(key);
+    if (!ui.open || ui.busy) return;
+    if (!keep) return chooseProject(key);
+    setUi({ t3Model: t3ModelOf(entryOf(key)) });
+    checkSoon(0);
   }
   function closeDialog() {
     if (ui.busy) return;
@@ -347,28 +360,84 @@ export function createNewBranchClient(getPage, parts, config) {
   }
   const button = (label, onClick) => ({ actionProps: { children: label, onClick } });
 
-  // ---------------------------------------------------------------- making it
-  // The model and the mode T3 gives a new thread of the project. T3 works the model out into a draft: it is
+  // ---------------------------------------------------------------- the provider
+  // T3's provider instances where the project is. Empty when T3 doesn't say: then there is only T3's default.
+  function providersFor(entry) {
+    try {
+      return choices.list(bindings().providersOf?.(entry.project.environmentId));
+    } catch (error) {
+      warn("T3 Code's providers can't be read", error);
+      return [];
+    }
+  }
+  // The field's first value: what was used here last for the project, else its New thread provider (the
+  // Reviews settings), else the global one, else T3's default. One that is gone or off is passed over.
+  function firstModel(entry) {
+    const providers = providersFor(entry);
+    const last = getLocal().models[entry.key];
+    if (last === choices.T3 || choices.usable(last, providers)) return last;
+    const repo = /^repo:github\.com\/([^/]+\/[^/]+)$/i.exec(entry.key)?.[1];
+    return choices.fromSettings(reviewSettings, repo, providers) ?? choices.T3;
+  }
+  // The model selection T3 gives a new thread of the project, or null. T3 works it out into a draft: it is
   // read from there, and the drafts are put back as they were.
-  function newThreadDefaults(project, threadId) {
-    const { draftStore, applyDefaults, projectSettings } = bindings();
+  function t3ModelOf({ project }) {
+    const { draftStore, applyDefaults } = bindings();
     const ref = { environmentId: project.environmentId, projectId: project.id };
-    const draft = { environmentId: project.environmentId, threadId };
+    const draft = { environmentId: project.environmentId, threadId: globalThis.crypto.randomUUID() };
     const before = draftStore.getState().draftsByThreadKey;
     let model = null;
     try {
       applyDefaults(draft, ref);
       const made = draftStore.getState().getComposerDraft(draft);
       model = made?.modelSelectionByProvider?.[made.activeProvider] ?? null;
+    } catch (error) {
+      warn("T3 Code's default model can't be read", error);
     } finally {
       if (before && draftStore.getState().draftsByThreadKey !== before)
         draftStore.setState({ draftsByThreadKey: before });
     }
-    model ??= project.defaultModelSelection ?? null;
-    if (!model) throw new Error("T3 Code has no model for a new thread. Choose one in its settings");
-    // Without T3's own choice, the mode that asks before it does anything.
-    return { modelSelection: model, runtimeMode: projectSettings(ref)?.defaultRuntimeMode ?? "approval-required" };
+    return model ?? project.defaultModelSelection ?? null;
   }
+  // The model selection to make the thread with: the one the field shows. Throws when it can't be used now.
+  function shownModel(entry) {
+    const providers = providersFor(entry);
+    let { model } = ui;
+    if (model === choices.T3) {
+      const shown = ui.t3Model;
+      model = t3ModelOf(entry);
+      if (!model) throw new Error("T3 Code has no default model for a new thread. Choose a provider");
+      if (!shown || choices.valueOf(shown) !== choices.valueOf(model)) {
+        setUi({ t3Model: model });
+        throw new Error(`T3's default is ${choices.nameOf(model, providers)} now. Press Create again to use it`);
+      }
+      if (!providers.length) return model; // nothing to check it against
+    }
+    if (!choices.usable(model, providers))
+      throw new Error(`${choices.nameOf(model, providers)} can't be used now. Choose another provider`);
+    return model;
+  }
+  // What the dropdown shows, as the settings' New thread provider has it.
+  function providerState(entry) {
+    const providers = entry ? providersFor(entry) : [];
+    const { model, t3Model } = ui;
+    const { T3, T3_DEFAULT } = choices;
+    const saved = model === T3 ? null : model;
+    const first = t3Model
+      ? [T3, `${T3_DEFAULT} (${choices.nameOf(t3Model, providers)})`, `${choices.modelPart(t3Model, providers)})`]
+      : [T3, `${T3_DEFAULT} (no model)`];
+    const missing = saved
+      ? !choices.usable(saved, providers)
+      : !t3Model || (providers.length > 0 && !choices.usable(t3Model, providers));
+    const state = { value: saved ? choices.valueOf(saved) : T3, providers, saved, missing };
+    return {
+      ...state,
+      text: saved ? choices.nameOf(saved, providers) : first[1],
+      options: choices.options({ state, first: [first] }),
+    };
+  }
+
+  // ---------------------------------------------------------------- making it
 
   const value = (result) => {
     if (result?._tag === "Success") return result.value;
@@ -403,6 +472,7 @@ export function createNewBranchClient(getPage, parts, config) {
     const branch = rules.branchOf(ui.text);
     if (!entry || rules.branchProblem(branch) || info?.error) return setUi({ touched: true });
     const { project } = entry;
+    const { model: choice } = ui;
     const action = actionsFor(entry).find((a) => a.id === ui.send) ?? null;
     const base = ui.base ?? info?.base ?? null;
     const shown = foundNow();
@@ -431,7 +501,8 @@ export function createNewBranchClient(getPage, parts, config) {
       const { environmentId } = project;
       const id = globalThis.crypto.randomUUID();
       const threadId = globalThis.crypto.randomUUID();
-      const defaults = newThreadDefaults(project, threadId);
+      const model = shownModel(entry);
+      const settings = bindings().projectSettings({ environmentId, projectId: project.id });
       const strategy = await workspaceFor(project, found);
       const job = {
         id,
@@ -440,7 +511,9 @@ export function createNewBranchClient(getPage, parts, config) {
         branch,
         label: action?.label ?? null,
         text: action?.prompt ?? null,
+        model,
         key,
+        choice,
         base: ui.base,
       };
       // Watched from before T3 starts, so nothing is missed.
@@ -455,7 +528,9 @@ export function createNewBranchClient(getPage, parts, config) {
               threadId,
               projectId: project.id,
               title: branch,
-              ...defaults,
+              modelSelection: model,
+              // Without T3's own choice, the mode that asks before it does anything.
+              runtimeMode: settings?.defaultRuntimeMode ?? "approval-required",
               interactionMode: "default",
               workspaceStrategy: strategy,
             },
@@ -465,6 +540,7 @@ export function createNewBranchClient(getPage, parts, config) {
         setup.stop();
         throw error;
       }
+      setLocal((s) => void (s.models[key] = choice));
       finished();
       void follow(job, setup).catch((error) => warn("after the thread was made", error));
     } catch (error) {
@@ -611,7 +687,8 @@ export function createNewBranchClient(getPage, parts, config) {
     }
     // No worktree: what was typed goes back into the dialog, unless something else is in it by now.
     if (how === "unmade") {
-      if (!ui.open && !ui.busy && ui.text === "") setUi({ text: branch, key: job.key, base: job.base });
+      if (!ui.open && !ui.busy && ui.text === "")
+        setUi({ text: branch, key: job.key, base: job.base, model: job.choice });
       return void toast(id, {
         type: "error",
         title: `The worktree for ${branch} was not made`,
@@ -693,7 +770,7 @@ export function createNewBranchClient(getPage, parts, config) {
   // The command id is made from the job's, so T3's server starts one turn however often this runs.
   const sending = new Set();
   async function send(job, toastId) {
-    const { id, environmentId, threadId, branch, label, text } = job;
+    const { id, environmentId, threadId, branch, label, text, model } = job;
     if (sending.has(id)) return;
     sending.add(id);
     const open = button("Open", () => navigate(environmentId, threadId));
@@ -710,6 +787,8 @@ export function createNewBranchClient(getPage, parts, config) {
             commandId: `t3code-extras:new-branch:${id}:send`,
             threadId,
             message: { messageId: `t3code-extras:new-branch:${id}:message`, role: "user", text, attachments: [] },
+            // What the thread was made with, whatever its composer was changed to since.
+            ...(model ? { modelSelection: model } : {}),
             runtimeMode: thread?.runtimeMode ?? settings?.defaultRuntimeMode ?? "approval-required",
             interactionMode: thread?.interactionMode ?? "default",
           },
@@ -816,6 +895,9 @@ export function createNewBranchClient(getPage, parts, config) {
           })
         : null;
     const actions = entry ? actionsFor(entry) : [];
+    const provider = providerState(entry);
+    // The thread that is opened keeps its own.
+    const opens = exists && Boolean(threadFor(entry, foundNow()));
     return jsxs("form", {
       className: "t3x-nb flex min-h-0 flex-col",
       "data-t3code-extras-new-branch": "",
@@ -864,7 +946,7 @@ export function createNewBranchClient(getPage, parts, config) {
                 jsx(Input, {
                   id: INPUT_ID,
                   value: ui.text,
-                  disabled: ui.busy,
+                  readOnly: ui.busy, // not disabled: it keeps the focus, for another Enter after a problem
                   autoComplete: "off",
                   autoCapitalize: "off",
                   autoCorrect: "off",
@@ -899,25 +981,43 @@ export function createNewBranchClient(getPage, parts, config) {
                       "from",
                     ),
                     field(
-                      "When ready, send",
+                      "Provider",
                       jsx(Picker, {
-                        value: ui.send,
-                        label: "When ready, send",
-                        placeholder: "Search quick actions…",
-                        search: actions.length > 5,
-                        disabled: ui.busy || !entry,
-                        options: [
-                          { value: "", label: "Nothing" },
-                          ...actions.map((action) => ({ value: action.id, label: action.label })),
-                        ],
-                        onChange: (send) => setUi({ send }),
+                        value: opens ? "" : provider.value,
+                        label: "Provider",
+                        title: opens ? undefined : provider.text,
+                        placeholder: "Search providers and models…",
+                        emptyText: "The thread's own",
+                        minWidth: 260,
+                        invalid: !opens && Boolean(entry) && provider.missing,
+                        disabled: ui.busy || !entry || opens,
+                        options: provider.options,
+                        "data-t3code-extras-new-branch-provider": "",
+                        onChange: (value) => setUi({ model: choices.fromValue(value) ?? choices.T3, error: null }),
                       }),
                       null,
-                      "send",
+                      "provider",
                     ),
                   ],
                 },
                 "two",
+              ),
+              field(
+                "When ready, send",
+                jsx(Picker, {
+                  value: ui.send,
+                  label: "When ready, send",
+                  placeholder: "Search quick actions…",
+                  search: actions.length > 5,
+                  disabled: ui.busy || !entry,
+                  options: [
+                    { value: "", label: "Nothing" },
+                    ...actions.map((action) => ({ value: action.id, label: action.label })),
+                  ],
+                  onChange: (send) => setUi({ send }),
+                }),
+                null,
+                "send",
               ),
               hint(ui.offline ? `${ui.offline}. The branches may be out of date` : null, false),
               hint(ui.error, true, { "data-t3code-extras-new-branch-error": "" }),
@@ -1048,12 +1148,12 @@ export function createNewBranchClient(getPage, parts, config) {
       setUi,
       setText,
       openDialog,
+      providerState,
       closeDialog,
       chooseProject,
       create,
       nameNote,
       foundNow,
-      newThreadDefaults,
       offerLost,
       send,
       getLocal,

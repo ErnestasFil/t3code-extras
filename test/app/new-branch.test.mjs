@@ -171,6 +171,59 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
     }),
   );
 
+  const option = (group, name) =>
+    `[...document.querySelectorAll('[role="group"]')].find((g) => g.innerText.startsWith("${group}"))?.querySelector('[role="option"][data-t3code-extras-picker-value$="${name}"]')`;
+  test(
+    "Provider: next to From, T3's default by its name; the one picked makes the thread and sends",
+    on({}, async ({ open, type, press, click, until, evaluate, log, call }) => {
+      await open();
+      const boxes =
+        await evaluate(`Object.fromEntries(["Project", "From", "Provider", "When ready, send"].map((label) => {
+        const { left, right, top } = document.querySelector('[data-t3code-extras-new-branch] [aria-label="' + label + '"]').getBoundingClientRect();
+        return [label, { left, right, top }];
+      }))`);
+      const { Project, From, Provider } = boxes;
+      const send = boxes["When ready, send"];
+      assert.equal(From.top, Provider.top);
+      assert.ok(From.right < Provider.left && send.top > From.top, JSON.stringify(boxes));
+      assert.deepEqual([send.left, send.right], [Project.left, Project.right], "in full width");
+      assert.equal(await evaluate(`${picker("Provider")}.title`), "T3 default (Codex · GPT-6)");
+      await type("SHOP-217");
+      await click(picker("Provider"));
+      await until(option("Claude Home", "opus"));
+      assert.equal(
+        await evaluate(`${option("Claude Home", "opus")}.getAttribute("aria-disabled")`),
+        "true",
+        "it is off",
+      );
+      await type("work sonnet");
+      await until(`document.querySelectorAll('[role="option"]').length === 1`, "the search");
+      await press("Enter");
+      await until(`${picker("Provider")}.textContent === "Claude Work · Sonnet 5"`);
+      assert.ok(await evaluate(`Boolean(${FORM})`), "Enter in the list only picks");
+      await click(picker("When ready, send"));
+      await until(`document.querySelector('[role="option"]')`);
+      await click(`[...document.querySelectorAll('[role="option"]')].at(-1)`);
+      // Gone before Create: said, and nothing is made.
+      const providers = await evaluate("__madeUp.providersOf()");
+      await call("setProviders", providers.slice(0, 1));
+      await click(NAME);
+      await press("Enter");
+      await until(`${FORM}.innerText.includes("can't be used now. Choose another provider")`);
+      assert.deepEqual(await log("launch"), []);
+      await call("setProviders", providers);
+      await press("Enter");
+      await until(`!${FORM}`);
+      await call("setup", setupDone);
+      await until(toast(`Sent "Implement issue"`));
+      const model = { instanceId: "claude-work", model: "sonnet" };
+      const used = [...(await log("launch")), ...(await log("startTurn"))].map((input) => input.modelSelection);
+      assert.deepEqual(used, [model, model]);
+      await open();
+      await until(`${picker("Provider")}.textContent === "Claude Work · Sonnet 5"`, "remembered");
+    }),
+  );
+
   test(
     "the setup fails: a toast says so, and nothing is sent until Send now",
     on({}, async ({ open, type, press, click, until, log, call }) => {

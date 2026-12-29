@@ -11,6 +11,7 @@ import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findChunkByClues } from "../assets.mjs";
 import { createSettingsClient } from "./client.js";
 import { createPicker } from "./picker.js";
+import { createProviderChoices } from "./provider-choices.js";
 import { aboutInfo } from "./about.mjs";
 import { clientPrelude, planHeader, planLabsRoute, planSettings } from "./locate.mjs";
 import { EXTRAS_PATH, LABS_PATH, settingsNavFeature, settingsRouteFeatureFor, settingsRoutes } from "./sidebar.mjs";
@@ -136,6 +137,7 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
       createQuickActionsStore.toString(),
       createQuickActionsEditor.toString(),
       `()=>${createT3Fit.toString()}`,
+      createProviderChoices.toString(),
     ],
   });
   const at = afterImports(parseModule(source));

@@ -9,7 +9,9 @@ import { createFeatureFlags } from "../../client/feature-flags.js";
 import { createQuickActionsStore } from "../quick-actions/store.js";
 import { reviewRemindersFeature, reviewServiceFeature } from "../review-reminders/index.mjs";
 import { createSetupLockStore } from "../review-reminders/setup-lock-store.js";
+import { createReviewSettings } from "../review-reminders/settings-store.js";
 import { createPicker } from "../settings/picker.js";
+import { createProviderChoices } from "../settings/provider-choices.js";
 import { createNewBranchClient } from "./client.js";
 import { ROUTE, clientPrelude, planNewBranch, planNewBranchService, servicePrelude } from "./locate.mjs";
 import { createNewBranchRules } from "./rules.js";
@@ -27,6 +29,8 @@ export async function buildNewBranchPatch(source, { archive, notes } = {}) {
       actions: createQuickActionsStore.toString(),
       picker: createPicker.toString(),
       lockStore: createSetupLockStore.toString(),
+      choices: createProviderChoices.toString(),
+      reviewSettings: createReviewSettings.toString(),
     },
     { route: ROUTE },
   );

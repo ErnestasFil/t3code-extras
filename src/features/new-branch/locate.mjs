@@ -316,7 +316,7 @@ export function planNewBranch(source, { archive, notes } = {}) {
   const moduleNames = moduleBindings(ast);
   const button = planButton(ast, moduleNames, notes);
   const sidebar = planReviewReminders(source); // its notes are Review reminders' own
-  const { jsx, React, useRouter, draftStore, toasts, hook, threadCommands, ProjectIcon } = sidebar.bindings;
+  const { jsx, React, useRouter, draftStore, toasts, hook, threadCommands, ProjectIcon, providers } = sidebar.bindings;
   if (!hook) fail("T3's mutation hook not found");
   if (!draftStore) fail("T3's composer drafts not found");
   if (!toasts) fail("T3's toasts not found");
@@ -343,6 +343,8 @@ export function planNewBranch(source, { archive, notes } = {}) {
       `T3's setup progress can't be followed (${error.message}): the thread isn't locked while its setup runs, and a quick action is offered instead of sent`,
     );
   }
+  if (!providers)
+    warnings.push("T3's provider list was not found: threads get T3's default model, which the dialog shows");
   if (!threadCommands)
     warnings.push("T3's thread commands were not found: no quick action can be sent after the setup");
   return {
@@ -361,6 +363,7 @@ export function planNewBranch(source, { archive, notes } = {}) {
       hook,
       threadCommands,
       ProjectIcon,
+      providers,
       registry,
       IconButton: button.IconButton,
       defaults,
@@ -396,6 +399,8 @@ export function clientPrelude(b, sources, config) {
     ...[...same, ...parts].map((key) => getter(key, b[key])),
     getter("useMutation", b.hook),
     getter("atomRegistry", b.registry),
+    // T3's provider instances of an environment, with their models.
+    getter("providersOf", b.providers),
     getter("applyDefaults", b.defaults.apply),
     getter("projectSettings", b.defaults.settings),
     getter(
@@ -408,7 +413,8 @@ export function clientPrelude(b, sources, config) {
   const made = (source) => `(${source})()`;
   return (
     `\nvar ${CLIENT}=(${sources.client})(()=>({${page}}),{flags:${made(sources.flags)},rules:${made(sources.rules)},` +
-    `actions:${made(sources.actions)},picker:${made(sources.picker)},makeLockStore:(${sources.lockStore})},` +
+    `actions:${made(sources.actions)},picker:${made(sources.picker)},choices:${made(sources.choices)},` +
+    `reviewSettings:${made(sources.reviewSettings)},makeLockStore:(${sources.lockStore})},` +
     `${JSON.stringify(config)});\n`
   );
 }
