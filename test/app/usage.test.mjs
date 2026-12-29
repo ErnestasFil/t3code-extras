@@ -22,8 +22,10 @@ const source = archive ? archive.readText(usageFeature.findTarget(archive)) : ""
 // Since 0.1.14 the merge function is read from a chunk the Usage chunk imports.
 const readImport = archive ? importReader(archive) : () => null;
 
-test("every part is located and the self-test passes", skipWithoutApp, () => {
-  const { plan } = usageFeature.build(source, { archive });
+test("every part is located and the self-test passes, without notes", skipWithoutApp, () => {
+  const notes = [];
+  const { plan } = usageFeature.build(source, { archive, notes });
+  assert.deepEqual(notes, []);
   assert.deepEqual(plan.parts, ALL_PARTS, JSON.stringify(plan.skipped));
   assert.deepEqual(plan.warnings, []);
 });
@@ -100,7 +102,7 @@ test("the tooltip swatch goes right before the provider icon, once", skipWithout
   assert.ok(at > 0 && code.indexOf(".TooltipSwatch,", at + 1) === -1);
   assert.match(
     code.slice(at, at + 200),
-    /^\.TooltipSwatch,\{seriesKey:[\w$]+\}\),\(0,[\w$]+\.jsx\)\([\w$]+,\{driverKind:/,
+    /^\.TooltipSwatch,\{seriesKey:[\w$]+\}\),(\(0,[\w$]+\.jsx\)|[\w$]+\.jsx)\([\w$]+,\{driverKind:/,
   );
 });
 

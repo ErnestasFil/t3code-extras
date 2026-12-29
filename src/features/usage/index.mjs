@@ -23,8 +23,8 @@ export const importReader = (archive) => (specifier) => {
 };
 
 // `aggregator`: T3 Code's usage aggregator for the real-data self-test, from aggregatorOf.
-export function buildUsagePatch(source, { aggregator, readImport } = {}) {
-  const plan = planUsagePatch(source, { readImport });
+export function buildUsagePatch(source, { aggregator, readImport, notes } = {}) {
+  const plan = planUsagePatch(source, { readImport, notes });
   const prelude = clientPrelude(plan.bindings, {
     usageClientSource: createUsageClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -48,6 +48,6 @@ export const usageFeature = {
   id: "usage",
   title: "Per-account usage and time ranges",
   findTarget: (archive) => findClientChunk(archive, "the Usage page", isUsageChunk),
-  build: (source, { archive }) =>
-    buildUsagePatch(source, { aggregator: aggregatorOf(archive), readImport: importReader(archive) }),
+  build: (source, { archive, notes }) =>
+    buildUsagePatch(source, { aggregator: aggregatorOf(archive), readImport: importReader(archive), notes }),
 };

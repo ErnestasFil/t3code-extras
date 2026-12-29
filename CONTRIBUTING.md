@@ -100,6 +100,9 @@ pattern of the existing features (`src/features/*/locate.mjs`, `selftest.mjs`, `
     there is no vote.
   - A name our code itself uses (a prop we pass, a field we read) is no clue: when T3 renames it, finding the place
     doesn't help. Use a part of our own instead, or skip.
+  - Don't count on a function having a name. Since build 6952 T3's bundler writes one that is used once where it is
+    used, `(function(e){…})(n)`, and a component may be `var Page = function(){…}`. `moduleFunctions` (`src/ast.mjs`),
+    `functionOf`, `callsOf` and `importedValue` (`src/features/lookups.mjs`) read all of these the same.
   - Unit-test each clue: change it in the made-up chunk and check that the same place is found.
 
 - **Self-tested.** `selftest.mjs` runs the patched code (with stand-ins for React and T3's stores) before anything

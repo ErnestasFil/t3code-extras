@@ -259,6 +259,51 @@ export function topLevelDeclarations(ast, source) {
   return declarations;
 }
 
+// A module's functions that have a name, however its bundler writes them: [{ name, fn, init }] for
+// `function f(){}`, `var f = function(){}`, `var f = () => ...` and `var f = memo(function(){})`. `init` is the
+// value of the variable, undefined for a declaration.
+export function moduleFunctions(ast) {
+  const found = [];
+  for (const statement of ast.body) {
+    const node = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (node?.type === "FunctionDeclaration" && node.id) found.push({ name: node.id.name, fn: node });
+    if (node?.type !== "VariableDeclaration") continue;
+    for (const { id, init } of node.declarations) {
+      const fn = init?.type === "CallExpression" && !isFunction(init.callee) ? init.arguments[0] : init;
+      if (isIdentifier(id) && isFunction(fn)) found.push({ name: id.name, fn, init });
+    }
+  }
+  return found;
+}
+
+// A named function that a bundler wrote where it is used, `(function name(e){...})(n)`, in the shape of an entry of
+// `topLevelDeclarations`. Null when there is not exactly one, or when it uses a local around it: then it can't be
+// taken out of its place.
+export function functionInPlace(ast, source, name) {
+  const found = [];
+  walk.fullAncestor(ast, (node, _state, ancestors) => {
+    if (node.type === "FunctionExpression" && node.id?.name === name)
+      found.push({ node, around: ancestors.slice(1, -1) });
+  });
+  if (found.length !== 1) return null;
+  const [{ node, around }] = found;
+  const locals = new Set(around.flatMap(scopeNames));
+  let usesLocal = false;
+  walk.fullAncestor(node, (inner, _state, ancestors) => {
+    if (inner.type === "ThisExpression") usesLocal = true;
+    if (isIdentifier(inner) && locals.has(inner.name) && !isShadowed(inner.name, [ast, ...ancestors])) usesLocal = true;
+  });
+  return usesLocal ? null : { node, code: source.slice(node.start, node.end) };
+}
+
+// The one expression a function returns when it does nothing else, otherwise undefined.
+export function returnedValue(fn) {
+  if (!isFunction(fn)) return undefined;
+  if (fn.body.type !== "BlockStatement") return fn.body;
+  const [statement] = fn.body.body;
+  return fn.body.body.length === 1 && statement.type === "ReturnStatement" ? statement.argument : undefined;
+}
+
 // `roots` and every top-level declaration they use, directly or not: { names } in source order (so
 // constants come before the code reading them at load time), and `imports`: the names of `imports`
 // (a module's imported names) they use, which a copy would not have.

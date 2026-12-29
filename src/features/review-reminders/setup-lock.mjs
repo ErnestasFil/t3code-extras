@@ -22,6 +22,7 @@ import {
   isIdentifier,
   isMember,
   isShadowed,
+  jsxCall,
   parseModule,
   propertyKey,
   walk,
@@ -172,7 +173,7 @@ export function planSetupLock(source, { notes } = {}) {
   return { edits, bindings, voice: Boolean(voice), voiceCount: found.length };
 }
 
-// The module-level namespaces of React (x.useState) and of its JSX runtime ((0,x.jsx)(...)).
+// The module-level namespaces of React (x.useState) and of its JSX runtime (x.jsx(...)).
 function reactNamespace(ast) {
   const counts = new Map();
   walk.simple(ast, {
@@ -191,13 +192,8 @@ function jsxNamespace(ast) {
   const counts = new Map();
   walk.simple(ast, {
     CallExpression(node) {
-      const c = node.callee;
-      if (
-        c.type === "SequenceExpression" &&
-        isMember(c.expressions.at(-1), "jsx") &&
-        isIdentifier(c.expressions.at(-1).object)
-      )
-        counts.set(c.expressions.at(-1).object.name, (counts.get(c.expressions.at(-1).object.name) ?? 0) + 1);
+      const { ns, fn } = jsxCall(node) ?? {};
+      if (fn === "jsx") counts.set(ns, (counts.get(ns) ?? 0) + 1);
     },
   });
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;

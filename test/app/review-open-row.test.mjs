@@ -36,7 +36,7 @@ function t3Reveal(code, reactName) {
   const keyOf = [...declarations].find(([, d]) =>
     /^function [\w$]+\((\w)\)\{return [\w$]+\([\w$]+\(\1\.environmentId,\1\.id\)\)\}$/.test(d.code.trim()),
   );
-  const [, cacheName] = /\(0,([\w$]+)\.c\)\(/.exec(declarations.get(reveal).code);
+  const [, cacheName] = /([\w$]+)\.c\)?\(\d+\)/.exec(declarations.get(reveal).code);
   const stubs = {
     [reactName]: { useRef: (value) => ({ current: value }) },
     [cacheName]: { c: (size) => new Array(size).fill(Symbol.for("react.memo_cache_sentinel")) },

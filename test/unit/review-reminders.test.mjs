@@ -2499,3 +2499,44 @@ test("client: a title left by a version that couldn't rename is dropped, not set
     assert.deepEqual(t3.renames, []);
     assert.equal(app.getLocal().titles["local|t9"], undefined);
   }));
+
+// ---- T3 build 6952 on: the function that makes it is written where it is called
+const CHECKOUT_6952 = CHECKOUT_6574.replace("function _e(e){", "var U=(function(e){").replace(
+  "}}var U=_e(v);",
+  "}})(v);",
+);
+// Other actions made with the same factory, in another chunk.
+const OTHER_ACTIONS = `import{mk as a,Yi as b,Xj as c,zz as d}from"./ownerWindow.js";
+var A=(function(e){return{read:a(e,{label:\`environment-data:made-up:read\`,tag:c.madeUpRead})}})(b);export{A};`;
+const buildWith = (checkout, other) =>
+  buildReviewRemindersPatch(CHUNK_6574, {
+    archive: fakeArchive({
+      [`${ASSETS}/usePullRequestActions.js`]: checkout,
+      ...(other && { [`${ASSETS}/madeUp.js`]: other }),
+    }),
+    notes: [],
+  });
+
+test("locate: the registry of a checkout written where it is called (T3 build 6952)", async () => {
+  assert.match(CHECKOUT_6952, /var U=\(function\(e\)\{.*\}\}\)\(v\);/);
+  for (const other of [null, OTHER_ACTIONS]) {
+    const { code, warnings } = await buildWith(CHECKOUT_6952, other);
+    assert.deepEqual(warnings, []);
+    assert.match(code, /mk as __t3xRrFactory,Yi as __t3xRrMutations,Xj as __t3xRrTags/);
+  }
+});
+
+test("locate: the registry of the checkout is also known by T3's other actions", async () => {
+  // Not to be followed in the checkout's own chunk.
+  const kept = CHECKOUT_6952.replace("})(v);", "})(pick(v));");
+  assert.notEqual(kept, CHECKOUT_6952);
+  const { code, warnings } = await buildWith(kept, OTHER_ACTIONS);
+  assert.deepEqual(warnings, []);
+  assert.match(code, /,Yi as __t3xRrMutations/);
+  const missing =
+    /^T3's pull request checkout was not found \(locate: the registry of T3's pull request checkout found/;
+  // Two that say different things, and none that says anything.
+  assert.match((await buildWith(CHECKOUT_6952, OTHER_ACTIONS.replace("})(b)", "})(d)"))).warnings[0], missing);
+  assert.match((await buildWith(kept, null)).warnings[0], missing);
+  assert.match((await buildWith(kept, OTHER_ACTIONS.replace("mk as a", "mq as a"))).warnings[0], missing);
+});

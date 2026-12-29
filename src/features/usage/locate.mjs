@@ -1,8 +1,9 @@
 // Finds the patch sites in T3 Code's Usage page chunk (see src/ast.mjs for the approach).
 //
-// planUsagePatch(source, { readImport }) -> { parts, skipped, bindings, edits, warnings, mergeName, contractVersion }
+// planUsagePatch(source, { readImport, notes }) -> { parts, skipped, bindings, edits, warnings, mergeName, contractVersion }
 //   readImport(specifier) returns the source of a chunk this one imports (or null); since 0.1.14 the
 //   merge function lives in a shared chunk.
+//   notes: see `agree` in ../lookups.mjs
 //   parts.core     the page's merge function is wrapped to add per-account data (required)
 //   parts.meta     provider table lookups go through seriesMeta (labels/colors of account series)
 //   parts.rows     account rows under each provider row
@@ -33,13 +34,17 @@ import {
   jsxCall,
   messagePieces,
   moduleBindings,
+  moduleFunctions,
   parseModule,
   propertyKey,
+  returnedValue,
   stringValue,
   topLevelDeclarations,
   uiText,
   walk,
 } from "../../ast.mjs";
+import { agree, callsOf, functionOf } from "../lookups.mjs";
+import { findUsagePage, inOwnCode, rangePattern } from "./page.mjs";
 
 export const CLIENT = "__t3xUsage";
 
@@ -88,11 +93,10 @@ const SETTINGS_FIELDS = ["timestampFormat", "providerInstances", "usagePriceOver
 
 function isSettingsSelector(fn) {
   const [param] = fn.params;
-  const [statement] = fn.body.body;
-  if (fn.params.length !== 1 || !isIdentifier(param) || fn.body.body.length !== 1) return false;
-  if (statement.type !== "ReturnStatement") return false;
+  const value = returnedValue(fn);
+  if (fn.params.length !== 1 || !isIdentifier(param) || !value) return false;
   let reads = false;
-  walk.simple(statement, {
+  walk.simple(value, {
     MemberExpression(m) {
       if (isIdentifier(m.object, param.name) && SETTINGS_FIELDS.some((field) => isMember(m, field))) reads = true;
     },
@@ -100,7 +104,7 @@ function isSettingsSelector(fn) {
   return reads;
 }
 
-export function planUsagePatch(source, { readImport = () => null } = {}) {
+export function planUsagePatch(source, { readImport = () => null, notes = [] } = {}) {
   const ast = parseModule(source);
   const text = (node) => source.slice(node.start, node.end);
   const edits = [];
@@ -122,19 +126,18 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
   const moduleNames = moduleBindings(ast);
   const imports = new Map(); // local name -> module path
   const importedNames = new Map(); // local name -> the name the other module exports
-  const topFunctions = [];
+  const topFunctions = moduleFunctions(ast); // [{ name, fn, init }]
   for (const node of ast.body) {
     if (node.type === "ImportDeclaration")
       for (const s of node.specifiers) {
         imports.set(s.local.name, node.source.value);
         importedNames.set(s.local.name, s.imported?.name ?? "default");
       }
-    if (node.type === "FunctionDeclaration") topFunctions.push(node);
   }
   const settingsHooks = [...imports]
     .filter(([, from]) => /(^|\/)useSettings-[\w-]+\.js$/.test(from))
     .map(([local]) => local);
-  const settingsSelectors = new Set(topFunctions.filter(isSettingsSelector).map((f) => f.id.name));
+  const settingsSelectors = new Set(topFunctions.filter(({ fn }) => isSettingsSelector(fn)).map(({ name }) => name));
 
   // ---- one pass collecting candidates
   const jsxNamespaces = new Tally();
@@ -173,10 +176,10 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
           isIdentifier(node.callee) &&
           imports.has(node.callee.name) &&
           node.arguments.length === 1 &&
-          isIdentifier(argument) &&
-          settingsSelectors.has(argument.name);
-        if (callsWithSelector && atModuleLevel(node.callee.name) && atModuleLevel(argument.name))
-          selectorCalls.add(node.callee.name);
+          (isFunction(argument)
+            ? isSettingsSelector(argument)
+            : isIdentifier(argument) && settingsSelectors.has(argument.name) && atModuleLevel(argument.name));
+        if (callsWithSelector && atModuleLevel(node.callee.name)) selectorCalls.add(node.callee.name);
         if (getProperty(node.arguments[0], "$_tree") && node.arguments[1]?.type === "ObjectExpression")
           messages.push({
             pieces: messagePieces(node.arguments[0]),
@@ -409,11 +412,11 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
   // ---- chart: the component with the "... by provider" aria label, and its band helpers
   {
     const charts = topFunctions.filter(
-      (f) => containsString(f, " by provider", { substring: true }) && text(f).includes("hourly"),
+      ({ fn }) => containsString(fn, " by provider", { substring: true }) && text(fn).includes("hourly"),
     );
     // The provider list of a band helper is the one mapped to { provider: item, ... } there; other
     // imports from the table's module are left alone.
-    const bandFunctions = topFunctions.filter((fn) => text(fn).includes("bands"));
+    const bandFunctions = topFunctions.map(({ fn }) => fn).filter((fn) => text(fn).includes("bands"));
     const seriesLists = new Set();
     for (const f of bandFunctions)
       walk.ancestor(f, {
@@ -451,7 +454,7 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
       walk.ancestor(ast, {
         Identifier(node, _state, ancestors) {
           const parent = ancestors.at(-2);
-          if (node.name !== name || (parent.type === "FunctionDeclaration" && parent.id === node)) return;
+          if (node.name !== name || parent.id === node) return; // its declaration
           if (parent.type === "MemberExpression" && parent.property === node && !parent.computed) return;
           if (!(jsxCall(parent) && parent.arguments[0] === node)) ok = false;
         },
@@ -461,12 +464,9 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
     if (charts.length !== 1) skipped.chart = `chart component found ${charts.length}x (need 1)`;
     else if (!parts.meta) skipped.chart = "needs the provider table";
     else if (bandEdits.length === 0) skipped.chart = "chart band helpers not found";
-    else if (!onlyRendered(charts[0].id.name)) skipped.chart = "the chart function is not only rendered as a component";
+    else if (!onlyRendered(charts[0].name)) skipped.chart = "the chart function is not only rendered as a component";
     else {
-      const chart = charts[0];
-      add("chart", chart.id.start, chart.id.end, "__t3xOriginalChart");
-      const wrapper = `\nfunction ${chart.id.name}(props){return ${CLIENT}.chart(__t3xOriginalChart,props)}`;
-      add("chart", chart.end, chart.end, wrapper);
+      wrapFunction(charts[0], "chart", "__t3xOriginalChart", (start, end, value) => add("chart", start, end, value));
       for (const list of bandEdits) add("chart", list.start, list.end, `${CLIENT}.seriesKeys(${list.name})`);
       parts.chart = true;
     }
@@ -527,7 +527,9 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
     const iconName = bindings.ProviderIcon;
     const hits = [];
     if (iconName && parts.meta)
-      for (const f of topFunctions.filter((fn) => containsString(fn, "Total") && text(fn).includes("iconClassName")))
+      for (const { fn: f } of topFunctions.filter(
+        ({ fn }) => containsString(fn, "Total") && text(fn).includes("iconClassName"),
+      ))
         walk.fullAncestor(f, (node, _state, ancestors) => {
           const isIcon =
             jsxCall(node) &&
@@ -556,7 +558,7 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
   }
 
   // ---- range: All time / Custom (all or nothing)
-  const range = locateRange({ ast, text, imports, moduleNames, topFunctions, J });
+  const range = locateRange({ ast, text, imports, moduleNames, topFunctions, J, notes });
   warnings.push(...range.warnings);
   if (range.missing.length) skipped.range = range.missing.join("; ");
   else {
@@ -569,104 +571,101 @@ export function planUsagePatch(source, { readImport = () => null } = {}) {
 
 // The time range hooks. Returns { edits, missing, warnings }; with anything missing, none of the
 // edits may be used (a half-wired range would confuse the page).
-function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
+function locateRange({ ast, text, imports, moduleNames, topFunctions, J, notes }) {
   const edits = [];
   const missing = [];
   const warnings = [];
   const edit = (start, end, editText) => edits.push({ start, end, text: editText });
 
-  // (a) "is this a known period?": function f(days) { return LIST.some(p => p.days === days) }
-  const periodChecks = topFunctions.filter((f) => {
-    const [param] = f.params;
-    const statement = f.body.body[0];
-    if (
-      f.params.length !== 1 ||
-      !isIdentifier(param) ||
-      f.body.body.length !== 1 ||
-      statement.type !== "ReturnStatement"
-    )
-      return false;
-    const call = statement.argument;
-    if (!isMethodCall(call, "some") || !isIdentifier(call.callee.object) || !imports.has(call.callee.object.name))
-      return false;
-    const callback = call.arguments[0];
-    if (
-      callback?.type !== "ArrowFunctionExpression" ||
-      callback.params.length !== 1 ||
-      !isIdentifier(callback.params[0])
-    )
-      return false;
-    const isDays = (n) => isMember(n, "days") && isIdentifier(n.object, callback.params[0].name);
-    const body = callback.body;
-    if (body?.type !== "BinaryExpression" || body.operator !== "===") return false;
-    return (
-      (isDays(body.left) && isIdentifier(body.right, param.name)) ||
-      (isDays(body.right) && isIdentifier(body.left, param.name))
-    );
-  });
-  const periodCheck = periodChecks.length === 1 ? periodChecks[0] : null;
-  if (!periodCheck) missing.push(`period check found ${periodChecks.length}x`);
-  else {
-    const periodList = periodCheck.body.body[0].argument.callee.object.name;
-    edit(periodCheck.id.start, periodCheck.id.end, "__t3xOriginalIsPeriod");
-    const wrapper = `\nfunction ${periodCheck.id.name}(days){return ${CLIENT}.isPeriod(__t3xOriginalIsPeriod,days)}`;
-    edit(periodCheck.end, periodCheck.end, wrapper);
-    // (b) where the page renders the list: LIST.map / LIST.find, not a local variable that happens
-    // to have the same minified name
-    let renders = 0;
-    walk.ancestor(ast, {
-      CallExpression(call, _state, ancestors) {
-        const insideCheck = call.start >= periodCheck.start && call.end <= periodCheck.end;
-        const listCall =
-          (isMethodCall(call, "map") || isMethodCall(call, "find")) && isIdentifier(call.callee.object, periodList);
-        if (listCall && !insideCheck && isModuleBinding(periodList, ancestors, moduleNames)) {
-          edit(call.callee.object.start, call.callee.object.end, `${CLIENT}.periods(${periodList})`);
-          renders++;
-        }
+  const locate = (find) => {
+    try {
+      return find();
+    } catch (error) {
+      if (!/^locate: /.test(error.message)) throw error;
+      missing.push(error.message.replace(/^locate: /, ""));
+      return null;
+    }
+  };
+
+  // (a) "is this a known period?", asked before the page takes a chosen one. Ours is asked instead, with T3's.
+  const checks = periodChecks(ast, moduleNames);
+  const asked = locate(() =>
+    agree(
+      "the period check",
+      {
+        "how it checks": checks.flatMap(({ asked }) => asked),
+        "the choice it is asked for": periodChoices(ast),
       },
-    });
-    if (renders === 0) missing.push("period list rendering not found");
+      notes,
+    ),
+  );
+  if (asked) {
+    const [days] = asked.arguments;
+    const callsFunction = isIdentifier(asked.callee) || isFunction(asked.callee);
+    if (callsFunction) edit(asked.start, days.start, `${CLIENT}.isPeriod((${text(asked.callee)}),`);
+    else {
+      // The check itself, written where it is asked.
+      const known = checks.find(({ call }) => call === asked);
+      if (!known) missing.push("the period check is not a call with the period");
+      else {
+        edit(asked.start, asked.start, `${CLIENT}.isPeriod((${known.days})=>`);
+        edit(asked.end, asked.end, `,${known.days})`);
+      }
+    }
+  }
+
+  // (b) where the page renders the list: LIST.map / LIST.find, not a local variable that happens
+  // to have the same minified name
+  const listCalls = [];
+  walk.fullAncestor(ast, (call, _state, ancestors) => {
+    if (!isMethodCall(call, "map") && !isMethodCall(call, "find")) return;
+    const list = call.callee.object;
+    if (isIdentifier(list) && isModuleBinding(list.name, ancestors, moduleNames))
+      listCalls.push({ call, list, reads: functionOf(call.arguments[0], ancestors, topFunctions) });
+  });
+  const periodList = locate(() =>
+    agree(
+      "the list of periods",
+      {
+        "what a period is checked against": checks.map(({ list }) => list),
+        "what is drawn of it": listCalls
+          .filter(({ call, reads }) => isMethodCall(call, "map") && readsOf(reads, "days") && readsOf(reads, "label"))
+          .map(({ list }) => list.name),
+      },
+      notes,
+    ),
+  );
+  if (periodList) {
+    const drawn = listCalls.filter(({ list }) => list.name === periodList);
+    for (const { list } of drawn) edit(list.start, list.end, `${CLIENT}.periods(${periodList})`);
+    if (!drawn.some(({ call }) => isMethodCall(call, "map"))) missing.push("period list rendering not found");
   }
 
   // (c) the page's window state: const { days, window } = state. It becomes a hook call, so it
-  // must be a statement directly in the page component's body (the top-level function rendering
-  // the page root), where hooks are allowed; anywhere else the time ranges are skipped.
-  const pageRoot = findPageRoot(ast);
-  const pageComponent = pageRoot
-    ? ast.body.find((n) => n.type === "FunctionDeclaration" && n.start <= pageRoot.start && pageRoot.end <= n.end)
-    : null;
+  // must be a statement directly in the page component's body, where hooks are allowed; anywhere
+  // else the time ranges are skipped.
+  const page = locate(() => findUsagePage(ast, notes));
   const windowStates = [];
   walk.ancestor(ast, {
     VariableDeclarator(d, _state, ancestors) {
-      const isWindowState =
-        d.id.type === "ObjectPattern" && d.id.properties.length === 2 && hasKeys(d.id, "days", "window");
-      if (isWindowState && isIdentifier(d.init)) windowStates.push({ declarator: d, ancestors: [...ancestors] });
+      if (rangePattern(d.id) && isIdentifier(d.init)) windowStates.push({ declarator: d, ancestors: [...ancestors] });
     },
   });
   // Directly in the page component's body, with no `return` before it (a hook after an early
   // return would run on some renders only).
-  const returnsEarly = (statement) => {
-    let found = false;
-    walk.recursive(statement, null, {
-      Function() {},
-      ReturnStatement() {
-        found = true;
-      },
-    });
-    return found;
-  };
+  const returnsEarly = (statement) =>
+    inOwnCode({ body: statement }, (node) => node.type === "ReturnStatement").length > 0;
   const atComponentTop = ({ ancestors }) => {
     const [declaration, block, fn] = [ancestors.at(-2), ancestors.at(-3), ancestors.at(-4)];
     const inBody =
       declaration?.type === "VariableDeclaration" &&
       block?.type === "BlockStatement" &&
-      fn === pageComponent &&
+      fn === page?.component &&
       fn.body === block;
     return inBody && !block.body.slice(0, block.body.indexOf(declaration)).some(returnsEarly);
   };
   if (windowStates.length !== 1) missing.push(`page window state found ${windowStates.length}x`);
-  else if (!pageComponent || !atComponentTop(windowStates[0]))
-    missing.push("page window state is not at the top of the page component");
+  else if (!atComponentTop(windowStates[0])) missing.push("page window state is not at the top of the page component");
   else {
     const { init } = windowStates[0].declarator;
     edit(init.start, init.end, `${CLIENT}.useUsageWindow(${init.name})`);
@@ -698,9 +697,7 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
   // (e) refresh: function f({ registry, server, environmentIds, input }). Since 0.1.14 it is
   // imported from a shared chunk; then the page's calls to it are wrapped instead:
   // `f({ server, environmentIds, input })` -> `refresh(f, { ... })`.
-  const refreshes = topFunctions.filter(
-    (f) => f.params[0]?.type === "ObjectPattern" && hasKeys(f.params[0], "server", "environmentIds", "input"),
-  );
+  const refreshes = topFunctions.filter(({ fn }) => hasKeys(fn.params[0], "server", "environmentIds", "input"));
   const refreshCalls = [];
   if (refreshes.length === 0)
     walk.ancestor(ast, {
@@ -723,16 +720,12 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
     missing.push(`usage refresh function: ${refreshImports.size} imported candidates (need 1)`);
   else if (refreshes.length !== 1) missing.push(`usage refresh function found ${refreshes.length}x`);
   else {
-    const [refresh] = refreshes;
-    edit(refresh.id.start, refresh.id.end, "__t3xOriginalRefresh");
-    const wrapper = `\nfunction ${refresh.id.name}(options){return ${CLIENT}.refresh(__t3xOriginalRefresh,options)}`;
-    edit(refresh.end, refresh.end, wrapper);
+    wrapFunction(refreshes[0], "refresh", "__t3xOriginalRefresh", edit);
   }
 
   // (f) where the picker dialog goes: the end of the page root's children
-  if (!pageRoot) missing.push("page root not found");
-  else {
-    const last = getProperty(pageRoot.arguments[1], "children").value.elements.at(-1);
+  if (page) {
+    const last = getProperty(page.root.arguments[1], "children").value.elements.at(-1);
     edit(last.end, last.end, `,${J}(${CLIENT}.RangePicker,{})`);
   }
 
@@ -753,6 +746,94 @@ function locateRange({ ast, text, imports, moduleNames, topFunctions, J }) {
   });
   if (segmented === 0) warnings.push("range: period control not found; reopening Custom needs another period first");
   return { edits, missing, warnings };
+}
+
+// Puts our `client.hook(original, argument)` in the place of a module's function ({ name, fn, init }).
+function wrapFunction({ name, fn, init }, hook, originalName, edit) {
+  if (init) {
+    edit(init.start, init.start, `((original)=>(value)=>${CLIENT}.${hook}(original,value))(`);
+    edit(init.end, init.end, ")");
+    return;
+  }
+  edit(fn.id.start, fn.id.end, originalName);
+  edit(fn.end, fn.end, `\nfunction ${name}(value){return ${CLIENT}.${hook}(${originalName},value)}`);
+}
+
+// Does a function of one parameter read the property `key` of it?
+function readsOf(fn, key) {
+  const [param] = fn?.params ?? [];
+  if (!isIdentifier(param)) return false;
+  let reads = false;
+  walk.fullAncestor(fn.body, (node, _state, ancestors) => {
+    if (isMember(node, key) && isIdentifier(node.object, param.name) && !isShadowed(param.name, [fn, ...ancestors]))
+      reads = true;
+  });
+  return reads;
+}
+
+// `LIST.some((p) => p.days === days)`, LIST being the module's: [{ call, list, days, asked }]. `asked`: where the
+// page asks it, the calls of the function that does only this, by its name or on the spot; the check itself when
+// it is written there.
+function periodChecks(ast, moduleNames) {
+  const found = [];
+  walk.fullAncestor(ast, (call, _state, ancestors) => {
+    if (!isMethodCall(call, "some") || !isIdentifier(call.callee.object)) return;
+    const list = call.callee.object.name;
+    if (!isModuleBinding(list, ancestors, moduleNames)) return;
+    const test = returnedValue(call.arguments[0]);
+    const [item] = call.arguments[0].params ?? [];
+    if (!isIdentifier(item) || test?.type !== "BinaryExpression" || !/^===?$/.test(test.operator)) return;
+    const isDays = (node) => isMember(node, "days") && isIdentifier(node.object, item.name);
+    const other = isDays(test.left) ? test.right : isDays(test.right) ? test.left : null;
+    if (!isIdentifier(other) || other.name === item.name) return;
+    const at = ancestors.findLastIndex(isFunction);
+    const fn = ancestors[at];
+    const isWhole =
+      fn && returnedValue(fn) === call && fn.params.length === 1 && isIdentifier(fn.params[0], other.name);
+    const asked = isWhole
+      ? callsOf(fn, ancestors.slice(0, at + 1), ast)
+          .map((site) => site.call)
+          .filter((site) => site.arguments.length === 1)
+      : [call];
+    found.push({ call, list, days: other.name, asked });
+  });
+  return found;
+}
+
+// What must be true of `days` for the page to take it: the calls in the condition of
+// `condition && (..., set({ days, window: ... }))`, or of an `if` or `?:` like it.
+function periodChoices(ast) {
+  const found = [];
+  const look = (condition, then) => {
+    const taken = new Set();
+    walk.recursive(then, null, {
+      Function() {},
+      ObjectExpression(node) {
+        const days = getProperty(node, "days")?.value;
+        if (hasKeys(node, "days", "window") && isIdentifier(days)) taken.add(days.name);
+      },
+    });
+    const parts = (node) =>
+      node.type === "LogicalExpression" && node.operator === "&&" ? [node.left, node.right].flatMap(parts) : [node];
+    for (const part of taken.size ? parts(condition) : []) {
+      if (part.type !== "CallExpression") continue;
+      const [argument] = part.arguments;
+      const isAsked = part.arguments.length === 1 && isIdentifier(argument) && taken.has(argument.name);
+      // Written on the spot, the check's argument is the function that compares.
+      let compares = false;
+      if (isFunction(argument))
+        walk.full(argument, (node) => {
+          if (isIdentifier(node) && taken.has(node.name)) compares = true;
+        });
+      if (isAsked || compares) found.push(part);
+    }
+  };
+  walk.simple(ast, {
+    LogicalExpression: (node) => node.operator === "&&" && look(node.left, node.right),
+    IfStatement: (node) => look(node.test, node.consequent),
+    ConditionalExpression: (node) => look(node.test, node.consequent),
+  });
+  return found;
 }
 
 // The merge function imported from a shared chunk (0.1.14+): the one top-level function there that
@@ -809,23 +890,6 @@ function locateImportedMerge({ ast, imports, importedNames, readImport }) {
   });
   if (calls.length === 0) throw new Error("locate: the page never calls the imported usage merge function");
   return { name, code, calls };
-}
-
-// The page root: the one J(Page, { label: "Usage", children: [...] }) call, or null. Since 0.1.14
-// the label is translated and may be kept in a local first: `l = t({ $_tree: "Usage" }) ... label: l`.
-function findPageRoot(ast) {
-  const roots = [];
-  walk.ancestor(ast, {
-    CallExpression(call, _state, ancestors) {
-      const props = call.arguments[1];
-      if (!jsxCall(call) || getProperty(props, "children")?.value.type !== "ArrayExpression") return;
-      const label = getProperty(props, "label")?.value;
-      const isUsage = (node) => uiText(node) === "Usage";
-      if (isUsage(label) || (isIdentifier(label) && assignedValues(label.name, ancestors).some(isUsage)))
-        roots.push(call);
-    },
-  });
-  return roots.length === 1 ? roots[0] : null;
 }
 
 // The client object, created right after the imports so every hook can use it, even ones that run

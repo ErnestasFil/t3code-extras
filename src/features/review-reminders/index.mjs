@@ -65,7 +65,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     try {
       if (!plan.bindings.hook) throw new Error("locate: T3's mutation hook not found");
       if (!context.archive) throw new Error("locate: T3's other chunks weren't looked at");
-      const prepare = planPrepareMutation(context.archive, source);
+      const prepare = planPrepareMutation(context.archive, source, context.notes);
       plan.edits.push(...prepare.edits);
       plan.bindings.mutation = prepare.mutation;
     } catch (error) {
