@@ -16,6 +16,7 @@ import {
   planVisibility,
 } from "../../src/features/quick-actions/locate.mjs";
 import { fakeStorage, loadItemsChunk, loadSectionList } from "../../src/features/quick-actions/selftest.mjs";
+import { settingsFeature } from "../../src/features/settings/index.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
@@ -54,6 +55,20 @@ test("a future build with every identifier renamed is still patched", skipWithou
   const renamed = renameAll(source);
   const { plan } = await buildQuickActionsPatch(renamed);
   assert.notEqual(plan.automations, planQuickActions(source).automations);
+});
+
+test("hiding is only offered where the extras settings can be added too", skipWithoutApp, async () => {
+  const built = await quickActionsFeature.build(source, { archive });
+  assert.equal(built.plan.bindings.canShowAgain, true);
+  assert.equal(built.plan.bindings.compactSection, true, "T3's sections can leave out their title line");
+  const labs = settingsFeature.findTarget(archive);
+  const withoutLabs = { ...archive, readText: (file) => (file === labs ? "export {};" : archive.readText(file)) };
+  const { plan, report } = await quickActionsFeature.build(source, { archive: withoutLabs });
+  assert.equal(plan.bindings.canShowAgain, false);
+  assert.ok(
+    report.some((line) => line.startsWith("hiding: not offered")),
+    report.join("\n"),
+  );
 });
 
 test("without the Automations section the feature is refused", skipWithoutApp, () => {

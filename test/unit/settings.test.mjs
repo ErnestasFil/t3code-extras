@@ -813,32 +813,30 @@ test("the install switch says what was installed, why it wasn't, and when it is 
   assert.match(text({ paused: "no-background-job" }), /^Paused: the background job isn't installed/);
 });
 
-test("the Quick actions tab says in which projects an all-projects action is hidden", async () => {
+test("the Quick actions tab lists the projects an action is hidden in, each with a button to show it there", async () => {
   const { code, plan } = await buildSettingsPatch(chunk(), { built: ALL });
   withStorage((storage) => {
+    const KEY = "t3code-extras:quick-actions:v1";
     const except = ["web", "docs", "mobile"].map((name) => ({
       key: `repo:github.com/acme/${name}`,
       name: `acme/${name}`,
     }));
     const action = (id, more) => ({ id, label: id, prompt: `prompt of ${id}`, ...more });
-    storage.set(
-      "t3code-extras:quick-actions:v1",
-      JSON.stringify({
-        actions: [action("all"), action("one", { except: except.slice(0, 1) }), action("three", { except })],
-      }),
-    );
+    storage.set(KEY, JSON.stringify({ actions: [action("all"), action("three", { except }), action("last")] }));
     const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
-    const [, all] = pageOn(client, "quick-actions");
-    const marks = all.rows.map((row) =>
-      elements(row.props.description)
-        .filter((e) => e.props["data-t3code-extras-action-except"] === "")
-        .map((e) => [e.props.children.join(""), e.props.title]),
-    );
-    assert.deepEqual(marks, [
-      [],
-      [["Not in acme/web · ", "Not in acme/web"]],
-      [["Not in 3 projects · ", "Not in acme/web, acme/docs, acme/mobile"]],
-    ]);
-    assert.match(all.section.props.description, /unless the action says otherwise/);
+    const page = () => pageOn(client, "quick-actions")[1];
+    const buttons = () =>
+      page().rows.map((row) => elements(row.props.children).filter((e) => e.type === "button" && e.props.title));
+    const names = () => buttons().map((list) => list.map((b) => b.props["aria-label"]));
+    assert.deepEqual(names(), [[], except.map((p) => `Show "three" in ${p.name} again`), []]);
+    assert.match(page().section.props.description, /except in the projects an action is hidden in/);
+    const chips = { querySelectorAll: () => [], closest: () => null };
+    const show = (i) => buttons()[1][i].props.onClick({ currentTarget: { closest: () => chips } });
+    show(1);
+    assert.deepEqual(names()[1], ['Show "three" in acme/web again', 'Show "three" in acme/mobile again']);
+    show(0);
+    show(0);
+    assert.deepEqual(JSON.parse(storage.get(KEY)).actions, [action("all"), action("three"), action("last")]);
+    assert.equal(page().section.props.description, "Shown in every thread.");
   });
 });

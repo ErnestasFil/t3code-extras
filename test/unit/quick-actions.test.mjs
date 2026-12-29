@@ -26,16 +26,18 @@ beforeEach(() => {
 });
 afterEach(() => delete globalThis.localStorage);
 
-function client({ store = fakeDraftStore(), on = true, Section = function Section() {}, projects } = {}) {
+function client({ store = fakeDraftStore(), on = true, projects, ...page } = {}) {
   return createQuickActionsClient(
     () => ({
       jsx,
       jsxs: jsx,
       React: fakeReact,
-      Section,
+      Section: function Section() {},
       store,
       ReactDOM: null,
       useProjects: projects && (() => projects),
+      canShowAgain: true,
+      ...page,
     }),
     flagsWith(on),
     createQuickActionsStore(),
@@ -116,17 +118,6 @@ test("with a draft in the composer, a click explains instead of sending", async 
   await block.props.children.props.children[0].props.children[0].props.onClick();
   assert.match(c.internals.getState().status["e/t"].text, /not sent: the composer has a draft; send or clear it first/);
   assert.equal(store.drafts["e/t"].prompt, "notes I am writing");
-});
-
-test("'Restore default actions' shows only after the list was changed", () => {
-  const c = client();
-  const hasRestore = () =>
-    c.internals
-      .QuickActions({ environmentId: "e", threadId: "t" })
-      .props.children.props.children.some((r) => r?.props?.children === "Restore default actions");
-  assert.equal(hasRestore(), false);
-  c.internals.store.removeAction("implement");
-  assert.equal(hasRestore(), true);
 });
 
 test("the editor offers Reset only for a changed default action, and Remove for existing ones", () => {
@@ -619,26 +610,27 @@ test("Restore default actions also brings back hidden ones, and says so", () => 
   }
 });
 
-test("the panel: hide with one click, a line that opens what is hidden, and an eye to bring it back", () => {
+test("the panel: hide with one click, and Undo for the last one", () => {
   const projects = fakeProjects();
   const c = client({ projects });
   const { store } = c.internals;
-  const panel = (projectId = "web") => {
-    const block = c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId });
+  const panel = (projectId = "web", threadId = "t") => {
+    const block = c.internals.QuickActions({ environmentId: "env", threadId, projectId });
     const one = (test) => elementsOf(block, test)[0]?.props;
-    const rowOf = (id) => one((n) => n.props["data-t3code-extras-action"] === id);
+    const { project, action, undo, close } = one((n) => n.type === c.internals.UndoLine) ?? {};
     return {
       ids: shownIn(c, { projectId }),
-      name: (id) => rowOf(id).children[0].props,
-      eye: (id) => rowOf(id).children[1]?.props,
-      line: elementsOf(one((n) => "data-t3code-extras-hidden-line" in n.props)?.children, (n) => n.type === "span")[0]
-        ?.props.children,
-      show: one((n) => "data-t3code-extras-show-hidden" in n.props),
+      eye: (id) => one((n) => n.props["data-t3code-extras-action"] === id).children[1]?.props,
+      line: action && `${action.id} in ${project.name}`,
+      undo,
+      close,
+      said: one((n) => "data-t3code-extras-said" in n.props).children,
+      hint: one((n) => "data-t3code-extras-all-hidden" in n.props)?.children,
       add: one((n) => n.props.children === "+ Add action"),
     };
   };
   const click = { detail: 1 };
-  assert.equal(panel().line, undefined);
+  assert.deepEqual([panel().line, panel().hint], [undefined, undefined]);
   assert.deepEqual(
     [panel().eye("review")["aria-label"], panel().eye("review").title],
     ["Hide in acme/web", "Hide in acme/web"],
@@ -649,35 +641,59 @@ test("the panel: hide with one click, a line that opens what is hidden, and an e
 
   panel().eye("review").onClick(click);
   assert.deepEqual(panel().ids.actions, ["implement", "open-pr", "address-comments", "migrate"]);
-  assert.equal(panel().line, "1 hidden here");
-  assert.deepEqual([panel("mobile").line, panel("mobile").ids.actions.length], [undefined, 4]);
+  assert.equal(panel().line, "review in acme/web");
+  assert.equal(panel().said, '"Review" is hidden in acme/web');
+  assert.deepEqual([panel("web", "other").line, panel("web", "other").said], [undefined, ""], "in this thread only");
+  assert.equal(panel("mobile").ids.actions.length, 4);
+  const first = panel();
+  panel().eye("open-pr").onClick({ detail: 2 });
+  assert.equal(panel().line, "review in acme/web", "the second click of a double click hides nothing");
 
-  // Open: in its place, greyed, with the way back.
-  assert.equal(panel().show.children, "Show");
-  panel().show.onClick();
-  assert.equal(panel().show.children, "Done");
-  assert.deepEqual(panel().ids.actions, ["implement", "review", "open-pr", "address-comments", "migrate"]);
-  assert.deepEqual(
-    [panel().name("review")["aria-disabled"], panel().name("implement")["aria-disabled"]],
-    [true, false],
-  );
-  assert.equal(panel().eye("review")["aria-label"], "Show in acme/web");
+  // A second one takes the first one's place, and the end of the first line doesn't end it.
+  panel().eye("open-pr").onClick(click);
+  first.close();
+  assert.equal(panel().line, "open-pr in acme/web");
+  panel().undo();
+  assert.deepEqual(panel().ids.actions, ["implement", "open-pr", "address-comments", "migrate"], "in its old place");
+  assert.deepEqual([panel().line, panel().said], [undefined, '"Open PR" shows in acme/web again']);
+
   panel().eye("implement").onClick(click);
-  assert.equal(panel().line, "2 hidden here");
-  assert.equal(panel().ids.actions[0], "implement", "stays in place while open");
-  for (const id of ["implement", "review"]) panel().eye(id).onClick(click);
-  assert.equal(panel().line, undefined);
-  panel().eye("review").onClick(click);
-  assert.equal(panel().show.children, "Show", "closed again for the next one");
+  panel().close();
+  assert.equal(panel().line, undefined, "after a while");
+  panel().eye("open-pr").onClick(click);
+  store.setHidden("open-pr", entryFor(store, projects, "web"), false);
+  assert.equal(panel().line, undefined, "shown again elsewhere: nothing to undo");
 
   // Every one hidden: no label, the rest stays.
-  for (const id of ["implement", "open-pr", "address-comments"]) panel().eye(id).onClick(click);
-  assert.deepEqual(panel().ids, { actions: ["migrate"], groups: ["project"] });
-  assert.equal(panel().line, "4 hidden here");
-  assert.ok(panel().add);
+  for (const id of ["open-pr", "address-comments"]) panel().eye(id).onClick(click);
+  assert.deepEqual([panel().ids, panel().hint], [{ actions: ["migrate"], groups: ["project"] }, undefined]);
   store.removeAction("migrate");
   assert.deepEqual(panel().ids, { actions: [], groups: [] });
-  assert.ok(panel().add && panel().show);
+  assert.match(panel().hint, /^All actions are hidden in acme\/web\. Show them again in Settings/);
+  assert.ok(panel().add);
+});
+
+test("without settings to show an action again, the panel offers no eye", () => {
+  const projects = fakeProjects();
+  const c = client({ projects, canShowAgain: false });
+  const { store } = c.internals;
+  const block = () => c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId: "web" });
+  assert.deepEqual(
+    elementsOf(block(), (n) => /^Hide in/.test(n.props["aria-label"])),
+    [],
+  );
+  for (const { id } of store.actions()) store.setHidden(id, entryFor(store, projects, "web"), true);
+  const [hint] = elementsOf(block(), (n) => "data-t3code-extras-all-hidden" in n.props);
+  assert.equal(hint.props.children, "All actions are hidden in acme/web.");
+});
+
+test("a low title line of its own only where T3's section can leave out its own", () => {
+  const titles = (compactSection) => {
+    const block = client({ compactSection }).internals.QuickActions({ environmentId: "e", threadId: "t" });
+    return [block.props.title, block.props.showHeading, elementsOf(block, (n) => n.type === "h3").length];
+  };
+  assert.deepEqual(titles(true), ["Quick actions", false, 1]);
+  assert.deepEqual(titles(false), ["Quick actions", undefined, 0]);
 });
 
 test("the dialog: Except in, for an action for all projects", () => {
@@ -845,7 +861,7 @@ test("a hidden action keeps its place among its neighbours, whether it is shown 
   store.moveAction("implement", "open-pr", entries);
   assert.deepEqual(order(store), ["review", "open-pr", "implement", "address-comments"]);
   assert.deepEqual(store.actions()[0].except, [WEB]);
-  store.moveAction("review", "implement", entries); // shown, greyed
+  store.moveAction("review", "implement", entries);
   assert.deepEqual(order(store), ["open-pr", "implement", "review", "address-comments"]);
 });
 
@@ -895,7 +911,7 @@ test("Alt with an arrow moves the row within its group and says its new place", 
     elementsOf(panel(), (n) => n.props["data-t3code-extras-action"] === id)[0].props.onKeyDown(event);
     return Boolean(event.used);
   };
-  const said = () => elementsOf(panel(), (n) => "data-t3code-extras-moved" in n.props)[0].props.children;
+  const said = () => elementsOf(panel(), (n) => "data-t3code-extras-said" in n.props)[0].props.children;
   assert.equal(said(), "");
   press("implement", "ArrowDown");
   assert.equal(said(), "Implement: 2 of 4");

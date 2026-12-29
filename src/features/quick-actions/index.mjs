@@ -14,6 +14,7 @@ import { createQuickActionsClient } from "./client.js";
 import { createQuickActionsEditor } from "./editor.js";
 import { planProjects } from "./projects.mjs";
 import { createQuickActionsStore } from "./store.js";
+import { buildSettingsPatch, settingsFeature } from "../settings/index.mjs";
 import { createPicker } from "../settings/picker.js";
 import { createQuickActionsVisibility } from "./visibility-client.js";
 import {
@@ -38,8 +39,21 @@ const isSectionListChunk = (source) =>
 
 const findChatChunk = (archive) => findClientChunk(archive, "the thread details panel", isChatChunk);
 
-// `ownSection`: the section list was patched too (feature "quick-actions-section").
-export async function buildQuickActionsPatch(source, { ownSection = false, archive = null } = {}) {
+// What is hidden in the panel is shown again in the settings, which are built last. Can they be added to this
+// T3 Code build? Returns why not, or null.
+async function noSettings(archive) {
+  try {
+    const relPath = settingsFeature.findTarget(archive);
+    await buildSettingsPatch(archive.readText(relPath), { built: ["quick-actions"], archive, relPath });
+    return null;
+  } catch (error) {
+    return error.message.split("\n")[0];
+  }
+}
+
+// `ownSection`: the section list was patched too (feature "quick-actions-section"). `canShowAgain`: the
+// settings, with the way back for a hidden action, can be added.
+export async function buildQuickActionsPatch(source, { ownSection = false, archive = null, canShowAgain = true } = {}) {
   const plan = planQuickActions(source, { ownSection });
   // T3's projects, for the actions of single projects.
   let projectsNote = "projects: found, actions can be limited to some of them";
@@ -51,6 +65,7 @@ export async function buildQuickActionsPatch(source, { ownSection = false, archi
   } catch (error) {
     projectsNote = `projects: only actions for all projects (${error.message})`;
   }
+  plan.bindings.canShowAgain = canShowAgain;
   const prelude = clientPrelude(plan.bindings, {
     quickActionsClientSource: createQuickActionsClient.toString(),
     featureFlagsSource: createFeatureFlags.toString(),
@@ -112,6 +127,11 @@ export const quickActionsFeature = {
   id: "quick-actions",
   title: "Quick actions",
   findTarget: findChatChunk,
-  build: (source, { built = [], archive } = {}) =>
-    buildQuickActionsPatch(source, { ownSection: built.includes(SECTION_FEATURE), archive }),
+  build: async (source, { built = [], archive } = {}) => {
+    const reason = await noSettings(archive);
+    const ownSection = built.includes(SECTION_FEATURE);
+    const result = await buildQuickActionsPatch(source, { ownSection, archive, canShowAgain: !reason });
+    if (reason) result.report.push(`hiding: not offered, there are no settings to show an action again (${reason})`);
+    return result;
+  },
 };

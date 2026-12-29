@@ -29,7 +29,7 @@ the update dialog). The tab you last opened is shown again next time.
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Overview      | One switch per feature, with **Settings ›** to its own tab if it has one.                                                                |
 | Reviews       | The Review reminders switch, then Sidebar, Pop-ups, Schedule and Projects (one row per repository).                                      |
-| Quick actions | The Quick actions switch, and every action by project: add, edit, remove, restore the defaults.                                          |
+| Quick actions | The Quick actions switch, and every action by project: add, edit, remove, show hidden ones again, restore the defaults.                  |
 | Usage         | Usage per account, Custom time ranges and Usage by project.                                                                              |
 | Updates       | The installed version and links, Update notice and **Check now**, **Install updates automatically**, **Restart T3 Code** (how and when). |
 

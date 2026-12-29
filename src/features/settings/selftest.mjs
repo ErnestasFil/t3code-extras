@@ -159,13 +159,17 @@ function selfTestActions(patchedSource, plan) {
       "self-test: the settings would not list every quick action",
     );
     const shown = elements(render(client.internals.Page()));
-    const except = shown.filter((e) => e.props["data-t3code-extras-action-except"] === "");
-    assert.deepEqual(
-      except.map((e) => e.props.title),
-      ["Not in acme/old"],
-      "self-test: the settings would not say where an action is hidden",
-    );
     const buttons = shown.filter((e) => e.type === "button");
+    // The panel only hides: this is the way back.
+    const chips = { querySelectorAll: () => [], closest: () => null };
+    const again = buttons.filter((b) => b.props["aria-label"] === 'Show "deploy" in acme/old again');
+    assert.equal(again.length, 1, "self-test: the settings would not say where an action is hidden");
+    again[0].props.onClick({ currentTarget: { closest: () => chips } });
+    assert.deepEqual(
+      JSON.parse(storage.get(ACTIONS_KEY)).actions,
+      [action("deploy"), list[1]],
+      "self-test: a hidden action could not be shown again",
+    );
     buttons.find((b) => b.props["aria-label"] === 'Remove "deploy"').props.onClick();
     assert.deepEqual(JSON.parse(storage.get(ACTIONS_KEY)).actions, [list[1]], "self-test: Remove would not remove it");
     assert.deepEqual(lists()[0], ["All projects", [undefined]], "a row says there are none");
