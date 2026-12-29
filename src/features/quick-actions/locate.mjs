@@ -12,7 +12,9 @@
 //                  entry would never show, so the automations entry becomes a fragment of both
 //                  instead and the block follows Automations (moving with its grip).
 //   section      the panel's section component (JSX props headingId + title + children), reused so
-//                the block looks like the other sections
+//                the block looks like the other sections. compactSection: T3 also uses it without its
+//                title line, for sections with low rows (JSX props showHeading and
+//                data-thread-details-compact-rows)
 //   store        the composer draft store: X.getState().setPrompt(...), or `s = X.getState(); s.setPrompt(...)`
 //   ReactDOM     for the editor dialog's portal (createPortal / flushSync)
 // Every binding must be a module-level name where it is used: the client is created at module level.
@@ -110,6 +112,7 @@ export function planQuickActions(source, { ownSection = false } = {}) {
   const jsxNamespaces = new Tally();
   const reactNamespaces = new Tally();
   const sections = new Tally();
+  const compactSections = new Set(); // those T3 also shows without its title line
   // Draft stores, by how often their state is used to set a prompt; and which are also read with
   // getComposerDraft (the client needs both).
   const stores = new Tally();
@@ -130,7 +133,11 @@ export function planQuickActions(source, { ownSection = false } = {}) {
         const [type, props] = node.arguments;
         const isSection =
           getProperty(props, "headingId") && getProperty(props, "title") && getProperty(props, "children");
-        if (isSection && isIdentifier(type) && atModuleLevel(type.name)) sections.add(type.name);
+        if (isSection && isIdentifier(type) && atModuleLevel(type.name)) {
+          sections.add(type.name);
+          if (getProperty(props, "showHeading") && getProperty(props, "data-thread-details-compact-rows"))
+            compactSections.add(type.name);
+        }
         const [parent, holder] = [ancestors.at(-2), ancestors.at(-3)];
         const inArray = holder?.type === "ArrayExpression";
         const inSectionEntry =
@@ -192,6 +199,7 @@ export function planQuickActions(source, { ownSection = false } = {}) {
     store: stores.top(),
     ReactDOM: domNamespaces.top(),
   };
+  bindings.compactSection = compactSections.has(bindings.Section);
   if (!bindings.jsx || !bindings.React) fail("React bindings not found");
   if (!bindings.store) fail("the composer's draft store (X.getState().setPrompt) not found");
   if (!storeReads.has(bindings.store)) fail("the draft store found is never read with getComposerDraft");
@@ -260,6 +268,8 @@ export function clientPrelude(
     getter("store", bindings.store),
     getter("ReactDOM", bindings.ReactDOM),
     getter("useProjects", bindings.useProjects),
+    getter("compactSection", bindings.compactSection),
+    getter("canShowAgain", bindings.canShowAgain),
   ].join(",");
   return `\nvar ${CLIENT}=(${quickActionsClientSource})(()=>({${page}}),(${featureFlagsSource})(),(${storeSource})(),(${editorSource})(),(${pickerSource})());\n`;
 }

@@ -2152,8 +2152,7 @@ export function createSettingsClient(
     const actionRow = (action, groupKey) => {
       const own = actionStore.isGlobal(action) ? null : actionStore.projectsOf(action, entries);
       const others = (own ?? []).filter((p) => p.key !== groupKey);
-      const except = actionStore.exceptionsOf(action, entries).map((p) => p.name);
-      const hiddenIn = except.length > 1 ? `${except.length} projects` : except[0];
+      const hiddenIn = actionStore.exceptionsOf(action, entries);
       const where = own === null ? " from all projects" : own.length ? ` from ${actionEditor.listNames(own)}` : "";
       return jsx(
         Row,
@@ -2162,21 +2161,7 @@ export function createSettingsClient(
           description: jsxs("span", {
             className: "t3x-x-prompt",
             title: action.prompt,
-            children: [
-              others.length ? `Also in ${actionEditor.listNames(others)} · ` : null,
-              hiddenIn
-                ? jsxs(
-                    "span",
-                    {
-                      title: `Not in ${except.join(", ")}`,
-                      "data-t3code-extras-action-except": "",
-                      children: ["Not in ", hiddenIn, " · "],
-                    },
-                    "except",
-                  )
-                : null,
-              action.prompt,
-            ],
+            children: [others.length ? `Also in ${actionEditor.listNames(others)} · ` : null, action.prompt],
           }),
           control: jsxs("span", {
             className: "t3x-x-repo",
@@ -2186,10 +2171,67 @@ export function createSettingsClient(
             ],
           }),
           "data-t3code-extras-action": action.id,
+          children: hiddenIn.length
+            ? jsxs("div", {
+                className: "t3x-x-hidden",
+                "data-t3code-extras-hidden-in": action.id,
+                children: [
+                  jsx("span", { className: "t3x-x-label", children: "Hidden in" }, "label"),
+                  ...hiddenIn.map((project) => hiddenChip(action, project)),
+                ],
+              })
+            : null,
         },
         action.id,
       );
     };
+    const showAgain = (event, action, { key, name }) => {
+      const chips = event.currentTarget.closest("[data-t3code-extras-hidden-in]");
+      const at = [...chips.querySelectorAll("button")].indexOf(event.currentTarget);
+      const row = chips.closest("[data-t3code-extras-action]");
+      // A project T3 doesn't know any more has no entry.
+      actionStore.setHidden(action.id, entries.find((e) => e.key === key) ?? { key, name, keys: [key] }, false);
+      // The chip with the focus is gone: on to the next one, or to Edit after the last.
+      setTimeout(() => {
+        const left = chips.isConnected ? [...chips.querySelectorAll("button")] : [];
+        (left[at] ?? left.at(-1) ?? row?.querySelector("button"))?.focus();
+      }, 0);
+    };
+    const hiddenChip = (action, project) =>
+      jsxs(
+        "span",
+        {
+          className: "t3x-x-chip",
+          children: [
+            jsx("span", {
+              title: project.name,
+              children: project.known || entries.length === 0 ? project.name : `${project.name} (not in T3 Code)`,
+            }),
+            jsx("button", {
+              type: "button",
+              title: `Show in ${project.name} again`,
+              "aria-label": `Show "${action.label}" in ${project.name} again`,
+              onClick: (event) => showAgain(event, action, project),
+              children: jsxs("svg", {
+                width: 12,
+                height: 12,
+                viewBox: "0 0 24 24",
+                fill: "none",
+                stroke: "currentColor",
+                strokeWidth: 2,
+                strokeLinecap: "round",
+                strokeLinejoin: "round",
+                "aria-hidden": true,
+                children: [
+                  jsx("path", { d: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" }, "eye"),
+                  jsx("circle", { cx: 12, cy: 12, r: 3 }, "pupil"),
+                ],
+              }),
+            }),
+          ],
+        },
+        project.key,
+      );
     const group = (key, title, description, actions, more) =>
       jsx(
         Section,
@@ -2233,7 +2275,7 @@ export function createSettingsClient(
           "all",
           "All projects",
           groups.global.some((action) => action.except)
-            ? "Shown in every thread, unless the action says otherwise."
+            ? "Shown in every thread, except in the projects an action is hidden in."
             : "Shown in every thread.",
           groups.global,
           groups.global.length ? null : [none],
@@ -2418,6 +2460,12 @@ export function createSettingsClient(
 .t3x-x-ico{flex:none}
 .t3x-x-actions{display:flex;flex-wrap:wrap;gap:8px;padding:0 4px}
 .t3x-x-actions-note{flex:1 0 100%;margin:0;font-size:12px;color:var(--muted-foreground)}
+.t3x-x-hidden{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0 10px;font-size:12px}
+.t3x-x-chip{display:inline-flex;align-items:center;gap:2px;min-width:0;max-width:100%;padding-left:8px;border-radius:6px;background:var(--secondary);box-shadow:inset 0 0 0 1px var(--border)}
+.t3x-x-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t3x-x-chip button{display:inline-flex;flex:none;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:none;color:var(--muted-foreground);cursor:pointer}
+.t3x-x-chip button:hover{color:var(--foreground)}
+.t3x-x-chip button:focus-visible{outline:2px solid var(--ring,var(--primary));outline-offset:-1px}
 .t3x-x-prompt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .t3x-x-spin{animation:t3x-x-spin 1s linear infinite}
 @keyframes t3x-x-spin{to{transform:rotate(360deg)}}

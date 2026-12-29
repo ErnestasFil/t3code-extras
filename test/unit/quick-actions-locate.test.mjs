@@ -57,6 +57,16 @@ test("a quoted automations key is found too", () => {
   assert.equal(planQuickActions(source).edits.length, 2);
 });
 
+test("the section can do without its title line only where T3 itself uses it so", () => {
+  const panel = `return { automations: t === "full" ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null };`;
+  const compact = (props) =>
+    planQuickActions(chunk(`(0, $.jsx)(BA, { headingId: "x", title: "Tasks", ${props} children: null }); ${panel}`))
+      .bindings.compactSection;
+  assert.equal(compact(`showHeading: !1, "data-thread-details-compact-rows": !0,`), true);
+  assert.equal(compact(`showHeading: !1,`), false);
+  assert.equal(compact(""), false);
+});
+
 test("a panel with both shapes is refused rather than patched twice", () => {
   const site = `t === "full" ? (0, $.jsx)(CP, { environmentId: e.environmentId, threadId: e.threadId }) : null`;
   const source = chunk(`return [{ automations: ${site} }, (0, $.jsxs)("div", { children: [${site}] })];`);

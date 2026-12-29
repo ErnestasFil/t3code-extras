@@ -17,7 +17,9 @@ const ACTIONS = [
 ];
 const row = (id, panel = 0) => `document.querySelector('[data-panel="${panel}"] [data-t3code-extras-action="${id}"]')`;
 const eye = (id, panel) => `${row(id, panel)}.querySelector(".t3x-qa-eye")`;
-const SHOW = `document.querySelector("[data-t3code-extras-show-hidden]")`;
+const UNDO = `document.querySelector("[data-t3code-extras-undo]")`;
+const ADD = `document.querySelector("[data-t3code-extras-add-action]")`;
+const SAID = `document.querySelector("[data-t3code-extras-said]").innerText`;
 const opacity = (id) => `getComputedStyle(${eye(id)}).opacity`;
 const focused = "document.activeElement";
 const name = (id, panel) => `${row(id, panel)}.querySelector("button")`;
@@ -78,35 +80,105 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
         );
         assert.ok(inside, "also with a long name in a narrow panel");
         await click(eye("implement"), { times: 2 });
-        await until(SHOW);
+        await until(UNDO);
         assert.deepEqual(await ids(), ["long", "review", "own"], "a double click hides one");
         assert.deepEqual(await ids(1), ["implement", "long", "review"]);
         assert.deepEqual((await saved()).actions[0].except, [WEB]);
-        assert.equal(await evaluate(`${focused} === ${SHOW}`), false, "a click leaves the focus alone");
+        assert.equal(await evaluate(`${focused} === ${UNDO}`), false, "a click leaves the focus alone");
+        await click(UNDO);
+        await until(`!${UNDO}`);
+        assert.deepEqual(await ids(), ["implement", "long", "review", "own"], "back in its old place");
+        assert.equal("except" in (await saved()).actions[0], false);
       },
     ),
   );
 
   test(
-    "by keyboard: the eye is seen, hiding leads to Show, and showing again keeps the focus",
+    "by keyboard: the eye is seen, hiding leads to Undo, and Undo back to the eye",
     on({}, async ({ evaluate, press, until, ids, saved }) => {
       await press("Tab");
       await press("Tab");
       assert.equal(await evaluate(`${focused} === ${eye("implement")}`), true);
       await until(`${opacity("implement")} === "1"`);
       await press("Enter");
-      await until(`${SHOW} && ${focused} === ${SHOW}`);
+      await until(`${UNDO} && ${focused} === ${UNDO}`);
+      assert.equal(await evaluate(SAID), '"Implement" is hidden in acme/web');
       assert.deepEqual(await ids(), ["long", "review", "own"]);
       await press("Enter");
-      await until(`${SHOW}.innerText === "Done"`);
-      assert.equal(await evaluate(`${focused} === ${SHOW}`), true);
+      await until(`${focused} === ${eye("implement")}`);
+      assert.equal(await evaluate(SAID), '"Implement" shows in acme/web again');
+      assert.equal(await evaluate(`Boolean(${UNDO})`), false);
       assert.deepEqual(await ids(), ["implement", "long", "review", "own"]);
-      assert.equal(await evaluate(opacity("implement")), "1", "the way back is always seen");
-      await evaluate(`${eye("implement")}.focus()`);
-      await press("Enter");
-      await until(`!${SHOW}`);
-      assert.equal(await evaluate(`${focused} === ${eye("implement")}`), true);
       assert.equal("except" in (await saved()).actions[0], false);
+      // Gone while it has the focus, without the action being back.
+      await press("Enter");
+      await until(`${focused} === ${UNDO}`);
+      await evaluate(elsewhere(`list.filter((a) => a.id !== "implement")`));
+      await until(`${focused} === ${ADD}`);
+    }),
+  );
+
+  const LINE = `document.querySelector("[data-t3code-extras-undo-line]")`;
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  test(
+    "Undo goes away after 8 seconds, but not under the mouse or with the focus; hiding another one starts anew",
+    on({}, async ({ evaluate, click, move, press, until, ids }) => {
+      // Its 8 seconds are 1.5 here.
+      await evaluate(
+        `{ const wait = window.setTimeout; window.setTimeout = (fn, ms) => wait(fn, ms === 8000 ? 1500 : ms); }`,
+      );
+      await click(eye("implement"));
+      await until(LINE);
+      await wait(900);
+      await click(eye("long"));
+      await until(`${UNDO}.getAttribute("aria-label").includes("Go through")`);
+      assert.equal(await evaluate(`document.querySelectorAll("[data-t3code-extras-undo-line]").length`), 1);
+      await wait(900);
+      assert.ok(await evaluate(`Boolean(${LINE})`), "the first one's time doesn't end the second");
+      await move(LINE);
+      await wait(2000);
+      assert.ok(await evaluate(`Boolean(${LINE})`), "under the mouse");
+      await evaluate(`${UNDO}.focus()`);
+      await move(row("review"));
+      await wait(2000);
+      assert.ok(await evaluate(`Boolean(${LINE})`), "with the focus");
+      await press("Tab");
+      await wait(900);
+      assert.ok(await evaluate(`Boolean(${LINE})`), "the time starts again");
+      await until(`!${LINE}`);
+      assert.deepEqual(await ids(), ["review", "own"], "still hidden");
+    }),
+  );
+
+  test(
+    "with every action hidden: a hint where they are, + Add action, and no group label",
+    on({ actions: ACTIONS.slice(0, 3).map((a) => ({ ...a, except: [WEB] })) }, async ({ evaluate, ids }) => {
+      assert.deepEqual(await ids(), []);
+      assert.match(
+        await evaluate(`document.querySelector("[data-panel]").innerText`),
+        /^Quick actions\s+All actions are hidden in acme\/web\. Show them again in Settings, .*\s+\+ Add action$/,
+      );
+    }),
+  );
+
+  test(
+    "the block's spacing is that of T3's sections with low rows",
+    on({}, async ({ evaluate }) => {
+      const at = JSON.parse(
+        await evaluate(`(() => {
+          const box = (e) => e.getBoundingClientRect();
+          const section = document.querySelector("section");
+          const title = [...section.querySelectorAll("h3")].filter((e) => box(e).height);
+          const group = section.querySelector("[data-t3code-extras-action-group]");
+          return JSON.stringify({
+            titles: title.length,
+            title: [box(title[0]).top - box(section).top, box(title[0]).height],
+            group: box(group).top - box(title[0]).bottom,
+            end: box(section).bottom - box(${ADD}).bottom,
+          });
+        })()`),
+      );
+      assert.deepEqual(at, { titles: 1, title: [8, 24], group: 0, end: 10 });
     }),
   );
 
@@ -127,16 +199,31 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
   );
 
   test(
-    "in Settings: the row says where it is hidden, and Except in changes it",
+    "in Settings: the projects an action is hidden in, each shown again with one click, and Except in",
     on(
       {
         settings: true,
         stored: { "t3code-extras:labs:tab": "quick-actions" },
-        actions: [action("implement", "Implement", { except: [WEB] }), action("review", "Review")],
+        actions: [
+          action("implement", "Implement", { except: [WEB] }),
+          action("review", "Review", { except: [WEB, { key: "repo:github.com/acme/old", name: "acme/old" }] }),
+        ],
       },
-      async ({ evaluate, click, until, saved }) => {
-        const mark = `document.querySelector("[data-t3code-extras-action-except]")`;
-        assert.equal(await evaluate(`${mark}.innerText.trim()`), "Not in acme/web ·");
+      async ({ evaluate, click, press, until, saved }) => {
+        const again = (label, project) =>
+          `document.querySelector('[aria-label="Show \\\\"${label}\\\\" in ${project} again"]')`;
+        const hiddenIn = (id) => `document.querySelector('[data-t3code-extras-hidden-in="${id}"]')`;
+        assert.match(
+          await evaluate(`${hiddenIn("review")}.innerText`),
+          /^Hidden in\s+acme\/web\s+acme\/old \(not in T3 Code\)$/,
+        );
+        await click(again("Review", "acme/web"));
+        await until(`!${again("Review", "acme/web")}`);
+        await until(`${focused} === ${again("Review", "acme/old")}`);
+        await press("Enter");
+        await until(`!${hiddenIn("review")}`);
+        await until(`${focused}.getAttribute("aria-label") === 'Edit "Review"'`);
+        assert.equal("except" in (await saved()).actions[1], false);
         await click(`document.querySelector('[aria-label="Edit \\\\"Implement\\\\""]')`);
         const except = `document.querySelector("[data-t3code-extras-except]")`;
         await until(except);
@@ -162,8 +249,7 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
           (await saved()).actions[0].except.map((p) => p.name),
           ["acme/web", "acme/docs", "acme/mobile"],
         );
-        assert.equal(await evaluate(`${mark}.innerText.trim()`), "Not in 3 projects ·");
-        assert.equal(await evaluate(`${mark}.title`), "Not in acme/web, acme/docs, acme/mobile");
+        assert.equal(await evaluate(`${hiddenIn("implement")}.querySelectorAll("button").length`), 3);
       },
     ),
   );
@@ -285,18 +371,14 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
   );
 
   test(
-    "while nothing can be sent the rows can be sorted, greyed ones too, but not by the eye or the pencil",
+    "while nothing can be sent the rows can be sorted, but not by the eye or the pencil",
     on({}, async ({ evaluate, drag, click, until, ids }) => {
       await evaluate(
         `globalThis.__t3xSetupLockStore = { get: () => true, version: () => 1, subscribe: () => () => {} }`,
       );
-      await click(eye("long"));
-      await until(SHOW);
-      await click(SHOW);
-      await until(row("long"));
-      assert.equal(await evaluate(`${name("implement")}.getAttribute("aria-disabled")`), "true");
+      await evaluate(elsewhere("list")); // drawn again
+      await until(`${name("implement")}.getAttribute("aria-disabled") === "true"`);
       await click(name("implement"));
-      await click(name("long"));
       for (const [from, over, expected] of [
         ["implement", "review", ["long", "review", "implement", "own"]],
         ["long", "review", ["review", "long", "implement", "own"]],
@@ -328,7 +410,7 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
         ["ArrowUp", 2],
       ]) {
         await press(key, { alt: true });
-        await until(`document.querySelector("[data-t3code-extras-moved]").innerText === "Implement: ${place} of 3"`);
+        await until(`document.querySelector("[data-t3code-extras-said]").innerText === "Implement: ${place} of 3"`);
         assert.equal(await evaluate(`${focused} === ${name("implement")}`), true);
       }
       assert.deepEqual(await ids(), ["long", "implement", "review", "own"]);
