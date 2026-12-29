@@ -28,7 +28,8 @@ import { planProjects } from "../quick-actions/projects.mjs";
 import { createQuickActionsStore } from "../quick-actions/store.js";
 
 // One switch per feature flag. `needs` are the patches (feature ids) it takes effect through: when
-// one of them was skipped for this T3 Code build, the switch shows as unavailable.
+// one of them was skipped for this T3 Code build, the switch shows as unavailable. When T3 Code does it by
+// itself (the patches missing are all not needed), the row says that and has no switch.
 export const SWITCHES = [
   {
     id: "usage-accounts",
@@ -89,10 +90,14 @@ export const SWITCHES = [
 export const isLabsChunk = (source) =>
   /(?:\bid:\s*|\(\s*)[`"']beta[`"']/.test(source) && /\bas component\b/.test(source);
 
-// `built`: ids of the features already built for this archive (this one is built last).
+// `built`: ids of the features already built for this archive (this one is built last); `notNeeded`: of
+// those T3 Code does by itself.
 // `buildInfo`: the t3code-extras build making the patch; the header shows its version. `archive` and
 // `relPath`: where the chunk comes from, to check T3's section takes a titleAction (see planHeader).
-export async function buildSettingsPatch(source, { built = [], buildInfo = build, archive, relPath, notes } = {}) {
+export async function buildSettingsPatch(
+  source,
+  { built = [], notNeeded = [], buildInfo = build, archive, relPath, notes } = {},
+) {
   const plan = planSettings(source, { archive, notes });
   // A page of its own: the sidebar entry was added (it was only added when this chunk can draw it).
   const ownPage = built.includes("settings-nav");
@@ -109,10 +114,14 @@ export async function buildSettingsPatch(source, { built = [], buildInfo = build
   }
   const header = planHeader(source, plan.bindings.Section, { archive, relPath });
   const about = aboutInfo(buildInfo);
-  const switches = SWITCHES.map(({ needs, ...item }) => ({
-    ...item,
-    available: needs.every((id) => built.includes(id)),
-  }));
+  const switches = SWITCHES.map(({ needs, ...item }) => {
+    const missing = needs.filter((id) => !built.includes(id));
+    return {
+      ...item,
+      available: missing.length === 0,
+      notNeeded: missing.length > 0 && missing.every((id) => notNeeded.includes(id)),
+    };
+  });
   const restartAvailable = built.includes("update-service");
   const reviewsAvailable = switches.some((item) => item.id === "review-reminders" && item.available);
   const updateAvailable = switches.some((item) => item.id === "update-notice" && item.available);
@@ -196,5 +205,6 @@ export const settingsFeature = {
   id: "settings",
   title: "T3 Code Extras settings (Settings > T3 Code Extras, or Settings > Labs)",
   findTarget: findLabsChunk,
-  build: (source, { built, archive, relPath, notes }) => buildSettingsPatch(source, { built, archive, relPath, notes }),
+  build: (source, { built, notNeeded, archive, relPath, notes }) =>
+    buildSettingsPatch(source, { built, notNeeded, archive, relPath, notes }),
 };

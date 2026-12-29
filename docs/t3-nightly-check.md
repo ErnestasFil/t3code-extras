@@ -16,7 +16,8 @@ build, so the maintainer knows before updating:
 2. T3 nightly downloads T3's Mac zip, verifies it (SHA-512 from T3's `nightly-mac.yml`, and GitHub's
    digest; T3's `SHA256SUMS` doesn't list the Mac zip) and takes `app.asar` out.
 3. It checks the latest Extras release and `main` with it. Each one works only when its app tests pass **and** every
-   feature is built, none skipped and none working only in part. A run in which no test ran is never green.
+   feature is built, none skipped and none working only in part. A feature that T3 does by itself now
+   (`not needed` in the log) counts as working. A run in which no test ran is never green.
 4. It records the result and fails if the release or `main` is broken. The failed job's name and the issue say which
    build and features, and what is needed: a new release (`main` already fixes it) or a fix.
 

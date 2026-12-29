@@ -1,8 +1,8 @@
 // The "T3 Code Extras" settings (Settings > T3 Code Extras, or Settings > Labs), running inside T3 Code.
 // Injected with Function.prototype.toString, so it must stay self-contained: T3's section, row and
 // switch come in through `getPage()` (found by locate.mjs), the switches through `flags` and the list
-// of features through `config` ({ switches: [{ id, title, description, available }], restart:
-// { route, available }, reviews, about, update, header, page }).
+// of features through `config` ({ switches: [{ id, title, description, available, notNeeded }],
+// restart: { route, available }, reviews, about, update, header, page }).
 //
 // The extras have their own entry in T3's settings sidebar, right under Labs (config.page, see
 // sidebar.mjs and Route below); where it couldn't be added to this T3 Code build they sit on the Labs
@@ -22,7 +22,8 @@
 // The tab is remembered on this device. Every feature listens to its switch (the flags announce a
 // change to every patched chunk and to other windows), so a change applies right away; nothing
 // needs a reload. A feature that could not be added to this T3 Code build (`available` false,
-// decided when the patch was made) gets a switch that is off and disabled, with the reason. The
+// decided when the patch was made) gets a switch that is off and disabled, with the reason. One that
+// T3 Code does by itself now (`notNeeded`) has no switch; what was saved for it stays. The
 // extras have no switch of their own, so they can't be hidden from themselves.
 //
 // "Restart T3 Code" is not a feature flag: the launch agent, which runs outside T3 Code and can't
@@ -1776,6 +1777,7 @@ export function createSettingsClient(
   const Fragment = () => bindings().Fragment ?? "div";
 
   const unavailableText = "Not added to this T3 Code version. Its status command says why.";
+  const notNeededText = "T3 Code does this by itself now, so there is nothing to switch on.";
   const itemOf = (id) => config.switches.find((item) => item.id === id) ?? null;
 
   // A feature's switch, as a T3 row. `more`: a link to its tab (on the Overview tab).
@@ -1802,15 +1804,17 @@ export function createSettingsClient(
             ],
           })
         : item.description,
-      status: item.available ? null : unavailableText,
-      control: jsx(Switch, {
-        // T3's scoped switch reflects server settings; ours live on this device, so none.
-        ...(scopedSwitch ? { settingKeys: [] } : {}),
-        checked: item.available && states[index] === "1",
-        disabled: !item.available,
-        onCheckedChange: (checked) => flags.setEnabled(item.id, checked),
-        "aria-label": item.title,
-      }),
+      status: item.available ? null : item.notNeeded ? notNeededText : unavailableText,
+      control: item.notNeeded
+        ? null
+        : jsx(Switch, {
+            // T3's scoped switch reflects server settings; ours live on this device, so none.
+            ...(scopedSwitch ? { settingKeys: [] } : {}),
+            checked: item.available && states[index] === "1",
+            disabled: !item.available,
+            onCheckedChange: (checked) => flags.setEnabled(item.id, checked),
+            "aria-label": item.title,
+          }),
       "data-t3code-extras-switch": item.id,
     });
   }

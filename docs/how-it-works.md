@@ -12,6 +12,8 @@
   feature is skipped.
 - Each feature checks itself on the patched code first. If a T3 Code build changed too much, that feature is
   skipped and T3 Code keeps working without it.
+- When a T3 Code build does by itself what a feature adds, that feature is not needed there: nothing is patched for
+  it, and that counts as working. Only when this is certain; otherwise the feature is skipped.
 - The app's integrity check is updated along with the patch, so macOS keeps opening it.
 - T3 Code Nightly updates often, and each update replaces the patched files. A small background job (a launch
   agent) re-applies the extras and shows a notification: restart T3 Code to load them. **Restart T3 Code** can

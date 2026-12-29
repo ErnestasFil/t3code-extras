@@ -110,6 +110,10 @@ pattern of the existing features (`src/features/*/locate.mjs`, `selftest.mjs`, `
 - **Skips gracefully.** When a T3 build changed and the site can't be found, the feature is skipped, the other
   features still apply, T3 Code keeps working, and `plan`/`status` say why. Code injected into T3 must not break
   T3 if it throws at runtime (see the error boundary in `quick-actions/client.js`).
+- **Not needed once T3 has it.** When T3 Code does by itself what a feature adds, its `build` returns
+  `{ notNeeded: "T3 Code does it itself" }` instead of `code` (see `src/patcher.mjs`): nothing is patched, and that counts
+  as working everywhere. Return it only on positive evidence in T3's code (see `src/features/pinned-drag/locate.mjs`);
+  when it is unclear, throw, so that a broken feature is never taken for one that isn't needed.
 - **Tested.** Unit tests in `test/unit` for locating (on small fake bundles, see `test/helpers`), the self-test and
   any logic; an app test in `test/app` for a new feature.
 - **Compatible.** It works on the T3 Code Nightly builds people use now, not only the newest. If a T3 build moved

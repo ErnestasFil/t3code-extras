@@ -20,8 +20,11 @@
 //   project     (optional) `target ? { row, thread, projectId } : null`: the folder under the pointer whose
 //               project T3 offers to move the thread to, in a dialog. Not for a pinned thread.
 //
-// All of the others or none: with one missing the drag would work by halves. Throws "locate: ...", also when T3
-// no longer locks its drag in folder view, as the feature isn't needed then.
+// All of the others or none: with one missing the drag would work by halves. Throws "locate: ...".
+//
+// Since build 6978 T3 sorts pinned threads in folder view itself: its lock lets a drag from Pinned through
+// (`Ra = Tr !== null && Ot?.activeSection !== "pinned" || ...`, `za = Ra || Ot?.overFolder === true`) and its
+// drop saves the order. Only when both are certain the plan is { notNeeded } and nothing of T3's is touched.
 import {
   getProperty,
   isFunction,
@@ -30,12 +33,13 @@ import {
   jsxCall,
   parseModule,
   propertyKey,
+  stringValue,
   walk,
 } from "../../ast.mjs";
 import { agree, hasMost, only, propsOf } from "../lookups.mjs";
 
 export const CLIENT = "__t3xPinnedDrag";
-export const T3_DOES_IT = "not needed: this T3 Code version lets you drag pinned threads in folder view by itself";
+export const T3_DOES_IT = "T3 Code does it itself";
 
 const DRAG_CONTEXT = ["sensors", "collisionDetection", "modifiers", "onDragStart", "onDragOver", "onDragEnd"];
 const ROW_LIST = ["settledOrder", "settledExpanded", "settledVisibleCount", "routeThreadKey", "snoozedThreadCount"];
@@ -61,6 +65,40 @@ const readsFrom = (node, property) => {
 // x?.property === ... -> "x"
 const compares = (node, property) =>
   node.type === "BinaryExpression" && node.operator === "===" ? readsFrom(node.left, property) : null;
+
+// What a condition of T3's comes to when only the names in `known` have a value. Throws for anything else in it,
+// so a condition that depends on something new is never guessed.
+function outcome(node, known) {
+  const of = (n) => outcome(n, known);
+  if (stringValue(node) !== undefined) return stringValue(node);
+  if (node.type === "Literal") return node.value;
+  if (node.type === "Identifier" && known.has(node.name)) return known.get(node.name);
+  if (node.type === "ChainExpression") return of(node.expression);
+  if (node.type === "MemberExpression" && !node.computed && isIdentifier(node.object)) {
+    const object = of(node.object);
+    if (Object.hasOwn(object, node.property.name)) return object[node.property.name];
+  }
+  if (node.type === "UnaryExpression" && node.operator === "!") return !of(node.argument);
+  if (node.type === "LogicalExpression" && node.operator === "||") return of(node.left) || of(node.right);
+  if (node.type === "LogicalExpression" && node.operator === "&&") return of(node.left) && of(node.right);
+  if (node.type === "BinaryExpression" && node.operator === "===") return of(node.left) === of(node.right);
+  if (node.type === "BinaryExpression" && node.operator === "!==") return of(node.left) !== of(node.right);
+  throw new Error("unclear");
+}
+const isOutcome = (expected, node, known) => {
+  try {
+    return outcome(node, known) === expected;
+  } catch {
+    return false;
+  }
+};
+// folders !== null && (from !== "pinned" || to !== "pinned"): never true for a drag within Pinned.
+const sparesPinned = (test) =>
+  parts(test, "&&").some((part) =>
+    parts(part, "||").every(
+      (n) => n.type === "BinaryExpression" && n.operator === "!==" && stringValue(n.right) === "pinned",
+    ),
+  );
 
 const all = (root, test) => {
   const found = [];
@@ -116,9 +154,15 @@ export function planPinnedDrag(source, { notes = [] } = {}) {
   const required = (node, what) => node ?? only([], what);
 
   // ---- the drag's state, the lock and the drop
+  // The terms of a lock, also of one that T3 builds on another (`za = Ra || ...`).
+  const allTerms = (node, seen = []) =>
+    parts(node, "||").flatMap((term) => {
+      const values = isIdentifier(term) ? declarators.filter((d) => isIdentifier(d.id, term.name)) : [];
+      return values.length === 1 && !seen.includes(term.name) ? allTerms(values[0].init, [...seen, term.name]) : [term];
+    });
   // A lock names both ways out of a sort: into the chat, and from the Working shelf.
   const locks = declarators.filter(({ id, init }) => {
-    const terms = parts(init, "||");
+    const terms = allTerms(init);
     return (
       isIdentifier(id) &&
       terms.some((term) => compares(term, "contextDrag")) &&
@@ -146,41 +190,17 @@ export function planPinnedDrag(source, { notes = [] } = {}) {
   const drag = agree(
     "T3's state of the drag",
     {
-      "the lock": lockTerms.flatMap((term) => compares(term, "contextDrag") ?? compares(term, "activeSection") ?? []),
+      "the lock": allTerms(lock).flatMap(
+        (term) => compares(term, "contextDrag") ?? compares(term, "activeSection") ?? [],
+      ),
       "the list's dragging": [notNull(propValue(list, "dragging"))].filter(Boolean),
     },
     notes,
   );
   const drop = valueOf(required(propValue(context, "onDragEnd"), "T3's drop handler"), "T3's drop handler");
   if (!isFunction(drop) || drop.body.type !== "BlockStatement") only([], "T3's drop handler");
-  const returns = (node) => (node?.type === "BlockStatement" && node.body.length === 1 ? node.body[0] : node);
-  const guards = drop.body.body.filter(
-    (s) => s.type === "IfStatement" && notNull(s.test) && returns(s.consequent)?.type === "ReturnStatement",
-  );
-  const lockedBy = lockTerms.filter((term) => notNull(term) && notNull(term) !== drag);
-  const foldersTaken = taken("projectFolders");
-  // Neither the lock nor the drop looks at the folders any more: T3 sorts there itself.
-  const looksAtFolders = (node) => all(node, (n) => foldersTaken.includes(n.name) && isIdentifier(n)).length > 0;
-  if (foldersTaken.length === 1 && !looksAtFolders(lock) && !looksAtFolders(drop)) throw new Error(T3_DOES_IT);
-  const folders = agree(
-    "T3's project folders",
-    {
-      "the hook's projectFolders": foldersTaken,
-      "the lock": lockedBy.map(notNull),
-      "the drop handler": guards.map((s) => notNull(s.test)),
-    },
-    notes,
-  );
-  const lockTerm = only(
-    lockedBy.filter((term) => notNull(term) === folders),
-    "the folders in T3's lock",
-  );
-  const guard = only(
-    guards.filter((s) => notNull(s.test) === folders),
-    "the folders in T3's drop handler",
-  ).test;
 
-  // ---- the planner, the collision detection and the rows
+  // ---- the planner and the collision detection
   const collision = valueOf(
     required(propValue(context, "collisionDetection"), "T3's collision detection"),
     "T3's collision detection",
@@ -202,6 +222,34 @@ export function planPinnedDrag(source, { notes = [] } = {}) {
   );
   const planner = valueOf({ type: "Identifier", name: plannerName }, "T3's plan of a drop");
   if (!isFunction(planner) || planner.params.length !== 2) only([], "T3's plan of a drop");
+
+  // ---- the folders, in the lock and the drop
+  const returns = (node) => (node?.type === "BlockStatement" && node.body.length === 1 ? node.body[0] : node);
+  const guards = drop.body.body.filter(
+    (s) => s.type === "IfStatement" && notNull(s.test) && returns(s.consequent)?.type === "ReturnStatement",
+  );
+  const lockedBy = lockTerms.filter((term) => notNull(term) && notNull(term) !== drag);
+  const foldersTaken = taken("projectFolders");
+  if (sortsPinnedItself()) return { notNeeded: T3_DOES_IT };
+  const folders = agree(
+    "T3's project folders",
+    {
+      "the hook's projectFolders": foldersTaken,
+      "the lock": lockedBy.map(notNull),
+      "the drop handler": guards.map((s) => notNull(s.test)),
+    },
+    notes,
+  );
+  const lockTerm = only(
+    lockedBy.filter((term) => notNull(term) === folders),
+    "the folders in T3's lock",
+  );
+  const guard = only(
+    guards.filter((s) => notNull(s.test) === folders),
+    "the folders in T3's drop handler",
+  ).test;
+
+  // ---- the threads and the rows
   const threads = agree(
     "T3's threads by key",
     {
@@ -295,6 +343,44 @@ export function planPinnedDrag(source, { notes = [] } = {}) {
     move: Boolean(move),
     names: { folders, drag, lock: lockName, planner: plannerName, threads, items: items.name },
   };
+
+  // Does T3 sort pinned threads in folder view? Its lock is worked out for a drag from Pinned as T3 starts one,
+  // and on the way to saving the order nothing may stop it for the folders. False when any of it is unclear.
+  function sortsPinnedItself() {
+    const states = all(ast, (n) => hasMost(n, DRAG_STATE) && getProperty(n, "reach"));
+    if (foldersTaken.length !== 1 || states.length !== 1) return false;
+    const isFolders = (n) => isIdentifier(n, foldersTaken[0]);
+    const started = {};
+    for (const { key, value } of states[0].properties) {
+      const known = [true, false, null].find((v) => isOutcome(v, value, new Map()));
+      if (known !== undefined) started[key.name] = known;
+    }
+    const terms = allTerms(lock);
+    const during = (state) =>
+      new Map([
+        [foldersTaken[0], []],
+        [drag, { ...started, activeSection: "pinned", ...state }],
+      ]);
+    const letsThrough =
+      terms.every((term) => isOutcome(false, term, during({}))) &&
+      terms.some((term) => isOutcome(true, term, during({ contextDrag: true })));
+
+    const saves =
+      all(drop, (n) => asksWithIds(n) && isIdentifier(n.callee, plannerName)).length > 0 &&
+      all(drop, (n) => n.operator === "===" && stringValue(n.right) === "reorder-pinned").length > 0 &&
+      all(drop, (n) => isMember(n, "assignments")).length > 0;
+    // The folders, or a condition on them that T3 keeps in a variable.
+    const conditions = declarators.filter(
+      ({ init }) => /^(Binary|Logical|Unary)Expression$/.test(init.type) && all(init, isFolders).length > 0,
+    );
+    const onFolders = [foldersTaken[0], ...names(conditions.map((d) => d.id))];
+    const namesFolders = (node) => all(node, (n) => isIdentifier(n) && onFolders.includes(n.name)).length;
+    const spared = (node) =>
+      all(node, (n) => n.type === "IfStatement" && sparesPinned(n.test))
+        .map((n) => namesFolders(n.test))
+        .reduce((sum, count) => sum + count, 0);
+    return letsThrough && saves && [drop, planner, collision].every((node) => namesFolders(node) === spared(node));
+  }
 }
 
 export const clientPrelude = ({ clientSource, featureFlagsSource }) =>

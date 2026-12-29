@@ -35,7 +35,7 @@ import {
   zipFacts,
   zipName,
 } from "../../scripts/t3-nightly.mjs";
-import { tempDir } from "../helpers/fake-app.mjs";
+import { createFakeApp, tempDir } from "../helpers/fake-app.mjs";
 import { runWithFakeGitHub } from "../helpers/fake-github.mjs";
 
 const OLD = "0.9.1-nightly.20300101.100";
@@ -162,6 +162,27 @@ test("a skipped feature or one that works in part is broken, even when every tes
   const partly = evaluate({ probe: { ...probe, warnings: [{ id: "usage", text: "no ranges" }] }, tests: [pass] });
   assert.equal(partly.ok, false);
   assert.equal(partly.broken[0].reason, "works only in part: no ranges");
+});
+
+test("a feature T3 does by itself is fine; a checkout from before that outcome is read too", () => {
+  const asar = createFakeApp(tempDir(), { files: { "assets/x.js": "x" } }).asar;
+  const script = fileURLToPath(new URL("../../scripts/t3-nightly.mjs", import.meta.url));
+  const patcher = new URL("../../src/patcher.mjs", import.meta.url).href;
+  const probed = (feature, build) => {
+    const checkout = tempDir();
+    fs.mkdirSync(path.join(checkout, "src/features"), { recursive: true });
+    fs.writeFileSync(path.join(checkout, "src/features/index.mjs"), `export const features = [${feature}];`);
+    fs.writeFileSync(path.join(checkout, "src/patcher.mjs"), build);
+    const out = path.join(checkout, "probe.json");
+    const log = execFileSync(process.execPath, [script, "probe", asar, checkout, out], { encoding: "utf8" });
+    return { log, verdict: evaluate({ probe: JSON.parse(fs.readFileSync(out, "utf8")), tests: [pass] }) };
+  };
+  const theirs = `{ id: "drag", title: "Drag", findTarget: () => "assets/x.js", build: () => ({ notNeeded: "T3 Code does it itself" }) }`;
+  const now = probed(theirs, `export { buildFeatures } from ${JSON.stringify(patcher)};`);
+  assert.deepEqual([now.verdict.ok, now.verdict.broken], [true, []]);
+  assert.match(now.log, /drag: not needed \(T3 Code does it itself\)/);
+  const before = probed(theirs, "export const buildFeatures = async () => ({ built: [], skipped: [] });");
+  assert.equal(before.verdict.ok, true);
 });
 
 test("failing tests alone are broken too", () => {

@@ -277,6 +277,30 @@ test("a row per feature; a feature not applied to this build is off, disabled an
   });
 });
 
+test("a feature T3 Code does by itself says so, without a switch, and its saved setting stays", async () => {
+  const built = ALL.filter((id) => id !== "pinned-drag");
+  const { plan, code } = await buildSettingsPatch(chunk(), { built, notNeeded: ["pinned-drag"] });
+  withStorage((storage) => {
+    createFeatureFlags().setEnabled("pinned-drag", false);
+    const rows = () => overviewRows(evaluatePrelude(code, CLIENT, pageStubs(plan.bindings)));
+    const rowOf = (id) => rows().find((row) => row.props["data-t3code-extras-switch"] === id);
+    assert.equal(switchOf(rowOf("pinned-drag")), null);
+    assert.match(rowOf("pinned-drag").props.status, /^T3 Code does this by itself now/);
+    switchOf(rowOf("quick-actions")).props.onCheckedChange(false);
+    assert.deepEqual(JSON.parse(storage.get("t3code-extras:features:v1")), {
+      "pinned-drag": false,
+      "quick-actions": false,
+    });
+  });
+  // Part of it not needed and part of it gone is still a feature that is missing.
+  const { plan: half, code: partly } = await buildSettingsPatch(chunk(), { built: [], notNeeded: ["update-notice"] });
+  withStorage(() => {
+    const rows = overviewRows(evaluatePrelude(partly, CLIENT, pageStubs(half.bindings)));
+    const row = rows.find((r) => r.props["data-t3code-extras-switch"] === "update-notice");
+    assert.match(row.props.status, /Not added to this T3 Code version/);
+  });
+});
+
 test("a switch reaches the features in other chunks right away, and follows changes made elsewhere", async () => {
   const { plan, code } = await buildSettingsPatch(chunk(), { built: ALL });
   // One window shared by the chunks, as in the app.

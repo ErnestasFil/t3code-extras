@@ -81,6 +81,7 @@ settings work the same, and `plan` says which one is `our own`.
   button** and **Drag pinned threads** have no other settings, so they are on Overview only.
 - A feature this T3 Code version couldn't get shows as unavailable: its switch is off and disabled, with "Not
   added to this T3 Code version". The [`status` command](../troubleshooting.md#check-the-status) says why.
+- A feature that T3 Code does by itself now has no switch: its row says so. What you had chosen stays saved.
 - T3 Code Extras has no switch of its own, so it can't hide itself.
 - A setting with many choices (**New thread provider**) is a dropdown in T3 Code's own style, with a search field.
   It follows T3 Code's light or dark theme.

@@ -1,6 +1,6 @@
 // Feature "pinned-drag": pinned threads can be dragged into another order while the sidebar is grouped into
 // project folders. T3 Code's own drag does it, as in its flat view: this only lifts its lock in folder view
-// (locate.mjs) and keeps the drag to the pinned threads (client.js).
+// (locate.mjs) and keeps the drag to the pinned threads (client.js). Not needed since T3 does it there too.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
 import { findChunkByClues } from "../assets.mjs";
@@ -17,6 +17,7 @@ const sidebarClues = {
 
 export function buildPinnedDragPatch(source, { notes } = {}) {
   const plan = planPinnedDrag(source, { notes });
+  if (plan.notNeeded) return plan;
   const prelude = clientPrelude({
     clientSource: createPinnedDrag.toString(),
     featureFlagsSource: createFeatureFlags.toString(),

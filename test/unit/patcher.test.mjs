@@ -105,6 +105,32 @@ test("each feature is told which features were built before it (skipped ones are
   assert.deepEqual(seen, ["one"]);
 });
 
+test("a feature T3 Code does by itself is not needed: not patched, no problem, and applied only once", async () => {
+  const app = createFakeApp(tempDir(), { files });
+  let seen = null;
+  const theirs = { ...fakeFeature("theirs", "TWO"), build: () => ({ notNeeded: "T3 Code does it itself" }) };
+  const last = { ...fakeFeature("last", "three"), build: (code, context) => ((seen = context), { code }) };
+  const all = [fakeFeature("one", "ONE"), theirs, last];
+  // What 0.7.12 left there: the feature skipped.
+  appStore(app.path).save({ skipped: ["theirs: locate: gone"], codeHash: "0123456789ab" });
+  const lines = [];
+  const result = await apply(app, all, { log: (line) => lines.push(line) });
+  assert.equal(result.status, "applied");
+  assert.deepEqual(result.skipped, []);
+  assert.deepEqual(
+    result.notNeeded.map((n) => [n.feature.id, n.reason]),
+    [["theirs", "T3 Code does it itself"]],
+  );
+  assert.ok(lines.includes("  theirs: not needed (T3 Code does it itself)"), lines.join("\n"));
+  assert.deepEqual([seen.built, seen.notNeeded], [["one"], ["theirs"]]);
+  assert.equal(readText(app.asar, "assets/two.js"), files["assets/two.js"], "T3's own code is untouched");
+  assert.deepEqual(inspect(app.asar).features, ["one", "last"]);
+  const { skipped, notNeeded, lastError } = appStore(app.path).load();
+  assert.deepEqual([skipped, notNeeded, lastError], [[], ["theirs (T3 Code does it itself)"], null]);
+  const auto = { ...quiet, auto: true, settle: { timeoutMs: 1000, pollMs: 1, quietMs: 0 } };
+  assert.equal((await apply(app, all, auto)).status, "current", "the regular check has nothing to do");
+});
+
 test("nothing applicable: the app is left untouched and the error is recorded", async () => {
   const app = createFakeApp(tempDir(), { files });
   const before = snapshot(app);
