@@ -37,6 +37,7 @@ const NAMES = Object.fromEntries(
     "threadCommands",
     "ProjectIcon",
     "providers",
+    "isReasoning",
     "registry",
     "IconButton",
     "vcs",
@@ -79,6 +80,7 @@ const on = (options, fn) => () =>
     if (options.settings) data.set("t3code-extras:reviews:settings:v1", JSON.stringify(options.settings));
     const asked = answerWith(options.answers);
     const { t3, stubs } = fakeT3({ ...bindings, ...options.bindings }, options);
+    if (!stubs.has("$isReasoning")) stubs.set("$isReasoning", null); // as clientPrelude writes it
     if (options.reviews) stubs.set("__t3xReviews", { internals: options.reviews });
     options.before?.(t3);
     const client = evaluatePrelude(code, CLIENT, stubs);
@@ -707,6 +709,87 @@ test(
     assert.deepEqual([t3.launched[0].modelSelection, t3.turns[0].modelSelection], [t3.model, t3.model]);
     assert.ok(t3.model.options);
     assert.deepEqual(state().models, { [KEY]: "t3" });
+  }),
+);
+
+// ---- its reasoning
+const at = (choice, id, value) => ({ ...choice, options: [{ id, value }] });
+for (const [name, options, sent] of [
+  ["the model's default sends none", { settings: { newThreadModel: WORK } }, WORK],
+  ["the settings' level", { settings: { newThreadModel: at(WORK, "effort", "max") } }, at(WORK, "effort", "max")],
+  ["a model without reasoning", { ...all, state: { models: { [KEY]: at(HOME, "effort", "max") } } }, HOME],
+  [
+    "the level used here last, as Codex' own option",
+    { state: { models: { [KEY]: at(CODEX, "reasoningEffort", "medium") } } },
+    at(CODEX, "reasoningEffort", "medium"),
+  ],
+  ["a level that is gone: the default", { settings: { newThreadModel: at(WORK, "effort", "old") } }, WORK],
+  [
+    "the repository's own model has its own, not the global one's",
+    {
+      settings: {
+        newThreadModel: at(CODEX, "reasoningEffort", "max"),
+        projects: { "acme/shop": { model: WORK, seenAt: Date.now() } },
+      },
+    },
+    WORK,
+  ],
+  [
+    "T3's levels aren't in this build: none",
+    { settings: { newThreadModel: at(WORK, "effort", "max") }, bindings: { isReasoning: null } },
+    WORK,
+  ],
+])
+  test(
+    `the reasoning: ${name}`,
+    on(options, async ({ it, t3, open }) => {
+      await open("SHOP-1", "implement");
+      await it.create();
+      t3.setup(setupDone);
+      await tick(5);
+      assert.deepEqual([t3.launched[0].modelSelection, t3.turns[0].modelSelection], [sent, sent]);
+    }),
+  );
+
+test(
+  "the Reasoning field: only for a chosen model that has it; another model keeps the level if it can",
+  on({}, async ({ it, t3, open, state }) => {
+    const names = () =>
+      elements(it.Form())
+        .filter((e) => e.props?.options && e.props.label)
+        .map((e) => e.props.label);
+    await open("SHOP-1");
+    assert.deepEqual(names(), ["Project", "From", "Provider", "When ready, send"], "not for T3's default");
+    const pick = (group) => field(it).onChange(field(it).options.find((o) => o.group === group).items[0].value);
+    pick("Claude Home"); // has no reasoning
+    assert.equal(names().includes("Reasoning"), false);
+    pick("Claude Work");
+    assert.deepEqual(
+      field(it, "Reasoning").options.map((o) => o.label),
+      ["Default (High)", "Medium", "High", "Max"],
+      "T3's names, without what it only writes into the prompt",
+    );
+    field(it, "Reasoning").onChange("max");
+    pick("Codex");
+    assert.deepEqual(it.getUi().model, at(CODEX, "reasoningEffort", "max"));
+    // Gone while the dialog is open: shown as such, and Create goes on with the default.
+    t3.providers = PROVIDERS.map((p) => ({
+      ...p,
+      models: p.models.map((m) => ({
+        ...m,
+        capabilities: {
+          optionDescriptors: m.capabilities?.optionDescriptors.map((d) => ({
+            ...d,
+            options: d.options.filter(({ id }) => id !== "max"),
+          })),
+        },
+      })),
+    }));
+    const { value, invalid, title } = field(it, "Reasoning");
+    assert.deepEqual([value, invalid, title], ["max", true, "Unavailable: Default (High) is used"]);
+    await it.create();
+    assert.deepEqual(t3.launched[0].modelSelection, CODEX);
+    assert.deepEqual(state().models, { [KEY]: at(CODEX, "reasoningEffort", "max") });
   }),
 );
 

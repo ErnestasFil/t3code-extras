@@ -935,28 +935,38 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
 
   // ---------------------------------------------------------------- the new thread's provider
   // Labs' "New thread provider": the repository's own (settings.projects[repo].model: { instanceId,
-  // model }, or "t3" for T3's default), else the global one (settings.newThreadModel, null for T3's
+  // model, options }, or "t3" for T3's default), else the global one (settings.newThreadModel, null for T3's
   // default). A draft made from a row gets it through T3's draft store, as T3's model picker sets
   // it. Checked against T3's provider instances of the project's environment (providersOf): a
   // choice whose instance or model is gone, or an instance that is off, is passed over silently
   // (the repository's -> the global one -> T3's default).
-  function providersOf(environmentId) {
-    let list = null;
-    try {
-      list = bindings().providersOf?.(environmentId) ?? null;
-    } catch {
-      list = null;
-    }
-    return Array.isArray(list) ? list : [];
+  function providersOf(environmentIds) {
+    const { providersOf: read, isReasoning } = bindings();
+    const instances = environmentIds.flatMap((environmentId) => {
+      try {
+        return read?.(environmentId) ?? [];
+      } catch {
+        return [];
+      }
+    });
+    return choices.list(instances, isReasoning);
   }
   // For Labs: T3's provider instances of the environments of T3's projects, first seen first.
-  // [{ instanceId, name, available, models: [{ slug, name }] }]
+  // [{ instanceId, name, available, models: [{ slug, name, reasoning }] }]
   function providerChoices() {
     const environments = latest.projects.map((p) => p?.environmentId).filter((e) => typeof e === "string");
-    return choices.list([...new Set(environments)].flatMap(providersOf));
+    return providersOf([...new Set(environments)]);
   }
-  const chosenModel = (environmentId, repo) =>
-    choices.fromSettings(settings, repo, choices.list(providersOf(environmentId)));
+  const chosenModel = (environmentId, repo) => choices.fromSettings(settings, repo, providersOf([environmentId]));
+  // The selection with what T3 has in the draft for the same account (its fast mode, say), except for the
+  // reasoning: T3 fills in the one used last, and the choice's own or the model's default is meant.
+  function withDraftOptions(selection, draft, environmentId) {
+    const inDraft = draft?.modelSelectionByProvider?.[selection.instanceId]?.options;
+    const reasoning = choices.reasoningId(selection, providersOf([environmentId]));
+    const kept = (Array.isArray(inDraft) ? inDraft : []).filter(({ id }) => id !== reasoning);
+    const options = [...kept, ...(selection.options ?? [])];
+    return options.length ? { ...selection, options } : selection;
+  }
   // True when the draft got the chosen provider; false leaves T3's default (or the user's pick).
   function applyModel(environmentId, draftId, repo) {
     if (!draftId) return false;
@@ -967,8 +977,12 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       if (typeof state?.setModelSelection !== "function") return false;
       // T3 reuses the project's unsent draft. If the user picked a model in it themselves (T3's
       // own new-thread code never marks the choice explicit), theirs is kept.
-      if (state.getComposerDraft?.(draftId)?.modelSelectionExplicit === true) return false;
-      state.setModelSelection(draftId, selection, { explicit: true });
+      const draft = state.getComposerDraft?.(draftId);
+      if (draft?.modelSelectionExplicit === true) return false;
+      state.setModelSelection(draftId, withDraftOptions(selection, draft, environmentId), {
+        explicit: true,
+        replaceOptions: true,
+      });
       return true;
     } catch (error) {
       console.warn("[t3code-extras reviews] could not set the new thread's provider", error);

@@ -530,23 +530,45 @@ export async function selfTestReviewOptions(patchedSource, plan) {
       // instance). A saved choice that is gone shows as unavailable. Nothing is left on globalThis.
       const hadProviders = Object.hasOwn(globalThis, "__t3xReviewProviders");
       const savedProviders = globalThis.__t3xReviewProviders;
+      const madeUp = (instanceId, name, ...models) => ({ instanceId, name, available: true, models });
+      const reasoning = (id, other, label) => ({
+        id,
+        levels: [
+          { id: "medium", label: "Medium" },
+          { id: "high", label: "High" },
+          { id: other, label },
+        ],
+        byDefault: "medium",
+      });
       try {
         globalThis.__t3xReviewProviders = () => [
-          { instanceId: "codex", name: "Codex", available: true, models: [{ slug: "gpt-5", name: "GPT-5" }] },
-          { instanceId: "claude-work", name: "Claude Work", available: true, models: [{ slug: "opus", name: "Opus" }] },
+          madeUp("codex", "Codex", {
+            slug: "gpt-5",
+            name: "GPT-5",
+            reasoning: reasoning("reasoningEffort", "low", "Low"),
+          }),
+          madeUp("claude-work", "Claude Work", {
+            slug: "opus",
+            name: "Opus",
+            reasoning: reasoning("effort", "max", "Max"),
+          }),
+          madeUp("other", "Other", { slug: "plain", name: "Plain" }),
         ];
         // The dropdown (picker.js): T3-looking, with a search field; its options are the choices.
-        const globalPicker = () => optionRows().newThreadModel.row.props.control;
-        const repoPicker = (i = 0) => fieldsOf(repoRows()[i]).provider;
+        const pickersIn = (node) => elements(node).filter((e) => e.type?.name === "Picker");
+        const globalPicker = (i = 0) => pickersIn(optionRows().newThreadModel.row.props.control)[i];
+        const repoPicker = (row = 0, i = 0) => pickersIn(fieldsOf(repoRows()[row]).provider)[i];
+        const [globalLevel, repoLevel] = [() => globalPicker(1), (row = 0) => repoPicker(row, 1)];
         const labels = (picker) => picker.props.options.map((o) => o.group ?? o.label);
         const valueOf = (picker, group, i = 0) => picker.props.options.find((o) => o.group === group).items[i].value;
         let picker = globalPicker();
         assert.equal(picker.type.name, "Picker", "the searchable dropdown, not a native select");
         assert.equal(picker.props.value, "", "T3 default");
         assert.equal(picker.props.label, "New thread provider");
-        assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work"]);
+        assert.deepEqual(labels(picker), ["T3 default", "Codex", "Claude Work", "Other"]);
         assert.equal(picker.props.options[2].items[0].display, "Claude Work · Opus");
-        assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work"]);
+        assert.deepEqual(labels(repoPicker()), ["Default (T3 default)", "T3 default", "Codex", "Claude Work", "Other"]);
+        assert.deepEqual([globalLevel(), repoLevel()], [undefined, undefined], "no reasoning of T3's default");
         assert.equal(repoPicker().props.title, "Default (T3 default)", "the whole name, as a tooltip");
         // Open, with a search: only what matches (instance or model name, any case) is listed.
         const openRows = (p, query) =>
@@ -554,7 +576,7 @@ export async function selfTestReviewOptions(patchedSource, plan) {
             (e) => e.props.role === "option",
           );
         const shown = (p, query) => openRows(p, query).map((e) => textOf(e));
-        assert.deepEqual(shown(picker, ""), ["T3 default", "GPT-5", "Opus"], "T3 default, then every model");
+        assert.deepEqual(shown(picker, ""), ["T3 default", "GPT-5", "Opus", "Plain"], "T3 default, then every model");
         assert.deepEqual(shown(picker, "OPUS"), ["Opus"]);
         assert.deepEqual(shown(picker, "codex"), ["GPT-5"]);
         assert.deepEqual(shown(picker, "claude op"), ["Opus"]);
@@ -569,12 +591,48 @@ export async function selfTestReviewOptions(patchedSource, plan) {
           elements(render(p.type(p.props))).find((e) => e.props.className === "t3x-pk-keep")?.props.children;
         assert.equal(keptOn(repoPicker()), " · Opus)");
         assert.equal(keptOn(globalPicker()), " · Opus");
+        // Its reasoning, by T3's names: the model's default saves nothing.
+        assert.deepEqual(labels(globalLevel()), ["Default (Medium)", "Medium", "High", "Max"]);
+        assert.deepEqual([globalLevel().props.value, repoLevel()], ["", undefined], "a follower has none of its own");
+        const claude = { instanceId: "claude-work", model: "opus" };
+        globalLevel().props.onChange("high");
+        assert.deepEqual(prefsNow().newThreadModel, { ...claude, options: [{ id: "effort", value: "high" }] });
+        assert.equal(repoPicker().props.title, "Default (Claude Work · Opus · High)", "which a follower uses too");
+        // Another model keeps the level if it has it.
+        globalPicker().props.onChange(valueOf(picker, "Codex"));
+        assert.deepEqual(prefsNow().newThreadModel.options, [{ id: "reasoningEffort", value: "high" }]);
+        globalLevel().props.onChange("low");
+        globalPicker().props.onChange(valueOf(picker, "Claude Work"));
+        assert.deepEqual(prefsNow().newThreadModel, claude, "it has no Low: its default");
+        globalPicker().props.onChange(valueOf(picker, "Other"));
+        assert.equal(globalLevel(), undefined, "a model without reasoning");
+        // A saved level that is gone is said, not hidden.
+        globalPicker().props.onChange(valueOf(picker, "Claude Work"));
+        globalLevel().props.onChange("max");
+        const before = globalThis.__t3xReviewProviders;
+        globalThis.__t3xReviewProviders = () => [
+          madeUp("claude-work", "Claude Work", {
+            slug: "opus",
+            name: "Opus",
+            reasoning: reasoning("effort", "x", "X"),
+          }),
+        ];
+        assert.deepEqual([globalLevel().props.value, globalLevel().props.invalid], ["max", true]);
+        assert.match(optionRows().newThreadModel.row.props.description, /Reasoning unavailable: Default \(Medium\) is/);
+        globalLevel().props.onChange("");
+        globalThis.__t3xReviewProviders = before;
+        assert.deepEqual(prefsNow().newThreadModel, claude);
         // One repository with its own: an instance, or T3's default.
         const codex = valueOf(repoPicker(), "Codex");
         repoPicker().props.onChange(codex);
         assert.deepEqual(prefsNow().projects["acme/storefront"].model, { instanceId: "codex", model: "gpt-5" });
         assert.equal(repoPicker().props["data-t3code-extras-review-provider"], "chosen");
         assert.equal(repoPicker().props.title, "Codex · GPT-5");
+        repoLevel().props.onChange("low");
+        assert.deepEqual(prefsNow().projects["acme/storefront"].model.options, [
+          { id: "reasoningEffort", value: "low" },
+        ]);
+        assert.deepEqual([globalLevel().props.value, repoLevel(1)], ["", undefined], "only this repository's");
         assert.equal(repoPicker(1).props.value, "", "the other repository still follows the global one");
         repoPicker().props.onChange("t3");
         assert.equal(prefsNow().projects["acme/storefront"].model, "t3");

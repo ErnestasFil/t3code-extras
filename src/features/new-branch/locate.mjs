@@ -38,9 +38,11 @@ import { CLIENT_ASSETS } from "../assets.mjs";
 import { agree, callsOf, hasMost, only, propsOf } from "../lookups.mjs";
 import {
   CLIENT as REVIEWS,
+  exportsOf,
   importEdits,
   importsOf,
   planPrepareMutation,
+  planReasoningTest,
   planReviewReminders,
   planReviewService,
   planSetupWatch,
@@ -173,14 +175,6 @@ function planDefaults(source, found, moduleNames) {
 }
 
 // ---------------------------------------------------------------- T3's parts in other chunks
-// Module-level names of `ast` -> what the module exports them as.
-function exportsOf(ast) {
-  const names = new Map();
-  for (const node of ast.body)
-    if (node.type === "ExportNamedDeclaration" && !node.source)
-      for (const spec of node.specifiers) names.set(spec.local.name, spec.exported.name ?? spec.exported.value);
-  return names;
-}
 const exported = (names, local, from, what) =>
   names.has(local) ? { name: names.get(local), from } : fail(`${what} is not exported`);
 
@@ -343,8 +337,17 @@ export function planNewBranch(source, { archive, notes } = {}) {
       `T3's setup progress can't be followed (${error.message}): the thread isn't locked while its setup runs, and a quick action is offered instead of sent`,
     );
   }
+  let isReasoning = null;
   if (!providers)
     warnings.push("T3's provider list was not found: threads get T3's default model, which the dialog shows");
+  else
+    try {
+      const reasoning = planReasoningTest(archive, source, notes, "__t3xNbIsReasoning");
+      edits.push(...reasoning.edits);
+      isReasoning = reasoning.isReasoning;
+    } catch (error) {
+      warnings.push(`T3's reasoning levels can't be read (${error.message}): threads get the model's default`);
+    }
   if (!threadCommands)
     warnings.push("T3's thread commands were not found: no quick action can be sent after the setup");
   return {
@@ -364,6 +367,7 @@ export function planNewBranch(source, { archive, notes } = {}) {
       threadCommands,
       ProjectIcon,
       providers,
+      isReasoning,
       registry,
       IconButton: button.IconButton,
       defaults,
@@ -401,6 +405,7 @@ export function clientPrelude(b, sources, config) {
     getter("atomRegistry", b.registry),
     // T3's provider instances of an environment, with their models.
     getter("providersOf", b.providers),
+    getter("isReasoning", b.isReasoning),
     getter("applyDefaults", b.defaults.apply),
     getter("projectSettings", b.defaults.settings),
     getter(

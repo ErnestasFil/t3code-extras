@@ -1353,9 +1353,37 @@ export function createSettingsClient(
             : "chosen",
       onChange: (picked) => {
         if (picked === "" || picked === "t3") return onPick(picked);
-        onPick(choices.fromValue(picked) ?? "");
+        onPick(choices.fromValue(picked, state.saved, state.providers) ?? "");
       },
     });
+  }
+  // The reasoning of the choice next to it; nothing where there is none to choose.
+  function ReasoningSelect({ state: { saved, providers }, label, onPick }) {
+    const { jsx, jsxs } = bindings();
+    const reasoning = choices.reasoning(saved, providers);
+    if (!reasoning) return null;
+    const { value, options, missing } = reasoning;
+    return jsxs("span", {
+      className: "t3x-x-reasoning",
+      children: [
+        jsx("span", { className: "t3x-x-label", children: "Reasoning" }, "label"),
+        dropdown({
+          value,
+          options,
+          label,
+          search: false,
+          minWidth: 180,
+          invalid: missing,
+          "data-t3code-extras-review-reasoning": missing ? "unavailable" : value === "" ? "default" : "chosen",
+          onChange: (level) => onPick(choices.withLevel(saved, level, providers)),
+        }),
+      ],
+    });
+  }
+  // What is said when a saved level is gone, or null.
+  function reasoningNote({ saved, providers }) {
+    const reasoning = choices.reasoning(saved, providers);
+    return reasoning?.missing ? `Reasoning unavailable: ${reasoning.text} is used` : null;
   }
   function ProviderSelect({ prefs }) {
     return providerSelect({
@@ -1373,7 +1401,9 @@ export function createSettingsClient(
     // The trigger has the same width in every row and cuts a long instance name (never the model):
     // the tooltip has all of it.
     const own = state.saved && choices.nameOf(state.saved, state.providers);
-    const shown = state.value === "" ? defaultText : (own ?? T3_DEFAULT);
+    const reasoning = choices.reasoning(saved, providers);
+    const level = reasoning?.value && !reasoning.missing ? ` · ${reasoning.text}` : "";
+    const shown = state.value === "" ? `Default (${text}${level})` : (own ?? T3_DEFAULT);
     return providerSelect({
       state,
       first: [
@@ -1462,8 +1492,22 @@ export function createSettingsClient(
           field(
             "provider",
             "New thread provider",
-            jsx(RepoProviderSelect, { prefs, repo: key }),
-            provider.missing ? `Unavailable: ${provider.text} is used` : null,
+            jsxs("span", {
+              className: "t3x-x-choice",
+              children: [
+                jsx(RepoProviderSelect, { prefs, repo: key }, "provider"),
+                jsx(
+                  ReasoningSelect,
+                  {
+                    state: provider,
+                    label: `Reasoning for ${p.repo}`,
+                    onPick: (model) => reviewSettings.setProject(key, { model }),
+                  },
+                  "reasoning",
+                ),
+              ],
+            }),
+            provider.missing ? `Unavailable: ${provider.text} is used` : reasoningNote(provider),
           ),
         ],
       }),
@@ -1700,8 +1744,23 @@ export function createSettingsClient(
               title: "New thread provider",
               description: global.missing
                 ? "The provider or model chosen here is gone or off, so a new thread gets T3's default. Pick another one."
-                : "The provider and model of a thread made from a Reviews or My PRs row, for every repository set to Default. T3 default: what T3 picks for any new thread.",
-              control: jsx(ProviderSelect, { prefs }),
+                : (reasoningNote(global) ??
+                  "The provider and model of a thread made from a Reviews or My PRs row, for every repository set to Default. T3 default: what T3 picks for any new thread."),
+              control: jsxs("span", {
+                className: "t3x-x-choice t3x-x-choice-end",
+                children: [
+                  jsx(ProviderSelect, { prefs }, "provider"),
+                  jsx(
+                    ReasoningSelect,
+                    {
+                      state: global,
+                      label: "Reasoning for new threads",
+                      onPick: (model) => reviewSettings.set({ newThreadModel: model }),
+                    },
+                    "reasoning",
+                  ),
+                ],
+              }),
               "data-t3code-extras-review-option": "newThreadModel",
             },
             "newThreadModel",
@@ -2328,18 +2387,25 @@ export function createSettingsClient(
 .t3x-x-field{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .t3x-x-label{color:var(--muted-foreground)}
 .t3x-x-provider .t3x-pk-trigger,select.t3x-x-provider{max-width:18rem}
+.t3x-x-choice{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;min-width:0}
+.t3x-x-choice-end{flex-direction:column;align-items:flex-end}
+.t3x-x-reasoning{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:12.5px}
+.t3x-x-reasoning .t3x-pk-trigger{min-width:7rem;max-width:12rem}
 .t3x-x-sel{background:var(--secondary);color:inherit;border:1px solid var(--border);border-radius:6px;padding:3px 8px;font:inherit;font-size:12px}
 .t3x-x-sel:disabled{opacity:.5}
 .t3x-x-time{font-family:var(--font-mono);font-variant-numeric:tabular-nums;color:var(--foreground)}
 .t3x-x-fields-off .t3x-x-field:not(:last-child){opacity:.5}
 .t3x-x-off .t3x-x-repo{opacity:.6}
-.t3x-x-cols .t3x-x-field{flex:0 0 auto;max-width:100%}
+.t3x-x-cols{align-items:flex-start}
+.t3x-x-cols .t3x-x-field{flex:0 0 auto;max-width:100%;min-height:28px}
 .t3x-x-cols .t3x-x-col-interval{width:13rem;flex-wrap:wrap}
 .t3x-x-cols .t3x-x-col-interval .t3x-rr-min{flex-wrap:wrap}
 .t3x-x-cols .t3x-x-col-mine{width:5.5rem}
-.t3x-x-cols .t3x-x-col-provider{flex:1 1 26rem;flex-wrap:wrap;min-width:0}
+.t3x-x-cols .t3x-x-col-provider{flex:1 1 26rem;flex-wrap:wrap;align-items:flex-start;min-width:0}
+.t3x-x-cols .t3x-x-col-provider>.t3x-x-label{line-height:28px}
+.t3x-x-cols .t3x-x-choice{flex:1 1 17rem}
 .t3x-x-cols .t3x-x-col-provider .t3x-x-provider{display:flex;flex:1 1 17rem;min-width:0;max-width:22rem}
-.t3x-x-cols .t3x-x-col-provider .t3x-pk-trigger{width:100%;min-width:0;max-width:none}
+.t3x-x-cols .t3x-x-provider .t3x-pk-trigger{width:100%;min-width:0;max-width:none}
 .t3x-x-fields-off .t3x-x-col-provider>.t3x-x-label{opacity:.5}
 .t3x-x-btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;background:var(--secondary);color:var(--foreground);border:1px solid var(--border);border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
 .t3x-x-btn:hover:not(:disabled){background:color-mix(in srgb,var(--foreground) 8%,var(--secondary))}

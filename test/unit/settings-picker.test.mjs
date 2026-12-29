@@ -430,6 +430,35 @@ test("keys typed while an input method composes text are left to it", () => {
   assert.equal(textOf(p.highlighted()), before);
 });
 
+test("a provider with a level named Default has no second one; without a default level the first entry has no name", () => {
+  const model = (slug, option) => ({
+    slug,
+    capabilities: { optionDescriptors: [{ id: slug, type: "select", ...option }] },
+  });
+  const levels = ["low", "high"].map((id) => ({ id, label: id.toUpperCase() }));
+  const providers = choices.list(
+    [
+      {
+        instanceId: "x",
+        models: [
+          model("own", { options: [{ id: "own:default", label: "Default" }, ...levels], currentValue: "own:default" }),
+          model("unnamed", { options: levels }),
+          model("one", { options: [levels[0]] }),
+          model("odd", { options: 5 }),
+        ],
+      },
+    ],
+    () => true,
+  );
+  const labels = (slug) => choices.reasoning({ instanceId: "x", model: slug }, providers)?.options.map((o) => o.label);
+  assert.deepEqual(["own", "unnamed", "one", "odd"].map(labels), [
+    ["Default", "LOW", "HIGH"],
+    ["Default", "LOW", "HIGH"],
+    undefined,
+    undefined,
+  ]);
+});
+
 test("New thread provider: every choice keeps its model, in the list, as the default and when it is gone", async () => {
   const { createSettingsClient } = await import("../../src/features/settings/client.js");
   const client = createSettingsClient(

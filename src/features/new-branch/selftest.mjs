@@ -8,7 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { evaluatePrelude } from "../emitted-code.mjs";
-import { elements, fakeMainProcess, fakeReact, textOf, withPage } from "../review-reminders/selftest.mjs";
+import {
+  elements,
+  fakeMainProcess,
+  fakeReact,
+  isMadeUpReasoning,
+  madeUpReasoning,
+  textOf,
+  withPage,
+} from "../review-reminders/selftest.mjs";
 import { CLIENT, LAUNCH_TAG, ROUTE, SERVICE } from "./locate.mjs";
 
 const ORIGIN = "t3code://app";
@@ -21,8 +29,16 @@ export const PROJECT = {
   repositoryIdentity: { canonicalKey: "github.com/acme/shop", displayName: "acme/shop" },
 };
 export const PROVIDERS = [
-  { instanceId: "codex", displayName: "Codex", models: [{ slug: "gpt-5", name: "GPT-5" }] },
-  { instanceId: "claude-work", displayName: "Claude Work", models: [{ slug: "opus", name: "Opus" }] },
+  {
+    instanceId: "codex",
+    displayName: "Codex",
+    models: [{ slug: "gpt-5", name: "GPT-5", capabilities: madeUpReasoning("reasoningEffort") }],
+  },
+  {
+    instanceId: "claude-work",
+    displayName: "Claude Work",
+    models: [{ slug: "opus", name: "Opus", capabilities: madeUpReasoning("effort") }],
+  },
   { instanceId: "claude-home", displayName: "Claude Home", models: [{ slug: "opus", name: "Opus" }] },
 ];
 export const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -215,6 +231,7 @@ export function fakeT3(b, { threads = [], projects = [PROJECT] } = {}) {
         }),
     ],
     ...(b.providers ? [[b.providers, (id) => (id === "local" ? t3.providers : undefined)]] : []),
+    ...(b.isReasoning ? [[b.isReasoning, isMadeUpReasoning]] : []),
     [b.launch.factory, (_registry, { tag }) => tag],
     [b.launch.registry, {}],
     [b.launch.tags, {}],
@@ -309,6 +326,13 @@ export async function selfTestNewBranch(code, plan) {
       report.push("provider: T3's default only (T3's provider list not found)");
     }
     const chosen = plan.bindings.providers ? { instanceId: "claude-work", model: "opus" } : t3.model;
+    const reasoning = elements(it.Form()).find((e) => e.props?.label === "Reasoning");
+    assert.equal(Boolean(reasoning), Boolean(plan.bindings.isReasoning), "self-test: a level can be chosen");
+    if (reasoning) {
+      reasoning.props.onChange("max");
+      chosen.options = [{ id: "effort", value: "max" }];
+      report.push("reasoning: the level the dialog shows");
+    }
     const form = textOf(it.Form());
     for (const text of ["New branch", "Project", "Branch or issue", "From", "Provider", "When ready, send", "Create"])
       assert.ok(form.includes(text), `self-test: the dialog has "${text}"`);

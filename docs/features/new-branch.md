@@ -7,7 +7,7 @@ one of your quick actions sent once everything is set up. T3 Code's own new-thre
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/new-branch-dark.png">
-  <img src="../images/new-branch-light.png" width="846" alt="The sidebar with three buttons next to Search, the middle one for a new branch, and the New branch dialog with a project, the branch SHOP-214, the base development, the provider Claude Work · Opus 5 and the quick action Implement issue">
+  <img src="../images/new-branch-light.png" width="846" alt="The sidebar with three buttons next to Search, the middle one for a new branch, and the New branch dialog with a project, the branch SHOP-214, the base development, the provider Claude Work · Opus 5 with Medium reasoning and the quick action Implement issue">
 </picture>
 
 _T3 Code's own page with made-up data: the button, and the dialog it opens._
@@ -27,6 +27,7 @@ Click the button between T3 Code's filter and new-thread buttons, next to **Sear
 | Branch or issue  | The branch, exactly as you type it. A pasted Linear issue link becomes its issue code: `https://linear.app/acme/issue/SHOP-214/round-the-totals` turns into `SHOP-214`. Names git won't take say why. |
 | From             | The branch on the remote to start from. Starts with `baseBranch` of the project's `worky.json`, else the remote's default branch.                                                                     |
 | Provider         | The account and model the thread works with. See [below](#the-provider).                                                                                                                              |
+| Reasoning        | How much the model thinks. Only there when the chosen model has levels. See [below](#the-provider).                                                                                                   |
 | When ready, send | **Nothing**, or one of the project's [quick actions](quick-actions.md). Remembered per project.                                                                                                       |
 
 Enter creates, Esc closes. What you typed is still there when you open the dialog again.
@@ -45,7 +46,12 @@ field starts with the first of these that can be used now:
 Your saved **New thread provider** also counts while Review reminders is switched off. What you used is remembered per
 project once the thread is made. From then on it comes before the settings; pick **T3 default** to follow T3 Code.
 
-The thread and the quick action both get exactly the provider you saw. If it can't be used any more when you press
+**Reasoning** has the levels T3 Code lists for the chosen model, and works as in the
+[Reviews settings](review-reminders.md#reasoning): **Default (High)** is the model's own default, and another model
+keeps the level if it has it. It starts with the level of the choice the field starts with, and is remembered with the
+provider. With **T3 default** there is no Reasoning field.
+
+The thread and the quick action both get exactly the provider and reasoning you saw. If it can't be used any more when you press
 Create, the dialog says so and nothing is made. A thread that exists already keeps its own provider.
 
 ## What Create does
@@ -55,7 +61,7 @@ Create, the dialog says so and nothing is made. A thread that exists already kee
    branch's name.
 3. T3 Code runs the project's setup script. The message field is locked until it is done, as for
    [review threads](review-reminders.md). **Use now** unlocks it earlier.
-4. The quick action is sent, once, with the provider the dialog showed.
+4. The quick action is sent, once, with the provider and reasoning the dialog showed.
 
 If the branch exists already, here or on the remote, the dialog says so before you press Create:
 
@@ -83,8 +89,9 @@ Nothing is ever overwritten, moved, deleted or pushed.
 - It works for projects on this Mac, not for projects on another machine.
 - If making the thread fails after an existing branch got its worktree, that worktree stays. The next try uses it.
 - There is no keyboard shortcut.
-- Reasoning and other options of a model can't be chosen here. They are T3 Code's own defaults.
-- If T3 Code's list of providers can't be found in a build, the field has only T3 Code's default.
+- Other options of a model, such as fast mode, can't be chosen here. They are T3 Code's own defaults.
+- If T3 Code's list of providers can't be found in a build, the field has only T3 Code's default. If only the
+  reasoning levels can't be found, there is no Reasoning field and the model's default is used.
 - If a T3 Code build changes its sidebar or dialogs too much, this feature is skipped and the sidebar is T3 Code's own.
   If only the setup's progress can't be found, the thread isn't locked and the quick action is offered instead of
   sent. See [Troubleshooting](../troubleshooting.md).
@@ -93,7 +100,7 @@ Nothing is ever overwritten, moved, deleted or pushed.
 
 `git fetch` from the project's own remote, with your own git login, is the only network request: when the dialog opens
 (at most once a minute per project) and when you press Create. It updates what git knows about the remote and no
-branch of yours. The project used last, the quick action and the provider used per project, and quick actions that are still waiting
+branch of yours. The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting
 are kept in T3 Code's own settings storage on this Mac. See
 [How it works, safety and privacy](../how-it-works.md).
 
