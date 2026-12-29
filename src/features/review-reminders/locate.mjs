@@ -42,6 +42,8 @@
 //               in T3's function that gives a new draft its default model (the one calling
 //               X.getState().setModelSelection(e, c, { replaceOptions: true }) with `{ providers: a }`).
 //               With it a new thread from a row can get the provider chosen in Labs.
+//   isReasoning (optional) T3's test of a model's option for being its reasoning (planReasoningTest). With it a
+//               reasoning level can be chosen next to that provider; it knows the option's id per provider.
 //   live        (optional) the component's own return at the end of its body: the threads are handed to
 //               the client right before it, on every render of the sidebar. The section's element is
 //               inside parts T3's compiler keeps, so its props alone would show a thread's old state.
@@ -72,8 +74,10 @@ import {
   isShadowed,
   jsxCall,
   moduleBindings,
+  moduleFunctions,
   parseModule,
   propertyKey,
+  returnedValue,
   stringValue,
   walk,
 } from "../../ast.mjs";
@@ -254,11 +258,13 @@ export function planReviewReminders(source, { notes } = {}) {
       if (arg?.type === "CallExpression") arg = arg.arguments[0];
       if (getProperty(arg, "title") && getProperty(arg, "type")) toastAdds.add(callee.object.name);
     }
-    // T3's default model for a new draft: X.getState().setModelSelection(e, c, { replaceOptions: true })
+    // T3's default model for a new draft: X.getState().setModelSelection(e, c, { replaceOptions: true }),
+    // without the `explicit` of a pick (the one of our own client, when this chunk has it already).
     if (
       isMember(callee, "setModelSelection") &&
       node.arguments.length === 3 &&
-      getProperty(node.arguments[2], "replaceOptions")
+      getProperty(node.arguments[2], "replaceOptions") &&
+      !getProperty(node.arguments[2], "explicit")
     ) {
       const fn = ancestors.findLast(isFunction);
       if (fn) modelDefaults.push({ fn, ancestors: [...ancestors] });
@@ -540,6 +546,7 @@ export function clientPrelude(
     getter("threadCommands", bindings.threadCommands),
     // T3's provider instances of an environment (with their models): Labs' "New thread provider".
     getter("providersOf", bindings.providers),
+    getter("isReasoning", bindings.isReasoning),
     // T3's status of a thread, as its sidebar rows show it.
     getter("threadStatus", bindings.threadStatus),
     // T3's atom registry and terminal atoms: when a new thread's setup script is done.
@@ -837,6 +844,68 @@ export function planSetupWatch(archive, mainSource, names = SETUP_NAMES) {
   const [specs] = found.values();
   const edits = importEdits(parseModule(mainSource), names, specs);
   return { edits, setupWatch: { ...names } };
+}
+
+// T3's test of a model's option for being its reasoning, F of
+//   function F(option) { return option.type === "select" && G(option) }
+// where G takes the options with the role "reasoning" and the ones T3 knows by id. T3's shortcut for the
+// reasoning finds a model's option with it: `x.selectDescriptors.find(F)`. Imported into `mainSource`.
+// Returns { edits, isReasoning }. Throws "locate: ..." otherwise.
+export function planReasoningTest(archive, mainSource, notes, name = "__t3xRrIsReasoning") {
+  const byRole = [];
+  const byUse = [];
+  const exports = new Map(); // "name from" -> export
+  const chunks = archive.findScripts(CLIENT_ASSETS, (source) =>
+    /role===[`"]reasoning[`"]|\.selectDescriptors\.find\(/.test(source),
+  );
+  for (const from of chunks) {
+    const ast = parseModule(archive.readText(from));
+    const names = exportsOf(ast);
+    const keyOf = (local) => {
+      const key = `${local} from ${from}`;
+      if (names.has(local)) exports.set(key, { name: names.get(local), from });
+      return key;
+    };
+    const functions = moduleFunctions(ast).map(({ name: local, fn }) => ({ local, returned: returnedValue(fn) }));
+    const tests = functions.filter(({ returned }) => {
+      let found = false;
+      if (returned?.type === "LogicalExpression" && returned.operator === "||")
+        walk.simple(returned.left, {
+          BinaryExpression({ left, right }) {
+            found ||= isMember(left, "role") && stringValue(right) === "reasoning";
+          },
+        });
+      return found;
+    });
+    for (const { local, returned } of functions)
+      if (
+        returned?.type === "LogicalExpression" &&
+        returned.operator === "&&" &&
+        returned.right.type === "CallExpression" &&
+        tests.some((test) => isIdentifier(returned.right.callee, test.local))
+      )
+        byRole.push(keyOf(local));
+    walk.simple(ast, {
+      CallExpression({ callee, arguments: [test] }) {
+        if (!isMember(callee, "find") || !isMember(callee.object, "selectDescriptors")) return;
+        if (functions.some(({ local }) => isIdentifier(test, local))) byUse.push(keyOf(test.name));
+      },
+    });
+  }
+  const what = "T3's test for a reasoning option";
+  const found = agree(what, { 'the role "reasoning"': byRole, "its shortcut for the reasoning": byUse }, notes);
+  if (!exports.has(found)) fail(`${what} is not exported`);
+  const edits = importEdits(parseModule(mainSource), { test: name }, { test: exports.get(found) });
+  return { edits, isReasoning: name };
+}
+
+// What a module exports: local name -> exported name.
+export function exportsOf(ast) {
+  const names = new Map();
+  for (const node of ast.body)
+    if (node.type === "ExportNamedDeclaration" && !node.source)
+      for (const spec of node.specifiers) names.set(spec.local.name, spec.exported.name ?? spec.exported.value);
+  return names;
 }
 
 // A module's named imports: local name -> { name, from }.

@@ -24,8 +24,8 @@ export function createReviewSettings() {
     others: true, // projects without a worky.json review time are included (each can be switched)
     // A repository's own settings, keyed "<owner/name>" (shared by every T3 project of it, worktree
     // projects included): { enabled?, intervalMinutes?, mine?, model?, seenAt }. `model`: the
-    // provider of a thread made from one of its rows, { instanceId, model } or "t3" for T3's default
-    // (missing: the global newThreadModel below). Missing keys follow the
+    // provider of a thread made from one of its rows, as newThreadModel below, or "t3" for T3's default
+    // (missing: newThreadModel). Missing keys follow the
     // defaults above; a repository not seen for 30 days loses its entry. Entries saved per project
     // ("<owner/name>|<root>", before) become the repository's: the newest wins.
     projects: {},
@@ -33,8 +33,8 @@ export function createReviewSettings() {
     // Worky's format, or null to use Worky's VS Code settings (or the default).
     hours: null,
     // The provider of a thread made from a row: { instanceId, model } of one of T3's provider
-    // instances, or null for T3's default (the sidebar checks it still exists). A repository's own
-    // `model` comes first.
+    // instances, with `options: [{ id, value }]` for a reasoning level (none: the model's default), or
+    // null for T3's default (the sidebar checks it still exists). A repository's own `model` comes first.
     newThreadModel: null,
   };
   const WEEK = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -49,17 +49,13 @@ export function createReviewSettings() {
     team: ["rows", "folded", "hide"],
     warnMinutes: [15, 30, 60, 120, 240],
   };
-  const cleanModel = (value) =>
-    value &&
-    typeof value === "object" &&
-    typeof value.instanceId === "string" &&
-    typeof value.model === "string" &&
-    value.instanceId.length > 0 &&
-    value.instanceId.length <= 200 &&
-    value.model.length > 0 &&
-    value.model.length <= 200
-      ? { instanceId: value.instanceId, model: value.model }
-      : null;
+  const isName = (value) => typeof value === "string" && value.length > 0 && value.length <= 200;
+  function cleanModel(value) {
+    if (!isName(value?.instanceId) || !isName(value.model)) return null;
+    const { id, value: level } = (Array.isArray(value.options) && value.options[0]) || {};
+    const options = isName(id) && isName(level) ? { options: [{ id, value: level }] } : {};
+    return { instanceId: value.instanceId, model: value.model, ...options };
+  }
   const PROJECT_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
   const isMinutes = (value) => Number.isInteger(value) && value >= 1 && value <= 120;
   // "" -> null (the default), "7" -> 7; anything else -> an error message. For the Labs fields.

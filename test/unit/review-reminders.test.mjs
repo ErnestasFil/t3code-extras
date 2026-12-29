@@ -10,7 +10,11 @@ import { createFeatureFlags } from "../../src/client/feature-flags.js";
 import { createReviewRemindersClient } from "../../src/features/review-reminders/client.js";
 import { createSetupLockStore } from "../../src/features/review-reminders/setup-lock-store.js";
 import { buildReviewRemindersPatch, buildReviewServicePatch } from "../../src/features/review-reminders/index.mjs";
-import { planReviewReminders, planReviewService } from "../../src/features/review-reminders/locate.mjs";
+import {
+  planReasoningTest,
+  planReviewReminders,
+  planReviewService,
+} from "../../src/features/review-reminders/locate.mjs";
 import { createReviewRules } from "../../src/features/review-reminders/rules.js";
 import {
   REPO,
@@ -85,6 +89,104 @@ test("a draft from a row: the PR's title in T3's draft row, the provider chosen 
   );
   assert.ok(built.report.includes("open and new thread: ok"));
 });
+
+// T3's test for a reasoning option, in the chunk next to the sidebar's.
+const TEST_CHUNK = `var ids=[\`effort\`,\`reasoningEffort\`];
+function t1(e){return e.type===\`select\`&&e.role===\`reasoning\`||ids.includes(e.id)}
+function t2(e){return e.type===\`select\`&&t1(e)}
+function t3(e){return e.type===\`boolean\`&&ids.includes(e.id)}
+function cycle(n){let r=n.selectDescriptors.find(t2);return r}
+export{cycle as c,t2 as zb,t3 as x};`;
+const archiveWith = (chunk) => ({
+  readText: () => chunk,
+  findScripts: (dir, test) => (test(chunk) ? [`${dir}/ownerWindow.js`] : []),
+});
+
+test("locate: T3's test for a reasoning option, by either clue; without it there is none to choose", async () => {
+  for (const [chunk, missing] of [
+    [TEST_CHUNK, null],
+    [TEST_CHUNK.replace("role===", "kind==="), 'the role "reasoning"'],
+    [TEST_CHUNK.replace("selectDescriptors", "choices"), "its shortcut for the reasoning"],
+  ]) {
+    const notes = [];
+    const { edits, isReasoning } = planReasoningTest(archiveWith(chunk), CHUNK, notes);
+    assert.deepEqual([edits.map((e) => e.text), isReasoning], [[",zb as __t3xRrIsReasoning"], "__t3xRrIsReasoning"]);
+    assert.deepEqual(
+      notes.map((note) => note.split("missing: ")[1]),
+      missing ? [missing] : [],
+    );
+  }
+  const { report, plan } = await buildReviewRemindersPatch(CHUNK, { archive: archiveWith(TEST_CHUNK) });
+  assert.equal(plan.bindings.isReasoning, "__t3xRrIsReasoning");
+  assert.ok(report.includes("reasoning: a new thread gets the level chosen in Labs"), report.join("\n"));
+  for (const chunk of [
+    TEST_CHUNK.replace("t2 as zb,", ""),
+    TEST_CHUNK.replace("find(t2)", "find(t3)"),
+    TEST_CHUNK.replace("role===", "kind===").replace("selectDescriptors", "choices"),
+  ]) {
+    const built = await buildReviewRemindersPatch(CHUNK, { archive: archiveWith(chunk) });
+    assert.ok(
+      built.report.some((line) => /^reasoning: new threads get the level T3 Code picks/.test(line)),
+      built.report.join("\n"),
+    );
+    assert.ok(built.report.includes("provider: a new thread gets the one chosen in Labs"));
+  }
+});
+
+test("a new review thread's reasoning, exactly as T3 gets it", () =>
+  withPage(async () => {
+    const t3 = newT3();
+    const stubs = pageStubs({ ...planReviewReminders(CHUNK).bindings, isReasoning: "$test" }, t3);
+    const client = makeClient(t3, { providersOf: stubs.get("Gu"), isReasoning: stubs.get("$test") });
+    const { settings, applyModel } = client.internals;
+    const claude = { instanceId: "claude-work", model: "opus" };
+    const codex = { instanceId: "codex", model: "gpt-5" };
+    const level = (choice, id, value) => ({ ...choice, options: [{ id, value }] });
+    const sent = (repo = REPO) => {
+      t3.models = [];
+      assert.equal(applyModel("local", "draft-1", repo), true);
+      return t3.models[0].selection;
+    };
+    settings.set({ newThreadModel: level(claude, "effort", "max") });
+    assert.deepEqual(sent(), level(claude, "effort", "max"), "a follower gets the global one's");
+    settings.setProject(REPO, { model: codex });
+    assert.deepEqual(sent(), codex, "its own model, its own default: no options at all");
+    settings.setProject(REPO, { model: level(codex, "reasoningEffort", "medium") });
+    assert.deepEqual(sent(), level(codex, "reasoningEffort", "medium"));
+    settings.setProject(REPO, { model: level(codex, "reasoningEffort", "gone") });
+    assert.deepEqual(sent(), codex, "a level that is gone: the default, and the thread still opens");
+    // T3 fills a new draft with what was used last: only its reasoning gives way.
+    const inDraft = [
+      { id: "effort", value: "medium" },
+      { id: "fastMode", value: true },
+    ];
+    t3.composerDraft = { modelSelectionByProvider: { "claude-work": { ...claude, options: inDraft } } };
+    settings.set({ newThreadModel: claude });
+    assert.deepEqual(sent("acme/other"), level(claude, "fastMode", true));
+    settings.set({ newThreadModel: level(claude, "effort", "max") });
+    assert.deepEqual(sent("acme/other").options, [inDraft[1], { id: "effort", value: "max" }]);
+  }));
+
+test("settings: a reasoning level is kept as T3's option; anything else in it is dropped", () =>
+  withPage(async () => {
+    const settings = createReviewSettings();
+    const model = { instanceId: "codex", model: "gpt-5" };
+    const option = { id: "reasoningEffort", value: "high" };
+    settings.set({ newThreadModel: { ...model, options: [{ ...option, more: 1 }] } });
+    assert.deepEqual(settings.get().newThreadModel, { ...model, options: [option] });
+    for (const options of [
+      [],
+      {},
+      "high",
+      [null],
+      [{ id: "x" }],
+      [{ id: "x", value: true }],
+      [{ id: "", value: "x" }],
+    ]) {
+      settings.set({ newThreadModel: { ...model, options } });
+      assert.deepEqual(settings.get().newThreadModel, model, JSON.stringify(options));
+    }
+  }));
 
 test("settings: the new thread's provider is { instanceId, model } or T3's default", () => {
   const data = new Map();

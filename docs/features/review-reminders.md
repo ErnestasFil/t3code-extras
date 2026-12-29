@@ -207,10 +207,11 @@ _Rendered with made-up data: the real sidebar code and T3 Code's own stylesheet,
     it alone. If T3 Code's title still arrives afterwards, the name is set again.
   - Rename it yourself and your name stays.
   - A renamed thread still opens from its row: threads are never matched by name.
-- The new thread uses the provider and model chosen under **New thread provider** in the extras settings: the repository's own
+- The new thread uses the provider, model and reasoning chosen under **New thread provider** in the extras settings: the repository's own
   choice, else the global one. With **T3 default** (the default) it gets what T3 Code picks for any new thread. If
   a chosen provider instance or model is gone or turned off, the next choice is used (repository → global → T3
-  default), and the extras settings mark the choice as unavailable.
+  default). If only the reasoning level is gone, the model's default is used. The extras settings mark both as
+  unavailable.
 - Right-click for **New thread**, **Open on GitHub**, **Snooze 1h** and **Hide this PR**.
 
 ### The open thread
@@ -350,7 +351,7 @@ _Rendered with made-up data: the real page code and T3 Code's own stylesheet, no
 | Schedule | Warn earlier                        | 1h left    | When the stripe turns amber: 15 min, 30 min, 1h, 2h or 4h left.      |
 | Schedule | Check GitHub every                  | 5 / 15     | Minutes, for projects with review time and for the others. 1–120.    |
 | Projects | Include projects without worky.json | On         | The default for repositories without review time, new ones included. |
-| Projects | New thread provider                 | T3 default | The provider and model of a thread made from a row (see below).      |
+| Projects | New thread provider                 | T3 default | The provider, model and reasoning of a thread made from a row.       |
 | Projects | One row per repository              |            | Show, Check every, My PRs and its own New thread provider.           |
 
 ### New thread provider
@@ -382,7 +383,7 @@ doesn't cut off the open list: it opens above the dropdown when there is too lit
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/new-thread-provider-closed-dark.png">
-  <img src="../images/new-thread-provider-closed-light.png" width="560" alt="Repository rows with their own New thread provider: Default (…), T3 default, and a chosen model">
+  <img src="../images/new-thread-provider-closed-light.png" width="560" alt="Repository rows with their own New thread provider: T3 default, Default (…), and a chosen model with its Reasoning; the global choice above them has one too">
 </picture>
 
 - The global **New thread provider** (in Projects) is used for every repository set to **Default**. **T3 default**
@@ -398,6 +399,21 @@ doesn't cut off the open list: it opens above the dropdown when there is too lit
   <img src="../images/new-thread-provider-off-light.png" width="560" alt="A saved choice on a provider instance that is off: marked in red in its greyed-out group, and the trigger outlined">
 </picture>
 - If you already picked a model yourself in the project's unsent new-thread draft, your pick is kept.
+
+#### Reasoning
+
+Next to a chosen model, a second dropdown sets how much it thinks. The levels and their names are T3 Code's own for
+that model.
+
+- **Default (High)**, the first entry, is the model's own default, named when T3 Code tells it. Nothing is saved
+  for it, so it follows T3 Code when that changes.
+- There is no **Reasoning** when the model has no levels, with **T3 default**, or while a repository follows the
+  global choice. Such a repository uses the global reasoning too; one with its own provider uses only its own.
+- Choosing another model keeps the level if that model has it, else it goes back to the default.
+- A saved level the model no longer has is outlined in red, and the row says which default is used instead. The
+  thread opens as usual.
+- It counts for new threads only. A thread that exists keeps its own reasoning. Other options of the model, such as
+  fast mode, are what T3 Code picks.
 
 ### Per-repository settings
 
@@ -493,7 +509,8 @@ These show as a note in the section. The rest of the section keeps working.
 - Keeping the sidebar in place after a click relies on T3 Code's own switch for not scrolling to an opened thread. If a
   T3 Code build changes it, the sidebar scrolls to the thread as before. The rest works, and `plan` says so.
 - **New thread provider** relies on T3 Code's provider list and its draft model selection. If a T3 Code build
-  changes them, the setting has no effect and new threads get T3 Code's default.
+  changes them, the setting has no effect and new threads get T3 Code's default. If only the
+  reasoning levels can't be found, there is no **Reasoning** dropdown and T3 Code picks the level.
 - A T3 Code pop-up has at most two buttons. **Open on GitHub** is always in the row menu.
 
 [Back to README](../../README.md)

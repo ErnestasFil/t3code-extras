@@ -345,6 +345,25 @@ export const fakeReact = {
   },
 };
 
+// What T3 says about a model with a reasoning of three levels, kept in the option `id`; and its test for it.
+export const madeUpReasoning = (id) => ({
+  optionDescriptors: [
+    { id: "speed", type: "select", options: ["slow", "fast"].map((level) => ({ id: level, label: level })) },
+    {
+      id,
+      type: "select",
+      options: [
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+        { id: "max", label: "Max" },
+        { id: "in-prompt", label: "In the prompt" },
+      ],
+      promptInjectedValues: ["in-prompt"],
+    },
+  ],
+});
+export const isMadeUpReasoning = ({ id }) => id === "effort" || id === "reasoningEffort";
+
 // Stand-ins for T3's page bindings. `t3` records what the client asked T3 to do.
 export function pageStubs(bindings, t3) {
   // One router, as T3 has: its "new thread" opens the draft through it.
@@ -395,17 +414,18 @@ export function pageStubs(bindings, t3) {
         displayName: "Codex",
         enabled: true,
         installed: true,
-        models: [{ slug: "gpt-5", name: "GPT-5" }],
+        models: [{ slug: "gpt-5", name: "GPT-5", capabilities: madeUpReasoning("reasoningEffort") }],
       },
       {
         instanceId: "claude-work",
         displayName: "Claude Work",
         enabled: true,
         installed: true,
-        models: [{ slug: "opus", name: "Opus" }],
+        models: [{ slug: "opus", name: "Opus", capabilities: madeUpReasoning("effort") }],
       },
     ];
     stubs.set(bindings.providers, (environmentId) => (environmentId === "local" ? t3.providers : undefined));
+    if (bindings.isReasoning) stubs.set(bindings.isReasoning, isMadeUpReasoning);
   }
   // T3's status of a thread: whatever the made-up thread says it is.
   if (bindings.threadStatus) stubs.set(bindings.threadStatus, (thread) => thread.madeUpStatus);
@@ -699,7 +719,11 @@ export async function selfTestReviews(patchedSource, plan) {
     // gone (or T3's list without it) leaves T3's default.
     if (plan.bindings.providers && plan.bindings.draftStore) {
       assert.deepEqual(t3.models, [
-        { draftId: "draft-1", selection: { instanceId: "claude-work", model: "opus" }, options: { explicit: true } },
+        {
+          draftId: "draft-1",
+          selection: { instanceId: "claude-work", model: "opus" },
+          options: { explicit: true, replaceOptions: true },
+        },
       ]);
       assert.deepEqual(
         client.providerChoices().map((p) => [p.instanceId, p.name, p.available, p.models.map((m) => m.name)]),
@@ -739,6 +763,20 @@ export async function selfTestReviews(patchedSource, plan) {
       assert.equal(client.internals.applyModel("local", "draft-1", REPO), false);
       settings.setProject(REPO, { model: undefined });
       assert.deepEqual(chosenModel("local", REPO), { instanceId: "claude-work", model: "opus" }, "Default: global");
+      if (plan.bindings.isReasoning) {
+        // A chosen level goes along as T3's own option, whatever T3 calls it for the provider.
+        for (const [instanceId, model, id] of [
+          ["claude-work", "opus", "effort"],
+          ["codex", "gpt-5", "reasoningEffort"],
+        ]) {
+          const chosen = { instanceId, model, options: [{ id, value: "max" }] };
+          settings.setProject(REPO, { model: chosen });
+          assert.equal(client.internals.applyModel("local", "draft-1", REPO), true);
+          assert.deepEqual(t3.models.pop().selection, chosen);
+        }
+        settings.setProject(REPO, { model: undefined });
+        report.push("reasoning: a new thread gets the level chosen in Labs");
+      }
       report.push("provider: a new thread gets the one chosen in Labs");
       report.push("provider: a repository's own, then the global one, then T3's default");
     }

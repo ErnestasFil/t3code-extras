@@ -32,8 +32,8 @@
   - one launch agent file, `~/Library/LaunchAgents/dev.t3code-extras.apply.plist`.
 - Quick actions, the feature switches and the Review reminders options are saved in T3 Code's own settings
   storage, and so is what Review reminders remembers per pull request (seen, hidden, snoozed, and the thread a click
-  made for it) and what New branch remembers (the last project, the quick action and the provider per project, and quick
-  actions still waiting). The restart setting and **Install updates automatically** are in `~/.t3code-extras/config.json`; what an
+  made for it) and what New branch remembers (the last project, the quick action, the provider and the reasoning per
+  project, and quick actions still waiting). The restart setting and **Install updates automatically** are in `~/.t3code-extras/config.json`; what an
   automatic install did is in `auto-install.json` next to it, and the last answers from GitHub are in
   `update-check.json` and `t3-check.json`. That you chose **Wait for the fix** is in T3 Code's settings storage.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.

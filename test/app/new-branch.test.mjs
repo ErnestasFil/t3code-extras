@@ -249,6 +249,57 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
   );
 
   test(
+    "Reasoning: under the provider it belongs to, with T3's levels for the model; the thread and the message get it",
+    on({}, async ({ open, type, press, click, until, evaluate, log, call }) => {
+      const level = picker("Reasoning");
+      const rows = `[...document.querySelectorAll('[role="option"]')].map((o) => o.innerText)`;
+      await open();
+      assert.equal(await evaluate(level), null, "none of T3's default");
+      await type("SHOP-218");
+      await click(picker("Provider"));
+      await until(option("Claude Work", "opus"));
+      await click(option("Claude Work", "opus"));
+      await until(`${level}?.innerText === "Default (High)"`);
+      const box = (label) =>
+        evaluate(`(({ left, right, top }) => ({ left, right, top }))(${picker(label)}.getBoundingClientRect())`);
+      const [provider, reasoning, send, from] = [
+        await box("Provider"),
+        await box("Reasoning"),
+        await box("When ready, send"),
+        await box("From"),
+      ];
+      assert.deepEqual([reasoning.left, reasoning.right], [provider.left, provider.right]);
+      assert.deepEqual([send.left, send.right, send.top], [from.left, from.right, reasoning.top]);
+      // With the keyboard alone: Tab from the provider, down to the last level.
+      await press("Tab");
+      assert.ok(await evaluate(`document.activeElement === ${level}`), "the next field");
+      await press("Enter");
+      await until(`document.activeElement?.getAttribute("role") === "listbox"`);
+      assert.deepEqual(await evaluate(rows), ["Default (High)", "Low", "Medium", "High", "Extra High"]);
+      await press("End");
+      await press("Enter");
+      await until(`${level}.innerText === "Extra High"`);
+      await click(picker("When ready, send"));
+      await until(`document.querySelector('[role="option"]')`);
+      await click(`[...document.querySelectorAll('[role="option"]')].at(-1)`);
+      await click(NAME);
+      await press("Enter");
+      await until(`!${FORM}`);
+      await call("setup", setupDone);
+      await until(toast(`Sent "Implement issue"`));
+      const used = [...(await log("launch")), ...(await log("startTurn"))].map((input) => input.modelSelection);
+      const model = { instanceId: "claude-work", model: "opus", options: [{ id: "effort", value: "xhigh" }] };
+      assert.deepEqual(used, [model, model]);
+      await open();
+      await until(`${level}?.innerText === "Extra High"`, "remembered");
+      await click(picker("Provider"));
+      await until(option("Claude Work", "haiku"));
+      await click(option("Claude Work", "haiku"));
+      await until(`!${level}`, "a model without reasoning");
+    }),
+  );
+
+  test(
     "the setup fails: a toast says so, and nothing is sent until Send now",
     on({}, async ({ open, type, press, click, until, log, call }) => {
       await open();

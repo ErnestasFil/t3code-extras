@@ -221,12 +221,25 @@ function madeUpSidebar({ projects, threads, rows, width, providers }) {
 
 const run = promisify(execFile);
 
+// As T3's server describes the models: the reasoning is an option of its own per provider.
+const reasoning = (id, ...levels) => ({
+  optionDescriptors: [
+    { id, label: "Reasoning", type: "select", options: levels },
+    { id: "fastMode", label: "Fast Mode", type: "boolean" },
+  ],
+});
+const LEVELS = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High", isDefault: true },
+];
+const CLAUDE = reasoning("effort", ...LEVELS, { id: "xhigh", label: "Extra High" });
 export const PROVIDERS = [
   {
     instanceId: "codex",
     displayName: "Codex",
     models: [
-      { slug: "gpt-6", name: "GPT-6" },
+      { slug: "gpt-6", name: "GPT-6", capabilities: reasoning("reasoningEffort", ...LEVELS) },
       { slug: "gpt-6-mini", name: "GPT-6 mini" },
     ],
   },
@@ -234,8 +247,9 @@ export const PROVIDERS = [
     instanceId: "claude-work",
     displayName: "Claude Work",
     models: [
-      { slug: "opus", name: "Opus 5" },
-      { slug: "sonnet", name: "Sonnet 5" },
+      { slug: "opus", name: "Opus 5", capabilities: CLAUDE },
+      { slug: "sonnet", name: "Sonnet 5", capabilities: CLAUDE },
+      { slug: "haiku", name: "Haiku 5" },
     ],
   },
   { instanceId: "claude-home", displayName: "Claude Home", enabled: false, models: [{ slug: "opus", name: "Opus 5" }] },
@@ -310,7 +324,7 @@ ${stylesheets(archive)}
     evaluate(`globalThis.__madeUp.${name}(${args.map((a) => JSON.stringify(a)).join(",")})`);
   // Real key presses and clicks, so focus and T3's own handlers take part.
   const press = async (key) => {
-    const event = { key, code: key, windowsVirtualKeyCode: { Enter: 13, Escape: 27, Tab: 9 }[key] };
+    const event = { key, code: key, windowsVirtualKeyCode: { Enter: 13, Escape: 27, Tab: 9, End: 35 }[key] };
     await send("Input.dispatchKeyEvent", { type: "keyDown", ...event, ...(key === "Enter" ? { text: "\r" } : {}) });
     await send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
   };

@@ -15,6 +15,7 @@ import {
   clientPrelude,
   planCheckoutOptions,
   planPrepareMutation,
+  planReasoningTest,
   planReviewReminders,
   planReviewService,
   planSetupWatch,
@@ -96,6 +97,17 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     } catch (error) {
       setupNote = `setup: unlocked right after the checkout (${error.message})`;
     }
+  // T3's reasoning levels, to choose one next to the provider.
+  let reasoningNote = null;
+  if (plan.bindings.providers)
+    try {
+      if (!context.archive) throw new Error("locate: T3's other chunks weren't looked at");
+      const reasoning = planReasoningTest(context.archive, source, context.notes);
+      plan.edits.push(...reasoning.edits);
+      plan.bindings.isReasoning = reasoning.isReasoning;
+    } catch (error) {
+      reasoningNote = `reasoning: new threads get the level T3 Code picks (${error.message})`;
+    }
   // T3's own thread status, for the rows, and the sidebar's threads as they change.
   const stateNote = !plan.bindings.threadStatus
     ? 'thread state: rows only say "thread" (T3\'s thread status not found)'
@@ -136,6 +148,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
   if (rowNote) report.push(rowNote);
   if (!plan.bindings.providers || !plan.bindings.draftStore)
     report.push("provider: new threads get T3's default (T3's provider list not found)");
+  if (reasoningNote) report.push(reasoningNote);
   return { code, plan, report, warnings };
 }
 

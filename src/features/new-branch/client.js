@@ -15,8 +15,8 @@
 // command id once, so the same message can't start two turns, whatever is clicked or restarted. It is only
 // sent by itself when T3 says that the setup worked; in every other case a toast says why and offers it.
 //
-// The provider: the thread is made with exactly the account and model the dialog shows, and the quick action
-// is sent with the same. When that can't be, Create stops and says so.
+// The provider: the thread is made with exactly the account, model and reasoning the dialog shows, and the quick
+// action is sent with the same. When that can't be, Create stops and says so.
 //
 // Local state (localStorage, shared by the windows): the project used last, the quick action and the
 // provider used last for each project, and the quick actions still waiting.
@@ -361,7 +361,7 @@ export function createNewBranchClient(getPage, parts, config) {
   // T3's provider instances where the project is. Empty when T3 doesn't say: then there is only T3's default.
   function providersFor(entry) {
     try {
-      return choices.list(bindings().providersOf?.(entry.project.environmentId));
+      return choices.list(bindings().providersOf?.(entry.project.environmentId), bindings().isReasoning);
     } catch (error) {
       warn("T3 Code's providers can't be read", error);
       return [];
@@ -372,7 +372,8 @@ export function createNewBranchClient(getPage, parts, config) {
   function firstModel(entry) {
     const providers = providersFor(entry);
     const last = getLocal().models[entry.key];
-    if (last === choices.T3 || choices.usable(last, providers)) return last;
+    if (last === choices.T3) return last;
+    if (choices.usable(last, providers)) return choices.selectionOf(last, providers);
     const repo = /^repo:github\.com\/([^/]+\/[^/]+)$/i.exec(entry.key)?.[1];
     return choices.fromSettings(reviewSettings, repo, providers) ?? choices.T3;
   }
@@ -412,7 +413,8 @@ export function createNewBranchClient(getPage, parts, config) {
     }
     if (!choices.usable(model, providers))
       throw new Error(`${choices.nameOf(model, providers)} can't be used now. Choose another provider`);
-    return model;
+    // T3's default goes with its own options; a reasoning level that is gone is no reason to stop.
+    return ui.model === choices.T3 ? model : choices.selectionOf(model, providers);
   }
   // What the dropdown shows, as the settings' New thread provider has it.
   function providerState(entry) {
@@ -430,6 +432,7 @@ export function createNewBranchClient(getPage, parts, config) {
     return {
       ...state,
       text: saved ? choices.nameOf(saved, providers) : first[1],
+      reasoning: choices.reasoning(saved, providers),
       options: choices.options({ state, first: [first] }),
     };
   }
@@ -833,8 +836,12 @@ export function createNewBranchClient(getPage, parts, config) {
   const CSS = `
 .t3x-nb-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 .t3x-nb-field>label,.t3x-nb-field>span:first-child{font-size:13px;font-weight:500}
-.t3x-nb-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
-@media (max-width:460px){.t3x-nb-two{grid-template-columns:minmax(0,1fr)}}
+.t3x-nb-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px 12px}
+/* The reasoning is under its provider, and before the quick action for the keyboard. */
+.t3x-nb-reasoning{grid-area:2/2}
+.t3x-nb-send{grid-area:2/1}
+.t3x-nb-send:nth-child(3){grid-column:1/-1}
+@media (max-width:460px){.t3x-nb-two{grid-template-columns:minmax(0,1fr)}.t3x-nb-two>*{grid-area:auto}}
 .t3x-nb .t3x-pk,.t3x-nb .t3x-pk-trigger{width:100%;max-width:none}
 .t3x-nb .t3x-pk-trigger{height:32px;font-size:13px}
 `;
@@ -877,7 +884,7 @@ export function createNewBranchClient(getPage, parts, config) {
       jsxs(
         "div",
         {
-          className: "t3x-nb-field",
+          className: `t3x-nb-field t3x-nb-${key}`,
           children: [typeof label === "string" ? jsx("span", { children: label }) : label, control, below],
         },
         key,
@@ -895,6 +902,7 @@ export function createNewBranchClient(getPage, parts, config) {
     const provider = providerState(entry);
     // The thread that is opened keeps its own.
     const opens = exists && Boolean(threadFor(entry, foundNow()));
+    const reasoning = opens ? null : provider.reasoning;
     return jsxs("form", {
       className: "t3x-nb flex min-h-0 flex-col",
       "data-t3code-extras-new-branch": "",
@@ -990,32 +998,54 @@ export function createNewBranchClient(getPage, parts, config) {
                         disabled: ui.busy || !entry || opens,
                         options: provider.options,
                         "data-t3code-extras-new-branch-provider": "",
-                        onChange: (value) => setUi({ model: choices.fromValue(value) ?? choices.T3, error: null }),
+                        onChange: (value) =>
+                          setUi({
+                            model: choices.fromValue(value, provider.saved, provider.providers) ?? choices.T3,
+                            error: null,
+                          }),
                       }),
                       null,
                       "provider",
                     ),
-                  ],
+                    reasoning &&
+                      field(
+                        "Reasoning",
+                        jsx(Picker, {
+                          value: reasoning.value,
+                          label: "Reasoning",
+                          title: reasoning.missing ? `Unavailable: ${reasoning.text} is used` : undefined,
+                          search: false,
+                          minWidth: 180,
+                          invalid: reasoning.missing,
+                          disabled: ui.busy,
+                          options: reasoning.options,
+                          onChange: (level) =>
+                            setUi({ model: choices.withLevel(provider.saved, level, provider.providers) }),
+                        }),
+                        null,
+                        "reasoning",
+                      ),
+                    field(
+                      "When ready, send",
+                      jsx(Picker, {
+                        // Hidden or removed while the dialog was open, or closed with a name still in it: nothing.
+                        value: actions.some((action) => action.id === ui.send) ? ui.send : "",
+                        label: "When ready, send",
+                        placeholder: "Search quick actions…",
+                        search: actions.length > 5,
+                        disabled: ui.busy || !entry,
+                        options: [
+                          { value: "", label: "Nothing" },
+                          ...actions.map((action) => ({ value: action.id, label: action.label })),
+                        ],
+                        onChange: (send) => setUi({ send }),
+                      }),
+                      null,
+                      "send",
+                    ),
+                  ].filter(Boolean),
                 },
                 "two",
-              ),
-              field(
-                "When ready, send",
-                jsx(Picker, {
-                  // Hidden or removed while the dialog was open, or closed with a name still in it: nothing.
-                  value: actions.some((action) => action.id === ui.send) ? ui.send : "",
-                  label: "When ready, send",
-                  placeholder: "Search quick actions…",
-                  search: actions.length > 5,
-                  disabled: ui.busy || !entry,
-                  options: [
-                    { value: "", label: "Nothing" },
-                    ...actions.map((action) => ({ value: action.id, label: action.label })),
-                  ],
-                  onChange: (send) => setUi({ send }),
-                }),
-                null,
-                "send",
               ),
               hint(ui.offline ? `${ui.offline}. The branches may be out of date` : null, false),
               hint(ui.error, true, { "data-t3code-extras-new-branch-error": "" }),
