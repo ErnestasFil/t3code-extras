@@ -788,3 +788,33 @@ test("the install switch says what was installed, why it wasn't, and when it is 
   assert.match(text({ paused: "reverted", installing: null }), /^Paused: the extras were reverted/);
   assert.match(text({ paused: "no-background-job" }), /^Paused: the background job isn't installed/);
 });
+
+test("the Quick actions tab says in which projects an all-projects action is hidden", async () => {
+  const { code, plan } = await buildSettingsPatch(chunk(), { built: ALL });
+  withStorage((storage) => {
+    const except = ["web", "docs", "mobile"].map((name) => ({
+      key: `repo:github.com/acme/${name}`,
+      name: `acme/${name}`,
+    }));
+    const action = (id, more) => ({ id, label: id, prompt: `prompt of ${id}`, ...more });
+    storage.set(
+      "t3code-extras:quick-actions:v1",
+      JSON.stringify({
+        actions: [action("all"), action("one", { except: except.slice(0, 1) }), action("three", { except })],
+      }),
+    );
+    const client = evaluatePrelude(code, CLIENT, pageStubs(plan.bindings));
+    const [, all] = pageOn(client, "quick-actions");
+    const marks = all.rows.map((row) =>
+      elements(row.props.description)
+        .filter((e) => e.props["data-t3code-extras-action-except"] === "")
+        .map((e) => [e.props.children.join(""), e.props.title]),
+    );
+    assert.deepEqual(marks, [
+      [],
+      [["Not in acme/web · ", "Not in acme/web"]],
+      [["Not in 3 projects · ", "Not in acme/web, acme/docs, acme/mobile"]],
+    ]);
+    assert.match(all.section.props.description, /unless the action says otherwise/);
+  });
+});

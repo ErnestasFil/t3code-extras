@@ -206,7 +206,9 @@ function checkProjects(patchedSource, plan, store) {
   saveFor("migrate", "repo:github.com/acme/web");
   saveFor("tidy", "project:env:notes");
   const only = "self-test: an action of one project would show in another project, or not in its own";
+  const entryOf = (id) => actions.entryOf(actions.projectEntries(fakeProjects()), "env", id);
   if (!plan.bindings.useProjects) {
+    actions.setHidden("review", entryOf("web"), true);
     assert.deepEqual(shownIn(client, { projectId: "web" }), { actions: defaults, groups: [] }, only);
     return "projects: not known here, only the all-projects actions show: ok";
   }
@@ -221,14 +223,20 @@ function checkProjects(patchedSource, plan, store) {
     const groups = own.length ? ["all", "project"] : [];
     assert.deepEqual(shownIn(client, { projectId }), { actions: [...defaults, ...own], groups }, only);
   }
-  actions.removeAction("review");
+  actions.setHidden("review", entryOf("web-fix"), true);
+  const hiddenOnly = "self-test: an action hidden in one project would show there, or be gone from another one";
+  const without = defaults.filter((id) => id !== "review");
+  assert.deepEqual(shownIn(client, { projectId: "web" }).actions, [...without, "migrate"], hiddenOnly);
+  assert.deepEqual(shownIn(client, { projectId: "mobile" }).actions, defaults, hiddenOnly);
+  actions.removeAction("open-pr");
   actions.restoreDefaults();
+  assert.deepEqual(shownIn(client, { projectId: "web" }).actions, [...defaults, "migrate"], hiddenOnly);
   assert.deepEqual(
     actions.actions().map((a) => a.id),
     [...defaults, "migrate", "tidy"],
     "self-test: restoring the defaults would remove the actions of single projects",
   );
-  return "projects: a thread shows the all-projects actions and its own project's: ok";
+  return "projects: a thread shows its own project's actions and the all-projects ones not hidden there: ok";
 }
 
 export async function selfTest(patchedSource, plan) {

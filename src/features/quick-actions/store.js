@@ -2,10 +2,11 @@
 // and Settings > T3 Code Extras (settings/client.js). Injected with Function.prototype.toString, so
 // it must stay self-contained.
 //
-// Saved in localStorage under STORAGE_KEY: { actions: [{ id, label, prompt, projects? }] }, or
-// nothing while the defaults are used. An action without `projects` is for all projects: that is
+// Saved in localStorage under STORAGE_KEY: { actions: [{ id, label, prompt, projects?, except? }] },
+// or nothing while the defaults are used. An action without `projects` is for all projects: that is
 // what every list saved before actions had projects holds, so those need no migration. `projects`,
-// [{ key, name }], limits it to those projects; older builds ignore it and still read the list.
+// [{ key, name }], limits it to those projects. `except`, the same kind of list, is only on actions for
+// all projects: those they are hidden in. Older builds ignore both fields and still read the list.
 //
 // A project's key is its repository ("repo:github.com/owner/name"), so worktree projects and several
 // T3 projects of one repository count as one, as in Review reminders. A project without a git remote
@@ -50,13 +51,12 @@ export function createQuickActionsStore() {
       .filter((p) => p && typeof p.key === "string" && p.key !== "")
       .map((p) => ({ key: p.key, name: typeof p.name === "string" && p.name ? p.name : p.key.replace(/^\w+:/, "") }));
   const isAction = (a) => a && typeof a.id === "string" && typeof a.label === "string" && typeof a.prompt === "string";
-  const cleanAction = ({ id, label, prompt, projects }) => ({
-    id,
-    label,
-    prompt,
+  function cleanAction({ id, label, prompt, projects, except }) {
     // A list with no usable project stays a project's action: it must not appear everywhere.
-    ...(Array.isArray(projects) ? { projects: cleanProjects(projects) } : {}),
-  });
+    if (Array.isArray(projects)) return { id, label, prompt, projects: cleanProjects(projects) };
+    const hiddenIn = Array.isArray(except) ? cleanProjects(except) : [];
+    return { id, label, prompt, ...(hiddenIn.length ? { except: hiddenIn } : {}) };
+  }
 
   let cached; // the saved list, null for the defaults, undefined when not read yet
   let unsaved = false; // the last write failed: this window's list is the newest
@@ -111,17 +111,38 @@ export function createQuickActionsStore() {
   const defaultOf = (id) => DEFAULT_ACTIONS.find((a) => a.id === id);
   const isGlobal = (action) => !Array.isArray(action.projects);
 
-  // Adds the action, or replaces the one with the same id.
-  function saveAction({ id, label, prompt, projects }) {
+  // Exceptions are changed, never replaced: { add: [{ key, name }], remove: [key] } on top of what is
+  // saved now, so that an exception made in another window in the meantime isn't lost.
+  function changedExcept(except = [], { add = [], remove = [] } = {}) {
+    const left = except.filter((p) => !remove.includes(p.key));
+    return [...left, ...add.filter((p) => !left.some((other) => other.key === p.key))];
+  }
+
+  // Adds the action, or replaces the one with the same id. `exceptChanges`: see changedExcept.
+  function saveAction({ id, label, prompt, projects, exceptChanges }) {
     const list = latest();
-    const action = cleanAction({ id, label: label.trim() || "Untitled", prompt, projects });
     const index = list.findIndex((a) => a.id === id);
+    const except = changedExcept(list[index]?.except, exceptChanges);
+    const action = cleanAction({ id, label: label.trim() || "Untitled", prompt, projects, except });
     if (index < 0) list.push(action);
     else list[index] = action;
     write(list);
   }
 
   const removeAction = (id) => write(latest().filter((a) => a.id !== id));
+
+  // Hides an all-projects action in one project (an entry of projectEntries), or shows it there again.
+  function setHidden(id, entry, hidden) {
+    const remove = [...entry.keys];
+    const add = hidden ? [{ key: entry.key, name: entry.name }] : [];
+    const list = latest().map((action) =>
+      action.id === id && isGlobal(action)
+        ? cleanAction({ ...action, except: changedExcept(action.except, { add, remove }) })
+        : action,
+    );
+    // The defaults as they are need no saved list.
+    write(JSON.stringify(list) === JSON.stringify(DEFAULT_ACTIONS) ? null : list);
+  }
 
   // The all-projects actions become the defaults; those of projects stay as they are. A default
   // moved to a project comes back for all projects, so the project's one gets an id of its own.
@@ -143,7 +164,7 @@ export function createQuickActionsStore() {
     const globals = actions().filter(isGlobal);
     return (
       globals.length !== DEFAULT_ACTIONS.length ||
-      globals.some((a, i) => ["id", "label", "prompt"].some((key) => a[key] !== DEFAULT_ACTIONS[i][key]))
+      globals.some((a, i) => a.except || ["id", "label", "prompt"].some((key) => a[key] !== DEFAULT_ACTIONS[i][key]))
     );
   }
 
@@ -154,6 +175,7 @@ export function createQuickActionsStore() {
     const question = [
       'Replace the "All projects" actions with the default ones?',
       own.length ? `This removes ${own.join(", ")}.` : null,
+      list.some((a) => defaultOf(a.id) && a.except) ? "Default actions hidden in a project show there again." : null,
       list.some((a) => !isGlobal(a)) ? "Actions of single projects stay as they are." : null,
     ];
     if (globalThis.confirm?.(question.filter(Boolean).join("\n\n")) === false) return false;
@@ -192,19 +214,27 @@ export function createQuickActionsStore() {
   // The entry of a thread's (or draft's) project, or null when it has none T3 knows.
   const entryOf = (entries, environmentId, projectId) =>
     projectId ? (entries.find((e) => e.keys.has(ownKey({ environmentId, id: projectId }))) ?? null) : null;
-  const isIn = (action, entry) =>
-    Boolean(entry) && !isGlobal(action) && action.projects.some((p) => entry.keys.has(p.key));
 
-  // An action's projects as they are called now: [{ key, name, known }]. known: T3 has it.
-  function projectsOf(action, entries) {
+  // The actions a project shows, in their saved order: the one place with this rule. Without an entry
+  // (a project T3 doesn't know) that is every action for all projects.
+  function shownIn(entry) {
+    const has = (projects) => Boolean(entry) && (projects ?? []).some((p) => entry.keys.has(p.key));
+    return actions().filter((action) => (isGlobal(action) ? !has(action.except) : has(action.projects)));
+  }
+
+  // The projects of a list (an action's `projects` or `except`) as they are called now:
+  // [{ key, name, known }]. known: T3 has it.
+  function named(list, entries) {
     const out = new Map();
-    for (const saved of action.projects ?? []) {
+    for (const saved of list ?? []) {
       const entry = entries.find((e) => e.keys.has(saved.key));
       const key = entry?.key ?? saved.key;
       if (!out.has(key)) out.set(key, { key, name: entry?.name ?? saved.name, known: Boolean(entry) });
     }
     return [...out.values()];
   }
+  const projectsOf = (action, entries) => named(action.projects, entries);
+  const exceptionsOf = (action, entries) => named(action.except, entries);
 
   // Every action by where it shows: { global: [action], projects: [{ key, name, known, actions }],
   // nowhere: [action] }. An action of two projects is in both; `nowhere` has no project left.
@@ -236,14 +266,17 @@ export function createQuickActionsStore() {
     defaultOf,
     isGlobal,
     saveAction,
+    changedExcept,
     removeAction,
+    setHidden,
     restoreDefaults,
     globalsChanged,
     askToRestore,
     projectEntries,
     entryOf,
-    isIn,
+    shownIn,
     projectsOf,
+    exceptionsOf,
     grouped,
   };
 }

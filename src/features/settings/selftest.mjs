@@ -137,7 +137,7 @@ function selfTestActions(patchedSource, plan) {
     const action = (id, projects) => ({ id, label: id, prompt: `prompt of ${id}`, ...(projects ? { projects } : {}) });
     const web = { key: "repo:github.com/acme/web", name: "acme/web" };
     const gone = { key: "repo:github.com/acme/old", name: "acme/old" };
-    const list = [action("deploy"), action("migrate", [web, gone])];
+    const list = [{ ...action("deploy"), except: [gone] }, action("migrate", [web, gone])];
     storage.set(ACTIONS_KEY, JSON.stringify({ actions: list }));
     const identity = { canonicalKey: "github.com/acme/web", displayName: "acme/web" };
     const projects = [{ id: "p1", environmentId: "local", title: "web", repositoryIdentity: identity }];
@@ -158,7 +158,14 @@ function selfTestActions(patchedSource, plan) {
       ],
       "self-test: the settings would not list every quick action",
     );
-    const buttons = elements(render(client.internals.Page())).filter((e) => e.type === "button");
+    const shown = elements(render(client.internals.Page()));
+    const except = shown.filter((e) => e.props["data-t3code-extras-action-except"] === "");
+    assert.deepEqual(
+      except.map((e) => e.props.title),
+      ["Not in acme/old"],
+      "self-test: the settings would not say where an action is hidden",
+    );
+    const buttons = shown.filter((e) => e.type === "button");
     buttons.find((b) => b.props["aria-label"] === 'Remove "deploy"').props.onClick();
     assert.deepEqual(JSON.parse(storage.get(ACTIONS_KEY)).actions, [list[1]], "self-test: Remove would not remove it");
     assert.deepEqual(lists()[0], ["All projects", [undefined]], "a row says there are none");

@@ -2089,6 +2089,8 @@ export function createSettingsClient(
     const actionRow = (action, groupKey) => {
       const own = actionStore.isGlobal(action) ? null : actionStore.projectsOf(action, entries);
       const others = (own ?? []).filter((p) => p.key !== groupKey);
+      const except = actionStore.exceptionsOf(action, entries).map((p) => p.name);
+      const hiddenIn = except.length > 1 ? `${except.length} projects` : except[0];
       const where = own === null ? " from all projects" : own.length ? ` from ${actionEditor.listNames(own)}` : "";
       return jsx(
         Row,
@@ -2097,7 +2099,21 @@ export function createSettingsClient(
           description: jsxs("span", {
             className: "t3x-x-prompt",
             title: action.prompt,
-            children: [others.length ? `Also in ${actionEditor.listNames(others)} · ` : null, action.prompt],
+            children: [
+              others.length ? `Also in ${actionEditor.listNames(others)} · ` : null,
+              hiddenIn
+                ? jsxs(
+                    "span",
+                    {
+                      title: `Not in ${except.join(", ")}`,
+                      "data-t3code-extras-action-except": "",
+                      children: ["Not in ", hiddenIn, " · "],
+                    },
+                    "except",
+                  )
+                : null,
+              action.prompt,
+            ],
           }),
           control: jsxs("span", {
             className: "t3x-x-repo",
@@ -2150,7 +2166,15 @@ export function createSettingsClient(
       });
     return jsxs(Fragment(), {
       children: [
-        group("all", "All projects", "Shown in every thread.", groups.global, groups.global.length ? null : [none]),
+        group(
+          "all",
+          "All projects",
+          groups.global.some((action) => action.except)
+            ? "Shown in every thread, unless the action says otherwise."
+            : "Shown in every thread.",
+          groups.global,
+          groups.global.length ? null : [none],
+        ),
         ...groups.projects.map((p) =>
           group(
             p.key,

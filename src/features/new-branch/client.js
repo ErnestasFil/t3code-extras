@@ -167,10 +167,7 @@ export function createNewBranchClient(getPage, parts, config) {
     return of ? entries().find((entry) => entry.own.some((p) => sameProject(p, of.environmentId, of.projectId))) : null;
   }
 
-  const actionsFor = (entry) =>
-    quickActions
-      .actions()
-      .filter((action) => action.prompt.trim() && (quickActions.isGlobal(action) || quickActions.isIn(action, entry)));
+  const actionsFor = (entry) => quickActions.shownIn(entry).filter((action) => action.prompt.trim());
 
   // ---------------------------------------------------------------- threads
   // Not archived or deleted, not a subagent's or a side chat (as in Review reminders).
@@ -1005,7 +1002,8 @@ export function createNewBranchClient(getPage, parts, config) {
               field(
                 "When ready, send",
                 jsx(Picker, {
-                  value: ui.send,
+                  // Hidden or removed while the dialog was open, or closed with a name still in it: nothing.
+                  value: actions.some((action) => action.id === ui.send) ? ui.send : "",
                   label: "When ready, send",
                   placeholder: "Search quick actions…",
                   search: actions.length > 5,
