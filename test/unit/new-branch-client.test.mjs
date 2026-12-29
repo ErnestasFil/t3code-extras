@@ -185,6 +185,30 @@ test(
 );
 
 test(
+  "an action hidden in the project isn't offered, and the remembered one is Nothing",
+  on(
+    {
+      state: { project: null, send: { "repo:github.com/acme/shop": "review" } },
+    },
+    async ({ it, open, data }) => {
+      const save = (except) =>
+        data.set(
+          "t3code-extras:quick-actions:v1",
+          JSON.stringify({ actions: [{ id: "review", label: "Review", prompt: "x", ...(except ? { except } : {}) }] }),
+        );
+      const picker = () => elements(it.Form()).find((e) => e.props.label === "When ready, send").props;
+      save([{ key: "repo:github.com/acme/shop", name: "acme/shop" }]);
+      await open();
+      assert.equal(it.getUi().send, "");
+      assert.deepEqual(picker().options, [{ value: "", label: "Nothing" }]);
+      // Hidden while it is chosen.
+      it.setUi({ send: "review" });
+      assert.equal(picker().value, "");
+    },
+  ),
+);
+
+test(
   "a wrong name says so and makes nothing",
   on({}, async ({ it, t3, open, asked }) => {
     await open("two words");

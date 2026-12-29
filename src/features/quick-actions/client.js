@@ -9,9 +9,9 @@
 // clears the composer does the action count as sent; otherwise the prompt stays in the composer.
 //
 // The actions are kept by `store` (store.js); `editor` (editor.js) is the dialog that changes them,
-// with the searchable picker of settings/picker.js. A thread shows the all-projects actions, then those
-// of its own project. When this T3 Code build's list of projects wasn't found (no page.useProjects), or the
-// thread's project isn't known, only the all-projects ones show.
+// with the searchable picker of settings/picker.js. A thread shows the all-projects actions that aren't
+// hidden in its project, then those of its own project. When this T3 Code build's list of projects wasn't
+// found (no page.useProjects), or the thread's project isn't known, every all-projects one shows and no other.
 export function createQuickActionsClient(getPage, flags, store, editor, picker) {
   const FEATURE = "quick-actions";
 
@@ -19,7 +19,9 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
   const bindings = () => (page ??= getPage());
 
   // ---------------------------------------------------------------- state
-  let state = { editing: null, status: {} }; // editing: the dialog's action; status: { [threadKey]: ... }
+  // editing: the dialog's action; status: { [threadKey]: ... }; revealed: the key of the project whose
+  // hidden actions are shown, greyed.
+  let state = { editing: null, status: {}, revealed: null };
   const listeners = new Set();
   const getState = () => state;
   function setState(changes) {
@@ -170,7 +172,17 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
     return jsx(Boundary, { component: Component, props });
   }
 
-  const pencilIcon = () =>
+  // The eye button is there all the time, only not seen until the row is used: no row changes its width.
+  // Where something can be touched, it is always seen.
+  const CSS = `
+.t3x-qa-eye{transition:opacity .15s}
+@media (hover:hover) and (not (any-pointer:coarse)){
+.t3x-qa-row:not(:hover):not(:has(:focus-visible))>.t3x-qa-eye:not([data-t3code-extras-hidden=true]){opacity:0}
+}
+@media (prefers-reduced-motion:reduce){.t3x-qa-eye{transition:none}}
+`;
+
+  const icon = (d) =>
     bindings().jsx("svg", {
       width: 12,
       height: 12,
@@ -181,8 +193,12 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
       strokeLinecap: "round",
       strokeLinejoin: "round",
       "aria-hidden": true,
-      children: bindings().jsx("path", { d: "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" }),
+      children: bindings().jsx("path", { d }),
     });
+  const PENCIL = "M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z";
+  const EYE = "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z";
+  const EYE_OFF =
+    "M10 5.2A9.6 9.6 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.4 3.3M6.6 6.6A16.5 16.5 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18";
 
   let Editor = null;
   const editorComponent = () =>
@@ -230,39 +246,87 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
     const add = () =>
       setState({ editing: { id: `custom-${Date.now().toString(36)}`, label: "", prompt: "", isNew: true, suggested } });
 
+    const shown = store.shownIn(project);
+    const globals = store.actions().filter(store.isGlobal);
+    const hidden = globals.filter((action) => !shown.includes(action));
+    const revealed = hidden.length > 0 && current.revealed === project.key;
+    const toggleHidden = (action, event) => {
+      const hide = !hidden.includes(action);
+      // The next row is under the mouse now: a double click must not hide that one too.
+      if (hide && !revealed && event?.detail > 1) return;
+      // The first one hidden goes away, whatever was open before.
+      if (hide && hidden.length === 0) setState({ revealed: null });
+      store.setHidden(action.id, project, hide);
+      // The row with the focus is gone: on to the button that brings it back. Not after a click with the
+      // mouse (detail > 0), which leaves the focus where the user types next.
+      if (!hide || revealed || event?.detail !== 0) return;
+      const block = event.currentTarget.closest("[data-t3code-extras-actions]");
+      setTimeout(() => block?.querySelector("[data-t3code-extras-show-hidden]")?.focus(), 0);
+    };
+    const iconButton =
+      "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground";
+    const eye = (action) => {
+      const isHidden = hidden.includes(action);
+      const text = `${isHidden ? "Show" : "Hide"} in ${project.name}`;
+      return jsx(
+        "button",
+        {
+          type: "button",
+          onClick: (event) => toggleHidden(action, event),
+          "aria-label": text,
+          "aria-description": action.label,
+          title: text,
+          "data-t3code-extras-hidden": isHidden,
+          className: `t3x-qa-eye ${iconButton}`,
+          children: icon(isHidden ? EYE : EYE_OFF),
+        },
+        "eye",
+      );
+    };
+
+    const off = !target || !!status?.busy || locked;
+    const titleOf = (action) => {
+      if (hidden.includes(action)) return `Hidden in ${project.name}`;
+      return locked ? "Running setup… You can use it once it's done." : action.prompt;
+    };
+    const editTitle = (action) => {
+      if (!store.isGlobal(action)) return "Edit";
+      return action.except ? "Edit (used in other projects too)" : "Edit (used in every project)";
+    };
     const row = (action) =>
       jsxs(
         "div",
         {
-          className: "group flex items-center gap-1",
+          className: "t3x-qa-row group flex items-center gap-1",
           "data-t3code-extras-action": action.id,
           children: [
             jsx("button", {
               type: "button",
-              disabled: !target || !!status?.busy || locked,
+              disabled: off || hidden.includes(action),
               // Inline: T3 Code's stylesheet only has the utility classes T3 itself uses.
-              style: !target || status?.busy || locked ? { opacity: 0.5 } : undefined,
+              style: off || hidden.includes(action) ? { opacity: 0.5 } : undefined,
               onClick: () => run(action),
-              title: locked ? "Running setup… You can use it once it's done." : action.prompt,
+              title: titleOf(action),
               className:
                 "min-w-0 flex-1 truncate rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-accent hover:text-foreground",
               children: action.label,
             }),
+            // Only where it is known which project the thread is of.
+            project && store.isGlobal(action) ? eye(action) : null,
             jsx("button", {
               type: "button",
               onClick: () => edit(action),
               "aria-label": `Edit "${action.label}"`,
-              title: store.isGlobal(action) ? "Edit (used in every project)" : "Edit",
-              className:
-                "inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-              children: pencilIcon(),
+              title: editTitle(action),
+              className: iconButton,
+              children: icon(PENCIL),
             }),
           ],
         },
         action.id,
       );
-    const all = store.actions().filter(store.isGlobal);
-    const own = store.actions().filter((action) => store.isIn(action, project));
+    const all = revealed ? globals : shown.filter(store.isGlobal);
+    const own = shown.filter((action) => !store.isGlobal(action));
     // With a line after the text, like T3's separators; only when the project has its own actions.
     const heading = (text, scope) =>
       jsxs(
@@ -289,37 +353,78 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
       : all.map(row);
     const body = jsxs("div", {
       className: "flex flex-col",
+      "data-t3code-extras-actions": "",
       children: [
+        // The rest has keys: it stays as it is, with its focus, when the number of rows changes.
         ...rows,
-        jsx("button", {
-          type: "button",
-          "data-t3code-extras-add-action": "",
-          onClick: add,
-          className:
-            "rounded-lg px-2.5 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground",
-          children: "+ Add action",
-        }),
+        jsx(
+          "button",
+          {
+            type: "button",
+            "data-t3code-extras-add-action": "",
+            onClick: add,
+            className:
+              "rounded-lg px-2.5 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground",
+            children: "+ Add action",
+          },
+          "add",
+        ),
+        hidden.length
+          ? jsxs(
+              "div",
+              {
+                className: "flex items-center gap-1 px-2.5 text-2xs text-muted-foreground",
+                "data-t3code-extras-hidden-line": "",
+                children: [
+                  jsx("span", { children: `${hidden.length} hidden here` }),
+                  jsx("button", {
+                    type: "button",
+                    onClick: () => setState({ revealed: revealed ? null : project.key }),
+                    "aria-expanded": revealed,
+                    title: revealed ? undefined : `Show what is hidden in ${project.name}`,
+                    "data-t3code-extras-show-hidden": "",
+                    className: "rounded-md px-1.5 py-1 text-foreground/80 hover:bg-accent hover:text-foreground",
+                    children: revealed ? "Done" : "Show",
+                  }),
+                ],
+              },
+              "hidden",
+            )
+          : null,
         // Only once the all-projects actions were changed; those of projects are never touched.
         store.globalsChanged()
-          ? jsx("button", {
-              type: "button",
-              onClick: () => store.askToRestore(),
-              title: "Only the actions for all projects; those of single projects stay",
-              className:
-                "rounded-lg px-2.5 py-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
-              children: "Restore default actions",
-            })
+          ? jsx(
+              "button",
+              {
+                type: "button",
+                onClick: () => store.askToRestore(),
+                title: "Only the actions for all projects; those of single projects stay",
+                className:
+                  "rounded-lg px-2.5 py-1 text-left text-2xs text-muted-foreground hover:bg-accent hover:text-foreground",
+                children: "Restore default actions",
+              },
+              "restore",
+            )
           : null,
         status?.text
-          ? jsx("p", {
-              className: `px-2.5 pt-1 text-2xs ${status.ok ? "text-muted-foreground" : "text-foreground/80"}`,
-              role: "status",
-              children: status.text,
-            })
+          ? jsx(
+              "p",
+              {
+                className: `px-2.5 pt-1 text-2xs ${status.ok ? "text-muted-foreground" : "text-foreground/80"}`,
+                role: "status",
+                children: status.text,
+              },
+              "status",
+            )
           : null,
         current.editing
-          ? jsx(editorComponent(), { editing: current.editing, projects, onChange: (editing) => setState({ editing }) })
+          ? jsx(
+              editorComponent(),
+              { editing: current.editing, projects, onChange: (editing) => setState({ editing }) },
+              "editor",
+            )
           : null,
+        jsx("style", { children: CSS }, "css"),
       ],
     });
     // T3 Code picks the panel's layout (full, compact, essential) from its measured height, leaving

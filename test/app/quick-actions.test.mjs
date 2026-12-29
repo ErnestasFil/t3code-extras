@@ -28,7 +28,11 @@ test(
   async () => {
     const { plan, report } = await buildQuickActionsPatch(source, { archive });
     assert.ok(plan.bindings.useProjects, report.join("\n"));
-    assert.ok(report.includes("projects: a thread shows the all-projects actions and its own project's: ok"));
+    assert.ok(
+      report.includes(
+        "projects: a thread shows its own project's actions and the all-projects ones not hidden there: ok",
+      ),
+    );
     assert.ok(plan.bindings.Section && plan.bindings.store && plan.bindings.ReactDOM, JSON.stringify(plan.bindings));
     assert.ok(report.includes("sending: ok"));
   },

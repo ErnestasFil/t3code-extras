@@ -40,13 +40,28 @@ plain list, without group labels.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/quick-actions-projects-dark.png">
-  <img src="../images/quick-actions-projects.png" width="320" alt="Quick actions in a thread of acme/web: Implement and Review for all projects, then Run migrations and Update screenshots only for acme/web">
+  <img src="../images/quick-actions-projects.png" width="320" alt="Quick actions in a thread of acme/web: Review and Open PR for all projects, with an eye button on Review under the mouse, then Implement and Run migrations only for acme/web">
 </picture>
 
 - Actions you saved before this choice existed are for all projects, unchanged.
 - A project is its git repository, so all T3 Code projects and worktrees of one repository share their actions. A
   project without a git remote is on its own; when it gets a remote later, it keeps its actions.
 - New (draft) threads show the actions of the project they are for.
+
+### Hide an all-projects action in one project
+
+For example when a project has its own **Implement** and the general one is in the way.
+
+- **Hide:** move the mouse over the action, or go to it with Tab, and press the crossed-out eye before the pencil. It
+  is hidden in this project only, right away. On a touch screen the eye is always there.
+- **Show again:** while something is hidden, a line under the list says so, such as "1 hidden here". **Show** opens the
+  hidden actions in their place, greyed, each with an eye that brings it back. **Done** closes them.
+- Hidden actions aren't offered by [New branch](new-branch.md) for that project either.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/quick-actions-hidden-dark.png">
+  <img src="../images/quick-actions-hidden.png" width="600" alt="The same panel twice: with the line 1 hidden here and Show, and opened, with the general Implement greyed in its place, an eye button next to it, and Done">
+</picture>
 
 ## Editing actions
 
@@ -55,10 +70,12 @@ plain list, without group labels.
 - **+ Add action** adds your own. It starts as **All projects**.
 - **Available in** decides where the action shows: **All projects**, or **Selected projects** with a searchable list
   to add projects from. In a thread, that starts with the thread's project. You can change it at any time.
-- The line under the prompt says where the action shows. For an all-projects action it says that your changes apply
-  everywhere.
-- **Restore default actions** brings back the default all-projects actions, and removes your own all-projects ones
-  (it asks first and names them). Actions of single projects always stay.
+- **Except in**, under **All projects**, lists the projects the action is hidden in. Add or remove some there, also for
+  projects you have no thread open in. Saving with **Selected projects** drops this list.
+- The line under the prompt says where the action shows, such as "Shows in all projects except acme/web". For an
+  all-projects action it also says that your changes apply everywhere it shows.
+- **Restore default actions** brings back the default all-projects actions, also where you hid them, and removes your
+  own all-projects ones (it asks first and names them). Actions of single projects always stay.
 - ⌘Enter saves.
 - Actions are saved on this Mac, in T3 Code's own settings storage. Every open window follows a change. They are kept
   across T3 Code updates. Until you change the list, the defaults are shown.
@@ -68,11 +85,19 @@ plain list, without group labels.
   <img src="../images/quick-actions-editor.png" width="500" alt="The dialog of a new action, available only in acme/web">
 </picture>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/quick-actions-except-dark.png">
+  <img src="../images/quick-actions-except.png" width="500" alt="The dialog of Implement, for all projects, with acme/web under Except in">
+</picture>
+
 ### Every action in one place
 
 Settings → T3 Code Extras → **Quick actions** lists every action by where it shows, with **Edit** and **Remove**, also
 those of projects you have no thread open in. When a project is removed from T3 Code or its repository is renamed, its
 actions stay listed there under the old name: edit one to move it to another project.
+
+An all-projects action that is hidden somewhere says so in its row: "Not in acme/web", or "Not in 3 projects" with the
+names when you point at it. A removed or renamed project stays in **Except in** under its old name until you remove it.
 
 ## How it behaves
 
@@ -88,10 +113,11 @@ actions stay listed there under the old name: edit one to move it to another pro
 
 ## Known limits
 
-- If this T3 Code build's list of projects can't be found, only the all-projects actions show in threads. The others
-  are kept and stay listed in Settings.
+- If this T3 Code build's list of projects can't be found, only the all-projects actions show in threads, also hidden
+  ones. The others are kept and stay listed in Settings.
 - An older version of T3 Code Extras shows every action in all projects, and forgets the chosen projects when the list
-  is changed there. The names and prompts stay.
+  is changed there. The names and prompts stay. A version before hiding existed shows hidden actions again, and forgets
+  where they were hidden when the list is changed there.
 - Moving the section needs T3 Code 0.1.14 or newer, where the thread panel has movable sections. If this T3 Code
   build doesn't have the parts it needs, Quick actions is shown inside the **Automations** section instead and
   moves along with it.

@@ -171,6 +171,30 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
     }),
   );
 
+  const REPOSITORY = "repo:github.com/acme/shop";
+  const hiddenHere = {
+    "t3code-extras:quick-actions:v1": JSON.stringify({
+      actions: [
+        { id: "implement", label: "Implement", prompt: "x", except: [{ key: REPOSITORY, name: "acme/shop" }] },
+        { id: "review", label: "Review", prompt: "x", except: [{ key: "repo:github.com/acme/web", name: "acme/web" }] },
+      ],
+    }),
+    "t3code-extras:new-branch:v1": JSON.stringify({ project: REPOSITORY, send: { [REPOSITORY]: "implement" } }),
+  };
+  test(
+    "a quick action hidden in the project isn't offered, and Nothing is chosen in its place",
+    on({ stored: hiddenHere }, async ({ open, click, until, evaluate }) => {
+      await open();
+      assert.equal(await evaluate(`${picker("When ready, send")}.innerText.trim()`), "Nothing");
+      await click(picker("When ready, send"));
+      await until(`document.querySelector('[role="option"]')`);
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll('[role="option"]')].map((o) => o.innerText)`), [
+        "Nothing",
+        "Review",
+      ]);
+    }),
+  );
+
   const option = (group, name) =>
     `[...document.querySelectorAll('[role="group"]')].find((g) => g.innerText.startsWith("${group}"))?.querySelector('[role="option"][data-t3code-extras-picker-value$="${name}"]')`;
   test(

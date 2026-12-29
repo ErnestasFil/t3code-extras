@@ -21,6 +21,7 @@ export function createQuickActionsEditor() {
 .t3x-qa-seg button[aria-checked=true]{background:var(--secondary);color:var(--foreground);font-weight:600;box-shadow:inset 0 0 0 1px var(--border)}
 .t3x-qa-seg button:focus-visible,.t3x-qa-chip button:focus-visible,.t3x-qa-btn:focus-visible{outline:2px solid var(--ring,var(--primary));outline-offset:1px}
 .t3x-qa-projects{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
+.t3x-qa-except{font-size:12px;color:var(--muted-foreground)}
 .t3x-qa-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:3px 4px 3px 8px;border-radius:6px;background:var(--secondary);font-size:12px}
 .t3x-qa-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .t3x-qa-chip button{display:inline-flex;flex:none;padding:3px;border:0;border-radius:4px;background:none;color:var(--muted-foreground);cursor:pointer}
@@ -43,7 +44,12 @@ export function createQuickActionsEditor() {
 
   // Where the action shows, and what saving changes for other projects.
   // chosen: null for all projects, else [{ name }]; before: the same as it is saved.
-  function noteText({ isNew, chosen, before }) {
+  // except: the projects an action for all projects is hidden in.
+  function noteText({ isNew, chosen, before, except = [] }) {
+    if (chosen === null && except.length) {
+      const where = `Shows in all projects except ${listNames(except)}.`;
+      return isNew || before !== null ? where : `${where} Your changes apply everywhere else.`;
+    }
     if (chosen === null) {
       if (isNew) return "Shown in every project.";
       return before === null
@@ -57,7 +63,8 @@ export function createQuickActionsEditor() {
 
   // Editor props: editing (the action, with isNew, and `suggested`: the project "Selected projects"
   // starts with), projects (T3's projects, or null when they aren't known), onChange(editing or
-  // null, which closes it).
+  // null, which closes it). The exceptions are the saved ones with `editing.exceptChanges` on top, so
+  // the dialog follows other windows; "Selected projects" leaves them out but keeps the changes.
   function make({ getBindings, store, Picker }) {
     return function Editor({ editing, projects, onChange }) {
       const { React, jsx, jsxs, ReactDOM } = getBindings();
@@ -92,9 +99,18 @@ export function createQuickActionsEditor() {
       const chosen = global ? null : store.projectsOf(editing, entries);
       const saved = editing.isNew ? null : store.actions().find((a) => a.id === editing.id);
       const before = saved && !store.isGlobal(saved) ? store.projectsOf(saved, entries) : null;
+      const except = store.exceptionsOf({ except: store.changedExcept(saved?.except, editing.exceptChanges) }, entries);
+      const { add = [], remove: removed = [] } = editing.exceptChanges ?? {};
+      const addExcept = (project) =>
+        update({ exceptChanges: { add: [...add, ...toSave([project])], remove: removed } });
+      const dropExcept = ({ key }) => {
+        // Also saved under the key it had before it got a remote.
+        const keys = [...(entries.find((e) => e.key === key)?.keys ?? [key])];
+        update({ exceptChanges: { add: add.filter((p) => !keys.includes(p.key)), remove: [...removed, ...keys] } });
+      };
       const toSave = (list) => list.map(({ key, name }) => ({ key, name }));
       const setChosen = (list) => update({ projects: toSave(list) });
-      const left = entries.filter((e) => e.usable && !chosen?.some((p) => p.key === e.key));
+      const left = entries.filter((e) => e.usable && !(chosen ?? except).some((p) => p.key === e.key));
       const suggested = entries.find((e) => e.usable && e.key === editing.suggested);
       // Only offered when there is something to choose, or it was chosen before.
       const canChoose = !global || entries.some((e) => e.usable) || Boolean(editing.lastProjects);
@@ -138,7 +154,7 @@ export function createQuickActionsEditor() {
           "aria-hidden": true,
           children: jsx("path", { d: "M18 6 6 18M6 6l12 12" }),
         });
-      const chip = (project) =>
+      const chip = (project, onRemove) =>
         jsxs(
           "span",
           {
@@ -153,13 +169,35 @@ export function createQuickActionsEditor() {
                 type: "button",
                 title: "Remove",
                 "aria-label": `Remove ${project.name}`,
-                onClick: () => setChosen(chosen.filter((p) => p.key !== project.key)),
+                onClick: onRemove,
                 children: removeIcon(),
               }),
             ],
           },
           project.key,
         );
+      // The searchable list to add one more project from.
+      const adder = (label, emptyText, onAdd) =>
+        left.length
+          ? jsx(
+              Picker.Component,
+              {
+                value: "",
+                emptyText,
+                label,
+                placeholder: "Search projects…",
+                options: left.map((e) => ({
+                  value: e.key,
+                  label: e.name,
+                  // T3's own name for it, when the repository's says something else.
+                  hint: e.titles.some((t) => e.name.split("/").at(-1) === t || e.name === t) ? undefined : e.titles[0],
+                  keywords: e.titles,
+                })),
+                onChange: (key) => onAdd(left.find((e) => e.key === key)),
+              },
+              "add",
+            )
+          : null;
 
       const dialog = jsxs("dialog", {
         ref,
@@ -234,34 +272,37 @@ export function createQuickActionsEditor() {
                 {
                   className: "t3x-qa-projects",
                   children: [
-                    ...chosen.map(chip),
-                    left.length
-                      ? jsx(
-                          Picker.Component,
-                          {
-                            value: "",
-                            emptyText: chosen.length ? "Add a project…" : "Choose a project…",
-                            label: "Add a project",
-                            placeholder: "Search projects…",
-                            options: left.map((e) => ({
-                              value: e.key,
-                              label: e.name,
-                              // T3's own name for it, when the repository's says something else.
-                              hint: e.titles.some((t) => e.name.split("/").at(-1) === t || e.name === t)
-                                ? undefined
-                                : e.titles[0],
-                              keywords: e.titles,
-                            })),
-                            onChange: (key) => setChosen([...chosen, left.find((e) => e.key === key)]),
-                          },
-                          "add",
-                        )
-                      : null,
+                    ...chosen.map((project) =>
+                      chip(project, () => setChosen(chosen.filter((p) => p.key !== project.key))),
+                    ),
+                    adder("Add a project", chosen.length ? "Add a project…" : "Choose a project…", (project) =>
+                      setChosen([...chosen, project]),
+                    ),
                   ],
                 },
                 "projects",
               )
-            : null,
+            : except.length || left.length
+              ? jsxs(
+                  "div",
+                  {
+                    className: "t3x-qa-projects",
+                    role: "group",
+                    "aria-label": "Except in",
+                    "data-t3code-extras-except": "",
+                    children: [
+                      jsx("span", { className: "t3x-qa-except", children: "Except in" }, "label"),
+                      ...except.map((project) => chip(project, () => dropExcept(project))),
+                      adder(
+                        "Except in: add a project",
+                        except.length ? "Add a project…" : "Choose a project…",
+                        addExcept,
+                      ),
+                    ],
+                  },
+                  "except",
+                )
+              : null,
           label("Prompt"),
           jsx(
             "textarea",
@@ -281,7 +322,7 @@ export function createQuickActionsEditor() {
               className: "t3x-qa-note",
               role: "status",
               "data-t3code-extras-scope-note": "",
-              children: `${noteText({ isNew: editing.isNew, chosen, before })} ⌘Enter saves.`,
+              children: `${noteText({ isNew: editing.isNew, chosen, before, except })} ⌘Enter saves.`,
             },
             "note",
           ),

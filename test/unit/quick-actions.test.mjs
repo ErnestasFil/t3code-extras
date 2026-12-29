@@ -510,3 +510,230 @@ test("without T3's projects only all projects can be chosen, but a project's act
   buttons.props.children.at(-1).props.onClick();
   assert.deepEqual(savedList(), [{ ...mine, projects: [WEB] }]);
 });
+
+// ---------------------------------------------------------------- hidden in one project
+const elementsOf = (node, test, out = []) => {
+  if (Array.isArray(node)) node.forEach((n) => elementsOf(n, test, out));
+  else if (node && typeof node === "object" && node.props) {
+    if (test(node)) out.push(node);
+    elementsOf(node.props.children, test, out);
+  }
+  return out;
+};
+const entryFor = (store, projects, id) => store.entryOf(store.projectEntries(projects), "env", id);
+const idsIn = (store, projects, id) => store.shownIn(entryFor(store, projects, id)).map((a) => a.id);
+
+test("an action hidden in one project shows in every other one, and nothing else of the list changes", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  store.saveAction({ id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] });
+  store.setHidden("review", entryFor(store, projects, "web-fix"), true);
+  store.setHidden("review", entryFor(store, projects, "web"), true); // twice is once
+  store.setHidden("migrate", entryFor(store, projects, "web"), true); // not for all projects: left alone
+  assert.deepEqual(savedList(), [
+    ...store.DEFAULT_ACTIONS.map((a) => (a.id === "review" ? { ...a, except: [WEB] } : a)),
+    { id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] },
+  ]);
+  const without = ["implement", "open-pr", "address-comments"];
+  assert.deepEqual(idsIn(store, projects, "web"), [...without, "migrate"]);
+  assert.deepEqual(idsIn(store, projects, "web-fix"), [...without, "migrate"]);
+  const all = store.DEFAULT_ACTIONS.map((a) => a.id);
+  assert.deepEqual(idsIn(store, projects, "mobile"), all);
+  assert.deepEqual(
+    store.shownIn(null).map((a) => a.id),
+    all,
+    "a project that isn't known",
+  );
+  store.removeAction("migrate");
+  store.setHidden("review", entryFor(store, projects, "web"), false);
+  assert.equal(storage.has(KEY), false, "the defaults again: nothing is saved");
+});
+
+test("an action hidden before the project got a remote stays hidden, and can be shown again", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  store.setHidden("review", entryFor(store, projects, "notes"), true);
+  assert.deepEqual(savedList()[1].except, [{ key: "project:env:notes", name: "notes" }]);
+  projects[3].repositoryIdentity = { canonicalKey: "github.com/acme/notes", displayName: "acme/notes" };
+  assert.ok(!idsIn(store, projects, "notes").includes("review"));
+  assert.deepEqual(store.exceptionsOf(store.actions()[1], store.projectEntries(projects)), [
+    { key: "repo:github.com/acme/notes", name: "acme/notes", known: true },
+  ]);
+  store.setHidden("review", entryFor(store, projects, "notes"), false);
+  assert.ok(idsIn(store, projects, "notes").includes("review"));
+});
+
+test("exceptions are only on actions for all projects, and unusable ones are dropped", () => {
+  saveList([
+    { ...mine, id: "a", except: [{ key: 1 }, null, WEB] },
+    { ...mine, id: "b", except: [{}] },
+    { ...mine, id: "c", except: "x" },
+    { ...mine, id: "d", projects: [WEB], except: [WEB] },
+  ]);
+  assert.deepEqual(client().internals.store.actions(), [
+    { ...mine, id: "a", except: [WEB] },
+    { ...mine, id: "b" },
+    { ...mine, id: "c" },
+    { ...mine, id: "d", projects: [WEB] },
+  ]);
+});
+
+test("two windows: both follow, and saving an edit keeps what the other one hid or showed meanwhile", () => {
+  const projects = fakeProjects();
+  const target = new EventTarget();
+  globalThis.window = target;
+  try {
+    const [one, other] = [createQuickActionsStore(), createQuickActionsStore()];
+    one.setHidden("review", entryFor(one, projects, "web"), true);
+    assert.ok(!idsIn(other, projects, "web").includes("review"));
+    const editing = { ...one.actions()[1], isNew: false };
+    // The other window's storage event has not arrived here yet.
+    saveList(savedList().map((a) => (a.id === "review" ? { ...a, except: [MOBILE] } : a)));
+    one.saveAction({ ...editing, label: "My review" });
+    assert.deepEqual([savedList()[1].label, savedList()[1].except], ["My review", [MOBILE]]);
+    one.saveAction({ ...editing, exceptChanges: { add: [WEB, MOBILE], remove: [] } });
+    assert.deepEqual(savedList()[1].except, [MOBILE, WEB]);
+    one.saveAction({ ...editing, projects: [WEB] });
+    assert.equal("except" in savedList()[1], false);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("Restore default actions also brings back hidden ones, and says so", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  store.setHidden("review", entryFor(store, projects, "web"), true);
+  assert.equal(store.globalsChanged(), true, "a default with only an exception counts as changed");
+  let question;
+  globalThis.confirm = (text) => ((question = text), true);
+  try {
+    store.askToRestore();
+    assert.match(question, /hidden in a project show there again/);
+    assert.equal(storage.has(KEY), false);
+    store.saveAction({ id: "custom-1", label: "Deploy", prompt: "deploy" });
+    store.askToRestore();
+    assert.doesNotMatch(question, /hidden/);
+  } finally {
+    delete globalThis.confirm;
+  }
+});
+
+test("the panel: hide with one click, a line that opens what is hidden, and an eye to bring it back", () => {
+  const projects = fakeProjects();
+  const c = client({ projects });
+  const { store } = c.internals;
+  const panel = (projectId = "web") => {
+    const block = c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId });
+    const one = (test) => elementsOf(block, test)[0]?.props;
+    const rowOf = (id) => one((n) => n.props["data-t3code-extras-action"] === id);
+    return {
+      ids: shownIn(c, { projectId }),
+      name: (id) => rowOf(id).children[0].props,
+      eye: (id) => rowOf(id).children[1]?.props,
+      line: elementsOf(one((n) => "data-t3code-extras-hidden-line" in n.props)?.children, (n) => n.type === "span")[0]
+        ?.props.children,
+      show: one((n) => "data-t3code-extras-show-hidden" in n.props),
+      add: one((n) => n.props.children === "+ Add action"),
+    };
+  };
+  const click = { detail: 1 };
+  assert.equal(panel().line, undefined);
+  assert.deepEqual(
+    [panel().eye("review")["aria-label"], panel().eye("review").title],
+    ["Hide in acme/web", "Hide in acme/web"],
+  );
+  assert.equal(panel("gone").eye("review"), undefined, "not in a thread whose project isn't known");
+  store.saveAction({ id: "migrate", label: "Migrate", prompt: "m", projects: [WEB] });
+  assert.equal(panel().eye("migrate"), undefined, "not on the project's own");
+
+  panel().eye("review").onClick(click);
+  assert.deepEqual(panel().ids.actions, ["implement", "open-pr", "address-comments", "migrate"]);
+  assert.equal(panel().line, "1 hidden here");
+  assert.deepEqual([panel("mobile").line, panel("mobile").ids.actions.length], [undefined, 4]);
+
+  // Open: in its place, greyed, with the way back.
+  assert.equal(panel().show.children, "Show");
+  panel().show.onClick();
+  assert.equal(panel().show.children, "Done");
+  assert.deepEqual(panel().ids.actions, ["implement", "review", "open-pr", "address-comments", "migrate"]);
+  assert.deepEqual([panel().name("review").disabled, panel().name("implement").disabled], [true, false]);
+  assert.equal(panel().eye("review")["aria-label"], "Show in acme/web");
+  panel().eye("implement").onClick(click);
+  assert.equal(panel().line, "2 hidden here");
+  assert.equal(panel().ids.actions[0], "implement", "stays in place while open");
+  for (const id of ["implement", "review"]) panel().eye(id).onClick(click);
+  assert.equal(panel().line, undefined);
+  panel().eye("review").onClick(click);
+  assert.equal(panel().show.children, "Show", "closed again for the next one");
+
+  // Every one hidden: no label, the rest stays.
+  for (const id of ["implement", "open-pr", "address-comments"]) panel().eye(id).onClick(click);
+  assert.deepEqual(panel().ids, { actions: ["migrate"], groups: ["project"] });
+  assert.equal(panel().line, "4 hidden here");
+  assert.ok(panel().add);
+  store.removeAction("migrate");
+  assert.deepEqual(panel().ids, { actions: [], groups: [] });
+  assert.ok(panel().add && panel().show);
+});
+
+test("the dialog: Except in, for an action for all projects", () => {
+  const projects = fakeProjects();
+  const gone = { key: "repo:github.com/acme/old", name: "acme/old" };
+  saveList([{ ...mine, except: [gone] }]);
+  const c = client({ projects });
+  const { store } = c.internals;
+  let editing = { ...store.actions()[0], isNew: false, suggested: WEB.key };
+  const view = () => {
+    const dialog = c.internals.editorComponent()({ editing, projects, onChange: (next) => (editing = next) });
+    const [all, selected] = elementsOf(dialog, (n) => n.props.role === "radio").map((n) => n.props);
+    const [except] = elementsOf(dialog, (n) => "data-t3code-extras-except" in n.props);
+    const chips = elementsOf(except, (n) => n.props["data-t3code-extras-chosen-project"]);
+    return {
+      all,
+      selected,
+      chips: chips.map((n) => n.props.children[0].props.children),
+      drop: (i) => chips[i].props.children[1].props.onClick(),
+      picker: elementsOf(except, (n) => n.type?.name === "Picker")[0]?.props,
+      note: elementsOf(dialog, (n) => "data-t3code-extras-scope-note" in n.props)[0].props.children,
+      button: (text) => elementsOf(dialog, (n) => n.type === "button" && n.props.children === text)[0].props,
+    };
+  };
+  assert.deepEqual(view().chips, ["acme/old (not in T3 Code)"]);
+  assert.deepEqual(
+    view().picker.options.map((o) => o.label),
+    ["acme/mobile", "acme/web", "notes"],
+  );
+  view().picker.onChange(WEB.key);
+  view().drop(0);
+  assert.deepEqual(view().chips, ["acme/web"]);
+  assert.match(view().note, /^Shows in all projects except acme\/web\. /);
+
+  // To some projects and back: the exceptions are back too.
+  view().selected.onClick();
+  assert.deepEqual([view().chips, view().picker], [[], undefined]);
+  view().all.onClick();
+  assert.deepEqual(view().chips, ["acme/web"]);
+
+  // Hidden somewhere else while the dialog is open: it follows, and saving keeps both.
+  store.setHidden("review", entryFor(store, projects, "mobile"), true);
+  assert.deepEqual(view().chips, ["acme/mobile", "acme/web"]);
+  view().button("Reset").onClick();
+  assert.deepEqual(view().chips, ["acme/mobile", "acme/web"], "Reset is for the name and the prompt");
+  view().button("Save").onClick();
+  assert.deepEqual(savedList(), [{ ...store.defaultOf("review"), except: [MOBILE, WEB] }]);
+
+  // Switched and saved: the exceptions are gone.
+  editing = { ...store.actions()[0], isNew: false, suggested: WEB.key };
+  view().selected.onClick();
+  view().button("Save").onClick();
+  assert.deepEqual(savedList(), [{ ...store.defaultOf("review"), projects: [WEB] }]);
+
+  // A new action can have exceptions, too; an exception put in and taken out again leaves nothing.
+  editing = { id: "custom-1", label: "Deploy", prompt: "d", isNew: true };
+  view().picker.onChange(WEB.key);
+  view().picker.onChange(MOBILE.key);
+  view().drop(0);
+  view().button("Add").onClick();
+  assert.deepEqual(savedList().at(-1), { id: "custom-1", label: "Deploy", prompt: "d", except: [MOBILE] });
+});
