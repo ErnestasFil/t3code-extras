@@ -20,8 +20,9 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
 
   // ---------------------------------------------------------------- state
   // editing: the dialog's action; status: { [threadKey]: ... }; revealed: the key of the project whose
-  // hidden actions are shown, greyed.
-  let state = { editing: null, status: {}, revealed: null };
+  // hidden actions are shown, greyed; drag: the action being dragged, { threadKey, id, over }, over: the one
+  // whose place it takes; moved: { threadKey, text }, the last move, for screen readers.
+  let state = { editing: null, status: {}, revealed: null, drag: null, moved: null };
   const listeners = new Set();
   const getState = () => state;
   function setState(changes) {
@@ -149,6 +150,109 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
     return { sent: false, unconfirmed: true };
   }
 
+  // ---------------------------------------------------------------- sorting
+  // Like T3's own sections: a press becomes a drag after 4px, nothing moves until the drop, and a line shows
+  // where that puts the action. T3's drag library starts its drags from the section's grip only, so the two
+  // never meet. A finger scrolls the panel, as T3's grips aren't there for touch either.
+  const DRAG_DISTANCE = 4;
+  // This far outside its group, a drop still counts as one at the group's end.
+  const DROP_MARGIN = 40;
+
+  // Which row of the same group is at this point? Its own row when the point is away from the group.
+  function rowAt(row, x, y) {
+    const { t3codeExtrasActionScope: scope } = row.dataset;
+    const block = row.closest("[data-t3code-extras-actions]");
+    const rows = [...(block?.querySelectorAll("[data-t3code-extras-action]") ?? [])]
+      .filter((r) => r.dataset.t3codeExtrasActionScope === scope)
+      .map((r) => ({ row: r, box: r.getBoundingClientRect() }));
+    if (rows.length === 0) return row;
+    const { left, right, top } = rows[0].box;
+    const { bottom } = rows.at(-1).box;
+    if (x < left - DROP_MARGIN || x > right + DROP_MARGIN || y < top - DROP_MARGIN || y > bottom + DROP_MARGIN)
+      return row;
+    return (rows.find(({ box }) => y < box.bottom) ?? rows.at(-1)).row;
+  }
+
+  const listen = (win, listeners) => {
+    for (const [type, listener] of Object.entries(listeners)) win.addEventListener(type, listener, true);
+    return () => {
+      for (const [type, listener] of Object.entries(listeners)) win.removeEventListener(type, listener, true);
+    };
+  };
+
+  // A click sends a prompt, so from the start of a drag until just after the release there is none, also
+  // when the drag was cancelled in between. A new press means that the release was missed.
+  function swallowClicks(win, pointerId) {
+    const released = (event) => event.pointerId === pointerId && setTimeout(stop, 50);
+    const stop = listen(win, {
+      click(event) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      },
+      pointerup: released,
+      pointercancel: released,
+      pointerdown: (event) => event.pointerId === pointerId && stop(),
+    });
+  }
+
+  let stopPress = null; // ends the press or drag that is going on, without a drop
+
+  // A press on an action's name, which is a click unless it becomes a drag. `drop(over)` gets the id of the
+  // action whose place it takes.
+  function press(event, id, threadKey, drop) {
+    if (event.button !== 0 || event.ctrlKey || event.pointerType === "touch") return;
+    stopPress?.();
+    const win = globalThis.window;
+    const { currentTarget: button, pointerId, clientX, clientY } = event;
+    const row = button.closest("[data-t3code-extras-action]");
+    let at = { x: clientX, y: clientY };
+    let dragging = false;
+    // The rows as they are now: the list may have changed, and the panel may have been scrolled.
+    const follow = () => {
+      const over = rowAt(row, at.x, at.y);
+      if (over.dataset.t3codeExtrasAction !== getState().drag?.over)
+        setState({ drag: { threadKey, id, over: over.dataset.t3codeExtrasAction } });
+      return over;
+    };
+    const ours = (listener) => (e) => e.pointerId === pointerId && listener(e);
+    const stopListening = listen(win, {
+      pointermove: ours((e) => {
+        if (e.buttons === 0) return stopPress(); // released where it couldn't be heard
+        at = { x: e.clientX, y: e.clientY };
+        if (!dragging) {
+          if (Math.hypot(at.x - clientX, at.y - clientY) <= DRAG_DISTANCE) return;
+          if (!button.isConnected) return stopPress();
+          dragging = true;
+          swallowClicks(win, pointerId);
+          button.setPointerCapture(pointerId);
+        }
+        // A row at the edge of a scrolled panel comes into view.
+        follow().scrollIntoView({ block: "nearest" });
+      }),
+      pointerup: ours(() => {
+        const over = dragging ? follow().dataset.t3codeExtrasAction : id;
+        stopPress();
+        if (over !== id) drop(over);
+      }),
+      pointercancel: ours(() => stopPress()),
+      // Also when the row was taken away or moved, by a change of the list.
+      lostpointercapture: ours(() => stopPress()),
+      scroll: () => dragging && follow(),
+      keydown(e) {
+        if (!dragging || e.key !== "Escape") return;
+        // Not T3's Escape, which interrupts a turn.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        stopPress();
+      },
+    });
+    stopPress = () => {
+      stopPress = null;
+      stopListening();
+      if (dragging) setState({ drag: null });
+    };
+  }
+
   // ---------------------------------------------------------------- UI
   let Boundary = null;
   function safely(Component, props) {
@@ -173,8 +277,14 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
   }
 
   // The eye button is there all the time, only not seen until the row is used: no row changes its width.
-  // Where something can be touched, it is always seen.
+  // Where something can be touched, it is always seen. The line of a drag looks like T3's for its sections.
   const CSS = `
+.t3x-qa-row{position:relative}
+.t3x-qa-row[data-t3code-extras-dragged]{opacity:.4}
+.t3x-qa-row[data-t3code-extras-dragged] button{cursor:grabbing}
+.t3x-qa-row[data-t3code-extras-drop]::after{content:"";position:absolute;z-index:1;left:8px;right:8px;height:2px;border-radius:2px;background:var(--primary);pointer-events:none}
+.t3x-qa-row[data-t3code-extras-drop=before]::after{top:0}
+.t3x-qa-row[data-t3code-extras-drop=after]::after{bottom:0}
 .t3x-qa-eye{transition:opacity .15s}
 @media (hover:hover) and (not (any-pointer:coarse)){
 .t3x-qa-row:not(:hover):not(:has(:focus-visible))>.t3x-qa-eye:not([data-t3code-extras-hidden=true]){opacity:0}
@@ -209,14 +319,17 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
     }));
 
   function QuickActions({ environmentId, threadId, draftId, projectId }) {
-    const { jsx, jsxs, Section, useProjects } = bindings();
+    const { React, jsx, jsxs, Section, useProjects } = bindings();
     const current = useQuickActionsState();
     const projects = typeof useProjects === "function" ? useProjects() : null;
-    const project = store.entryOf(store.projectEntries(projects), environmentId, projectId);
+    const entries = store.projectEntries(projects);
+    const project = store.entryOf(entries, environmentId, projectId);
     const locked = useSetupLocked(threadId, draftId);
     const target = draftId ? draftId : environmentId && threadId ? { environmentId, threadId } : null;
     const threadKey = draftId ?? `${environmentId}/${threadId}`;
     const status = current.status[threadKey];
+    // A drag ends with the thread it was started in.
+    React.useEffect(() => () => stopPress?.(), [threadKey]);
     const setStatus = (value) => setState({ status: { ...getState().status, [threadKey]: value } });
 
     const run = async (action) => {
@@ -289,24 +402,65 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
       if (hidden.includes(action)) return `Hidden in ${project.name}`;
       return locked ? "Running setup… You can use it once it's done." : action.prompt;
     };
+    const all = revealed ? globals : shown.filter(store.isGlobal);
+    const own = shown.filter((action) => !store.isGlobal(action));
+    const groupOf = (action) => (store.isGlobal(action) ? all : own);
+    const move = (action, over) => {
+      const ids = groupOf(action).map((a) => a.id);
+      store.moveAction(action.id, over, entries);
+      const sorted = store.actions().filter((a) => ids.includes(a.id));
+      const place = sorted.findIndex((a) => a.id === action.id) + 1;
+      if (place) setState({ moved: { threadKey, text: `${action.label}: ${place} of ${sorted.length}` } });
+    };
+    // Alt with an arrow, on any button of the row, which keeps the focus.
+    const moveByKey = (event, action) => {
+      const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      if (!step || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const group = groupOf(action);
+      const over = group[group.indexOf(action) + step];
+      if (!over || getState().drag) return;
+      const { currentTarget } = event;
+      move(action, over.id);
+      setTimeout(() => currentTarget?.scrollIntoView?.({ block: "nearest" }), 0);
+    };
+    const drag = current.drag?.threadKey === threadKey ? current.drag : null;
+    // The line is on the far side of the row that makes way.
+    const dropLine = (action) => {
+      if (drag?.over !== action.id || drag.id === action.id) return undefined;
+      const group = groupOf(action);
+      return group.findIndex((a) => a.id === drag.id) < group.indexOf(action) ? "after" : "before";
+    };
     const editTitle = (action) => {
       if (!store.isGlobal(action)) return "Edit";
       return action.except ? "Edit (used in other projects too)" : "Edit (used in every project)";
     };
-    const row = (action) =>
-      jsxs(
+    const row = (action) => {
+      const unusable = off || hidden.includes(action);
+      const sortable = groupOf(action).length > 1;
+      return jsxs(
         "div",
         {
           className: "t3x-qa-row group flex items-center gap-1",
           "data-t3code-extras-action": action.id,
+          "data-t3code-extras-action-scope": store.isGlobal(action) ? "all" : "project",
+          "data-t3code-extras-dragged": drag?.id === action.id ? "" : undefined,
+          "data-t3code-extras-drop": dropLine(action),
+          onKeyDown: (event) => moveByKey(event, action),
           children: [
             jsx("button", {
               type: "button",
-              disabled: off || hidden.includes(action),
+              // Not `disabled`: such a button can't be dragged, nor reached to move it by keyboard.
+              "aria-disabled": unusable,
               // Inline: T3 Code's stylesheet only has the utility classes T3 itself uses.
-              style: off || hidden.includes(action) ? { opacity: 0.5 } : undefined,
-              onClick: () => run(action),
-              title: titleOf(action),
+              style: unusable ? { opacity: 0.5 } : undefined,
+              onClick: () => (unusable ? undefined : run(action)),
+              onPointerDown: (event) => press(event, action.id, threadKey, (over) => move(action, over)),
+              title: sortable
+                ? `${titleOf(action)}\n\nDrag to move it, or press Option with the up or down arrow.`
+                : titleOf(action),
+              "aria-keyshortcuts": sortable ? "Alt+ArrowUp Alt+ArrowDown" : undefined,
               className:
                 "min-w-0 flex-1 truncate rounded-lg px-2.5 py-1.5 text-left text-sm text-foreground/80 hover:bg-accent hover:text-foreground",
               children: action.label,
@@ -325,8 +479,7 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
         },
         action.id,
       );
-    const all = revealed ? globals : shown.filter(store.isGlobal);
-    const own = shown.filter((action) => !store.isGlobal(action));
+    };
     // With a line after the text, like T3's separators; only when the project has its own actions.
     const heading = (text, scope) =>
       jsxs(
@@ -424,6 +577,16 @@ export function createQuickActionsClient(getPage, flags, store, editor, picker) 
               "editor",
             )
           : null,
+        jsx(
+          "span",
+          {
+            className: "sr-only",
+            role: "status",
+            "data-t3code-extras-moved": "",
+            children: current.moved?.threadKey === threadKey ? current.moved.text : "",
+          },
+          "moved",
+        ),
         jsx("style", { children: CSS }, "css"),
       ],
     });

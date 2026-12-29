@@ -1,5 +1,5 @@
-// Hiding a quick action in one project, on T3 Code's real chunks in headless Chrome: what needs a real page,
-// such as hovering, the focus, touch and widths (skipped without the app or Chrome). Only copies are read.
+// Hiding and sorting quick actions, on T3 Code's real chunks in headless Chrome: what needs a real page,
+// such as hovering, dragging, the focus, touch and widths (skipped without the app or Chrome). Only copies are read.
 import { before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { openQuickActionsPage, panelPage, settingsPage } from "../helpers/quick-actions-page.mjs";
@@ -20,6 +20,20 @@ const eye = (id, panel) => `${row(id, panel)}.querySelector(".t3x-qa-eye")`;
 const SHOW = `document.querySelector("[data-t3code-extras-show-hidden]")`;
 const opacity = (id) => `getComputedStyle(${eye(id)}).opacity`;
 const focused = "document.activeElement";
+const name = (id, panel) => `${row(id, panel)}.querySelector("button")`;
+const lines = `JSON.stringify([...document.querySelectorAll("[data-t3code-extras-drop]")].map((e) => [e.dataset.t3codeExtrasAction, e.dataset.t3codeExtrasDrop]))`;
+const dragged = `document.querySelector("[data-t3code-extras-dragged]")`;
+// What a click on an action leads to: without a composer here, it says that it was not sent.
+const RAN = `/Sending|sent/.test(document.body.innerText)`;
+// Long enough for a click that comes late to be seen.
+const settle = () => new Promise((done) => setTimeout(done, 120));
+// Another window saves a changed list. `change`: the body of a function of the list.
+const elsewhere = (change) => `(() => {
+  const key = "t3code-extras:quick-actions:v1";
+  const { actions } = JSON.parse(localStorage.getItem(key));
+  localStorage.setItem(key, JSON.stringify({ actions: ((list) => ${change})(actions) }));
+  window.dispatchEvent(new StorageEvent("storage", { key }));
+})()`;
 
 const skip = archive ? (hasChrome() ? {} : { skip: "no Chrome (set CHROME)" }) : skipWithoutApp;
 describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
@@ -150,6 +164,213 @@ describe("quick actions in T3's own page", { ...skip, concurrency: 2 }, () => {
         );
         assert.equal(await evaluate(`${mark}.innerText.trim()`), "Not in 3 projects ·");
         assert.equal(await evaluate(`${mark}.title`), "Not in acme/web, acme/docs, acme/mobile");
+      },
+    ),
+  );
+
+  const TWO = {
+    panels: [
+      { projectId: "web", width: 290 },
+      { projectId: "mobile", width: 290 },
+    ],
+  };
+  const savedIds = async (saved) => (await saved()).actions.map((a) => a.id);
+
+  test(
+    "dragging a row: a line shows the place, nothing jumps, the drop saves it everywhere and sends nothing",
+    on(TWO, async ({ evaluate, drag, until, ids, saved }) => {
+      const boxes = `JSON.stringify([...document.querySelectorAll("[data-t3code-extras-action] > *")].map((e) => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; }))`;
+      const before = await evaluate(boxes);
+      const held = await drag(name("implement"));
+      await held.to({ y: 4 });
+      assert.equal(await evaluate(`Boolean(${dragged})`), false, "4px are still a click");
+      await held.over(row("review"));
+      await until(dragged);
+      assert.equal(await evaluate(lines), '[["review","after"]]', "one line, in this panel only");
+      assert.equal(await evaluate(boxes), before, "no layout jump");
+      await held.over(row("own"));
+      assert.equal(await evaluate(lines), '[["review","after"]]', "not into the other group");
+      await held.to({ y: 600 });
+      assert.equal(await evaluate(lines), "[]", "far away it stays where it was");
+      await held.over(row("long"));
+      assert.equal(await evaluate(lines), '[["long","after"]]');
+      assert.deepEqual(await savedIds(saved), ["implement", "long", "review", "own"], "saved on the drop only");
+      await held.drop();
+      await until(`!${dragged}`);
+      assert.deepEqual(await savedIds(saved), ["long", "implement", "review", "own"]);
+      assert.deepEqual(
+        [await ids(), await ids(1)],
+        [
+          ["long", "implement", "review", "own"],
+          ["long", "implement", "review"],
+        ],
+      );
+      await settle();
+      assert.equal(await evaluate(RAN), false, "a drag never sends");
+      assert.equal(await evaluate("getSelection().toString()"), "");
+
+      const up = await drag(name("review"));
+      await up.over(row("long"));
+      assert.equal(await evaluate(lines), '[["long","before"]]');
+      await up.over(row("review"));
+      assert.equal(await evaluate(lines), "[]");
+      await up.drop();
+      await settle();
+      assert.equal(await evaluate(RAN), false, "nor does one that ends on its own row");
+      assert.deepEqual(await ids(), ["long", "implement", "review", "own"]);
+    }),
+  );
+
+  test(
+    "a click still runs the action, also when the mouse moves a little, and right after a drag",
+    on({}, async ({ evaluate, drag, click, until }) => {
+      const held = await drag(name("review"));
+      await held.over(row("long"));
+      await held.drop();
+      await settle();
+      assert.equal(await evaluate(RAN), false);
+      await click(name("review"));
+      await until(RAN);
+      await until(`document.body.innerText.includes("Review not sent")`);
+      const small = await drag(name("implement"));
+      await small.to({ x: 2, y: 2 });
+      await small.drop();
+      await until(`document.body.innerText.includes("Sending Implement")`);
+    }),
+  );
+
+  test(
+    "Escape cancels a drag, T3 doesn't hear it, and the release sends nothing",
+    on({}, async ({ evaluate, drag, press, ids }) => {
+      await evaluate(`window.addEventListener("keydown", (e) => { window.heard = e.key; })`);
+      const held = await drag(name("implement"));
+      await held.over(row("review"));
+      assert.equal(await evaluate(`Boolean(${dragged})`), true);
+      await press("Escape");
+      assert.equal(await evaluate(`Boolean(${dragged})`), false);
+      assert.equal(await evaluate("window.heard"), undefined);
+      // Released on the row it was pressed on: without more, that is a click.
+      await held.to({ y: 1 });
+      await held.drop();
+      await settle();
+      assert.equal(await evaluate(RAN), false);
+      assert.deepEqual(await ids(), ["implement", "long", "review", "own"]);
+      await press("Escape");
+      assert.equal(await evaluate("window.heard"), "Escape", "without a drag, Escape is T3's");
+    }),
+  );
+
+  test(
+    "the list changes in another window during a drag: nothing is lost, doubled or sent",
+    on({}, async ({ evaluate, drag, saved }) => {
+      const sorted = async () => (await savedIds(saved)).sort();
+      const during = async (change) => {
+        const held = await drag(name("implement"));
+        await held.over(row("review"));
+        await evaluate(elsewhere(change));
+        await settle();
+        await held.over(row("review"));
+        await held.drop();
+        await settle();
+        assert.equal(await evaluate(RAN), false, change);
+        assert.equal(await evaluate(`Boolean(${dragged})`), false, change);
+      };
+      await during(`[...list, { id: "new", label: "New", prompt: "n" }]`);
+      assert.deepEqual(await sorted(), ["implement", "long", "new", "own", "review"]);
+      await during(`[...list].reverse()`);
+      assert.deepEqual(await sorted(), ["implement", "long", "new", "own", "review"]);
+      await during(`list.filter((a) => a.id !== "implement")`);
+      assert.deepEqual(await sorted(), ["long", "new", "own", "review"]);
+    }),
+  );
+
+  test(
+    "while nothing can be sent the rows can be sorted, greyed ones too, but not by the eye or the pencil",
+    on({}, async ({ evaluate, drag, click, until, ids }) => {
+      await evaluate(
+        `globalThis.__t3xSetupLockStore = { get: () => true, version: () => 1, subscribe: () => () => {} }`,
+      );
+      await click(eye("long"));
+      await until(SHOW);
+      await click(SHOW);
+      await until(row("long"));
+      assert.equal(await evaluate(`${name("implement")}.getAttribute("aria-disabled")`), "true");
+      await click(name("implement"));
+      await click(name("long"));
+      for (const [from, over, expected] of [
+        ["implement", "review", ["long", "review", "implement", "own"]],
+        ["long", "review", ["review", "long", "implement", "own"]],
+      ]) {
+        const held = await drag(name(from));
+        await held.over(row(over));
+        await held.drop();
+        await settle();
+        assert.deepEqual(await ids(), expected);
+      }
+      assert.equal(await evaluate(RAN), false);
+      for (const button of [eye("implement"), `${row("implement")}.lastElementChild`]) {
+        const held = await drag(button);
+        await held.over(row("review"));
+        assert.equal(await evaluate(`Boolean(${dragged})`), false);
+        await held.drop();
+      }
+      assert.deepEqual(await ids(), ["review", "long", "implement", "own"]);
+    }),
+  );
+
+  test(
+    "by keyboard: Alt with an arrow moves the row, which keeps the focus, and says its place",
+    on({}, async ({ evaluate, press, until, ids }) => {
+      await press("Tab");
+      for (const [key, place] of [
+        ["ArrowDown", 2],
+        ["ArrowDown", 3],
+        ["ArrowUp", 2],
+      ]) {
+        await press(key, { alt: true });
+        await until(`document.querySelector("[data-t3code-extras-moved]").innerText === "Implement: ${place} of 3"`);
+        assert.equal(await evaluate(`${focused} === ${name("implement")}`), true);
+      }
+      assert.deepEqual(await ids(), ["long", "implement", "review", "own"]);
+      await press("Tab");
+      await press("ArrowUp", { alt: true });
+      assert.deepEqual(await ids(), ["implement", "long", "review", "own"]);
+      assert.equal(await evaluate(`${focused} === ${eye("implement")}`), true, "also from the row's other buttons");
+      assert.equal(await evaluate(RAN), false);
+    }),
+  );
+
+  test(
+    "in a panel that scrolls: a drag past its edge goes on, and a finger scrolls instead of dragging",
+    on(
+      {
+        panels: [{ projectId: "docs", width: 290, height: 150 }],
+        actions: Array.from({ length: 12 }, (_, i) => action(`a${i}`, `Action ${i}`)),
+      },
+      async ({ evaluate, drag, send, until, ids }) => {
+        const top = `document.querySelector("[data-panel]").scrollTop`;
+        const held = await drag(name("a0"));
+        for (let i = 0; i < 20; i++) await held.to({ x: i, y: 110 });
+        assert.ok((await evaluate(top)) > 0);
+        const at = JSON.parse(await evaluate(lines))[0][0];
+        await held.drop();
+        await settle();
+        const now = await ids();
+        assert.equal(now.indexOf("a0"), Number(at.slice(1)));
+        assert.equal(now.length, 12);
+        const box = `(() => { const b = document.querySelector("[data-panel]"); b.scrollTop = 0; const r = b.getBoundingClientRect(); return { x: r.x + 80, y: r.y + 110 }; })()`;
+        const finger = await evaluate(box);
+        await send("Emulation.setTouchEmulationEnabled", { enabled: true });
+        await send("Input.synthesizeScrollGesture", {
+          ...finger,
+          yDistance: -80,
+          gestureSourceType: "touch",
+          speed: 400,
+        });
+        await until(`${top} > 0`);
+        await settle();
+        assert.deepEqual(await ids(), now);
+        assert.equal(await evaluate(RAN), false);
       },
     ),
   );
