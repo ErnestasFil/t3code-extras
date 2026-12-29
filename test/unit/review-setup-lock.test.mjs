@@ -29,6 +29,11 @@ const CHUNK = [
 test("locate: the chat view's setup hook, the composer's banners and its voice state", async () => {
   const plan = planSetupLock(CHUNK);
   assert.deepEqual(plan.bindings, { React: "Z", jsx: "$" });
+  // Since T3 build 6952 JSX is called without a wrapper.
+  const plain = CHUNK.replaceAll("(0,$.jsx)(", " $.jsx(");
+  assert.notEqual(plain, CHUNK);
+  assert.deepEqual(planSetupLock(plain).bindings, plan.bindings);
+  assert.ok((await buildSetupLockPatch(plain)).report.includes("lock: ok"));
   assert.equal(plan.voice, true);
   const { code, report } = await buildSetupLockPatch(CHUNK);
   assert.match(

@@ -11,6 +11,7 @@ import {
   buildSettingsRoutePatch,
   planSettingsNav,
   settingsRouteFeatureFor,
+  settingsRoutes,
   planSettingsRoute,
 } from "../../src/features/settings/sidebar.mjs";
 import { renameAll } from "../helpers/rename.mjs";
@@ -62,6 +63,18 @@ test("the route: one more file route, rendered by the Labs route's component, an
   assert.ok(code.includes('"/settings/labs": q(`Labs`),"/settings/t3code-extras":"T3 Code Extras"'));
   assert.ok(code.includes('"/settings/labs": null, "/settings/about"'), "the plain maps are left alone");
   assert.ok(report.includes("label: T3 Code Extras"));
+});
+
+test("the chunk a settings page's route loads: its options may be long, the next route isn't looked into", () => {
+  const long = `beforeLoad:()=>{${"skip();".repeat(200)}throw to({to:\`/settings/general\`})},`;
+  const load = (file) => `component:lazy(()=>import(\`./${file}\`))`;
+  const source =
+    `var a=F(\`/_chat/settings\`)({${long}${load("layout.js")}}),b=F(\`/_chat/settings/labs\`)({${load("labs.js")}}),` +
+    `c=F(\`/_chat/settings/storage\`)({}),d=F(\`/made-up\`)({${load("other.js")}});`;
+  assert.deepEqual(settingsRoutes(source), [
+    { path: "/settings", file: "layout.js" },
+    { path: "/settings/labs", file: "labs.js" },
+  ]);
 });
 
 test("the route is refused when T3's route tree doesn't look as expected", () => {

@@ -67,7 +67,7 @@ test("the section follows T3's own Beta section on the Labs page", skipWithoutAp
   const { code } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
   // T3 names the section with id:`beta`, or since 0.1.19 build 6911 with the props kept in a local.
   const found = code.match(
-    /\(0,[\w$]+\.jsxs\)\([\w$]+\.Fragment,\{children:\[\(0,[\w$]+\.jsxs\)\([\w$]+,\{(?:id:`beta`|\.\.\.([\w$]+)),[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
+    /[\w$]+\.jsxs\)?\([\w$]+\.Fragment,\{children:\[(?:\(0,)?[\w$]+\.jsxs\)?\([\w$]+,\{(?:id:`beta`|\.\.\.([\w$]+)),[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
   );
   assert.ok(found, "our section right after the Beta section");
   if (found[1]) {

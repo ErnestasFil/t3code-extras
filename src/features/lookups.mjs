@@ -5,7 +5,19 @@
 // Looser is not guessing. A lookup says what makes a place the right one, and `only` takes it when
 // exactly one fits; none or several is a "locate: ..." error and the feature is skipped. A place that one
 // small T3 change could take from us is looked up by several clues instead (`agree`).
-import { assignedValues, getProperty, isFunction, jsxCall, propertyKey, scopeNames, walk } from "../ast.mjs";
+import {
+  assignedValues,
+  getProperty,
+  isFunction,
+  isIdentifier,
+  isShadowed,
+  jsxCall,
+  moduleFunctions,
+  propertyKey,
+  returnedValue,
+  scopeNames,
+  walk,
+} from "../ast.mjs";
 
 // The one distinct thing found; throws when there are none or several.
 export function only(found, what) {
@@ -110,3 +122,62 @@ export const innermost = (sites) =>
     const inside = new Set(drawnElements(getProperty(propsOf(call), "children")?.value, ancestors).map((e) => e.call));
     return !sites.some((other) => inside.has(other.call));
   });
+
+// T3's bundler writes a function that is used once where it is used, called on the spot
+// (`(function(e){...})(n)`), and a later build may name it again. The lookups below read both the same.
+
+// The function an expression stands for: itself, a function of the module by its name, or the one that a call
+// of either returns (`rowOf(a, b)` in `list.map(rowOf(a, b))`). Undefined when it isn't certain.
+export function functionOf(node, ancestors, functions) {
+  if (isFunction(node)) return node;
+  if (isIdentifier(node))
+    return isShadowed(node.name, ancestors) ? undefined : functions.find(({ name }) => name === node.name)?.fn;
+  if (node?.type !== "CallExpression") return undefined;
+  const returned = returnedValue(functionOf(node.callee, ancestors, functions));
+  return isFunction(returned) ? returned : undefined;
+}
+
+// Every call of `fn`, whose ancestors (itself the last) are given: on the spot, or by its name in the module.
+// Empty when it is also used in another way: then not every call is known.
+export function callsOf(fn, ancestors, ast) {
+  const parent = ancestors.at(-2);
+  if (parent?.type === "CallExpression" && parent.callee === fn)
+    return [{ call: parent, ancestors: ancestors.slice(0, -1) }];
+  const name = moduleFunctions(ast).find((known) => known.fn === fn && (!known.init || known.init === fn))?.name;
+  if (!name) return [];
+  const calls = [];
+  let elsewhere = false;
+  walk.fullAncestor(ast, (node, _state, at) => {
+    if (!isIdentifier(node, name) || isShadowed(name, at)) return;
+    const user = at.at(-2);
+    if (user.type === "CallExpression" && user.callee === node) calls.push({ call: user, ancestors: at.slice(0, -1) });
+    else if (user.id !== node) elsewhere = true; // its own declaration
+  });
+  return elsewhere ? [] : calls;
+}
+
+// The import (a value of `imports`, by local name) that an expression stands for: the import itself, or a
+// parameter that gets the same one in every call of its function. Undefined for anything else.
+export function importedValue(node, ancestors, ast, imports, seen = new Set()) {
+  if (!isIdentifier(node) || seen.has(node)) return undefined;
+  seen.add(node);
+  const at = ancestors.findLastIndex((scope, i) => i > 0 && scopeNames(scope).includes(node.name));
+  if (at < 0) return imports.get(node.name);
+  const fn = ancestors[at];
+  const index = isFunction(fn) ? fn.params.findIndex((param) => isIdentifier(param, node.name)) : -1;
+  if (index < 0 || isReassigned(node.name, fn)) return undefined;
+  const values = callsOf(fn, ancestors.slice(0, at + 1), ast).map(({ call, ancestors: around }) =>
+    importedValue(call.arguments[index], around, ast, imports, seen),
+  );
+  const same = values.every((value) => value && value.name === values[0].name && value.from === values[0].from);
+  return same ? values[0] : undefined;
+}
+function isReassigned(name, fn) {
+  let found = false;
+  walk.fullAncestor(fn.body, (node, _state, ancestors) => {
+    const target =
+      node.type === "AssignmentExpression" ? node.left : node.type === "VariableDeclarator" ? node.id : null;
+    if (isIdentifier(target, name) && !isShadowed(name, [fn, ...ancestors])) found = true;
+  });
+  return found;
+}

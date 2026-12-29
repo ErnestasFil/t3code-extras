@@ -4,7 +4,7 @@
 // real chunk is covered by test/app/usage.test.mjs when the app is installed.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyEdits } from "../../src/ast.mjs";
+import { applyEdits, parseModule } from "../../src/ast.mjs";
 import { planUsagePatch } from "../../src/features/usage/locate.mjs";
 import { loadMerge } from "../../src/features/usage/selftest.mjs";
 
@@ -54,14 +54,33 @@ function Breakdown(e) {
 }
 function readWindow(get, server, environmentId, input) { return get(server.usageSummary({ environmentId, input })); }
 function UsagePage() {
-  let p = Z.useState({ days: 7 })[0], a = useStore(selectTimestampFormat), o = useTranslate();
+  let [p, setP] = Z.useState({ days: 7 }), a = useStore(selectTimestampFormat), o = useTranslate();
   let { days: N, window: F } = p;
   let merged = mergeSummaries([], 6), refresh = (e) => refreshUsage({ registry: null, server: null, environmentIds: [], input: e });
-  let period = (0, $.jsx)("div", { "aria-label": o({ $_tree: "Usage period" }), variant: "segmented", onValueChange: (e) => e, children: PERIODS.map((e) => e.label) });
+  let choose = (n) => { isPeriod(n) && (save({ windowDays: n }), setP({ days: n, window: windowOf(n) })); };
+  let period = (0, $.jsx)("div", { "aria-label": o({ $_tree: "Usage period" }), variant: "segmented", onValueChange: (e) => e, children: PERIODS.map((e) => (0, $.jsx)("i", { value: String(e.days), children: e.label })) });
   let Kt = o({ $_tree: "Usage" });
   return (0, $.jsxs)("main", { label: Kt, children: [period, (0, $.jsx)(Breakdown, { merged, metric: "cost", onSelectModel: refresh })] });
 }
+export { UsagePage as component };
 `;
+
+// The same page as T3's bundler writes it since build 6952: what is used once is written where it is used, a
+// component is a function in a variable, and JSX is called without a wrapper.
+const change = (source, from, to) => {
+  const changed = source.replaceAll(from, to);
+  assert.notEqual(changed, source, String(from));
+  return changed;
+};
+const CHECK = "function isPeriod(e) { return PERIODS.some((t) => t.days === e); }";
+const inlined = [
+  [CHECK + "\n", ""],
+  ["isPeriod(n) &&", "(function (e) { return PERIODS.some((t) => t.days === e); })(n) &&"],
+  ["function UsagePage() {", "var UsagePage = function () {"],
+  ["(0, $.jsx)", "$.jsx"],
+  ["(0, $.jsxs)", "$.jsxs"],
+].reduce((source, [from, to]) => change(source, from, to), page);
+const shapes = { "named functions": page, "functions written in place": inlined };
 
 const chunks = { "./shared-b2.js": shared() };
 const readImport = (specifier) => chunks[specifier] ?? null;
@@ -120,4 +139,101 @@ test("time ranges: the imported refresh is wrapped and the translated page root 
   assert.ok(patched.includes("__t3xUsage.refresh(refreshUsage,{ registry: null"), "refresh call wrapped");
   assert.ok(patched.includes("(0,$.jsx)(__t3xUsage.RangePicker,{})] })"), "picker at the end of the page root");
   assert.ok(patched.includes("onValueChange: __t3xUsage.onPeriodChange((e) => e)"), "translated period control");
+});
+
+const rangeOf = (source) => {
+  const notes = [];
+  const plan = planUsagePatch(source, { readImport, notes });
+  return { plan, notes, code: applyEdits(source, plan.edits) };
+};
+
+test("time ranges: every hook is in its place in both shapes, without notes", () => {
+  for (const [shape, source] of Object.entries(shapes)) {
+    const { plan, notes, code } = rangeOf(source);
+    assert.equal(plan.parts.range, true, `${shape}: ${JSON.stringify(plan.skipped)}`);
+    assert.deepEqual(notes, [], shape);
+    assert.ok(code.includes("let { days: N, window: F } = __t3xUsage.useUsageWindow(p);"), shape);
+    assert.match(code, /=> \{ __t3xUsage\.isPeriod\(\((isPeriod|function \(e\) \{.*\})\),n\) && \(save/, shape);
+    assert.ok(code.includes("children: __t3xUsage.periods(PERIODS).map("), shape);
+    parseModule(code);
+  }
+  const check = "PERIODS.some((t) => t.days === n) &&";
+  const { plan, code } = rangeOf(change(page, "isPeriod(n) &&", check));
+  assert.equal(plan.parts.range, true, JSON.stringify(plan.skipped));
+  assert.ok(code.includes("__t3xUsage.isPeriod((n)=>PERIODS.some((t) => t.days === n),n) && (save"));
+});
+
+test("time ranges: the page is found however its component is written", () => {
+  for (const [from, to] of [
+    ["function UsagePage() {", "var UsagePage = () => {"],
+    ["export { UsagePage as component }", "var Route = UsagePage; export { Route as component }"],
+    [
+      "export { UsagePage as component }",
+      "function Route() { return $.jsx(UsagePage, {}); } export { Route as component }",
+    ],
+  ]) {
+    const { plan } = rangeOf(change(page, from, to));
+    assert.equal(plan.parts.range, true, `${to}: ${JSON.stringify(plan.skipped)}`);
+  }
+  const wrapped = change(change(inlined, "= function () {", "= Z.memo(function () {"), "\nexport {", ");\nexport {");
+  assert.equal(rangeOf(wrapped).plan.parts.range, true);
+});
+
+test("time ranges: any clue can go, the places stay", () => {
+  for (const [shape, source] of Object.entries(shapes)) {
+    const all = rangeOf(source).plan.edits.length;
+    for (const [clue, from, to] of [
+      ["its label", '$_tree: "Usage" }', '$_tree: "Spending" }'],
+      ["the route's component", "as component", "as page"],
+      ["the choice it is asked for", "setP({ days: n, window: windowOf(n) })", "setP(windowOf(n))"],
+      ["how it checks", "=> t.days === e", "=> t.days <= e"],
+      ["what is drawn of it", "children: e.label", "children: e.name"],
+      ["what keeps the chosen range", "let [p, setP] = Z.useState(", "let [p, setP] = keep("],
+    ]) {
+      const { plan, notes } = rangeOf(change(source, from, to));
+      assert.equal(plan.parts.range, true, `${shape}, ${clue}: ${JSON.stringify(plan.skipped)}`);
+      assert.equal(plan.edits.length, all, clue);
+      assert.ok(
+        notes.some((note) => note.includes(clue)),
+        `${clue}: ${notes.join()}`,
+      );
+    }
+  }
+});
+
+test("time ranges: no hook where React allows none, and none when a place is gone or not certain", () => {
+  const state = "let { days: N, window: F } = p;";
+  for (const [shape, source] of Object.entries(shapes))
+    for (const [what, from, to, reason] of [
+      ["in a function in the page", state, `let x = (() => { ${state} return N; })();`, /not at the top of the page/],
+      ["in a block", state, `if (a) { ${state} }`, /not at the top of the page/],
+      ["after a return", state, `if (a) return null; ${state}`, /not at the top of the page/],
+      [
+        "in another component",
+        /let \{ days: N, window: F \} = p;|export \{/g,
+        (found) =>
+          found === state ? "" : `function Other() { let [p] = Z.useState(1); ${state} return N; }\n${found}`,
+        /component of the Usage page found 2x/,
+      ],
+      ["gone", state, "let N = p.days, F = p.window;", /page window state found 0x/],
+      ["twice", state, `${state} let { days: N2, window: F2 } = p;`, /page window state found 2x/],
+      [
+        "another period check",
+        "let choose =",
+        "let other = (n) => { isKnown(n) && setP({ days: n, window: 1 }); }; let choose =",
+        null,
+      ],
+      [
+        "no period check",
+        /=> t\.days === e|isPeriod\(n\) &&|\(function \(e\) \{[^}]*\}\)\(n\) &&/g,
+        (found) => (found.startsWith("=>") ? "=> t" : "ready &&"),
+        /the period check/,
+      ],
+    ]) {
+      const { plan, code } = rangeOf(change(source, from, to));
+      assert.equal(plan.parts.range, reason === null, `${shape}, ${what}: ${JSON.stringify(plan.skipped)}`);
+      if (reason === null) continue;
+      assert.match(plan.skipped.range, reason, `${shape}, ${what}`);
+      assert.doesNotMatch(code, /useUsageWindow|\.isPeriod\(|\.periods\(/, `${shape}, ${what}`);
+    }
 });

@@ -1,14 +1,26 @@
 // The shared lookups (src/features/lookups.mjs) on made-up components, as T3's compiler writes them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getProperty, jsxCall, parseModule, stringValue, walk } from "../../src/ast.mjs";
+import {
+  getProperty,
+  isFunction,
+  isIdentifier,
+  jsxCall,
+  moduleFunctions,
+  parseModule,
+  stringValue,
+  walk,
+} from "../../src/ast.mjs";
 import { findChunkByClues } from "../../src/features/assets.mjs";
 import {
   agree,
+  callsOf,
   drawnElements,
   draws,
+  functionOf,
   hasMost,
   hasProps,
+  importedValue,
   innermost,
   only,
   propsOf,
@@ -152,4 +164,83 @@ test("innermost: the element right around it; two separate ones stay two", () =>
   assert.deepEqual(around(nested), ["B"]);
   const two = `function C(){return(0,Q.jsx)(A,{children:[(0,Q.jsx)(B,{children:${X}}),(0,Q.jsx)(D,{children:${X}})]})}`;
   assert.deepEqual(around(two), ["B", "D"]);
+});
+
+// The first argument of the one call of `make`, with its ancestors.
+function madeWith(source) {
+  const ast = parseModule(source);
+  let found;
+  walk.fullAncestor(ast, (node, _state, ancestors) => {
+    if (node.type === "CallExpression" && isIdentifier(node.callee, "make"))
+      found = { node: node.arguments[0], ancestors: [...ancestors] };
+  });
+  return { ast, ...found };
+}
+
+test("importedValue: the import a value stands for, however the function around it is called", () => {
+  const imports = new Map([
+    ["R", { name: "a", from: "./x.js" }],
+    ["S", { name: "b", from: "./x.js" }],
+  ]);
+  for (const [source, expected] of [
+    ["make(R)", "a"],
+    ["function f(e){return make(e)}f(R)", "a"],
+    ["var f=(n,e)=>make(e);f(1,R);f(2,R)", "a"],
+    ["(function(e){return make(e)})(R)", "a"],
+    ["(e=>((t)=>make(t))(e))(R)", "a"],
+    ["(function(e){let g=()=>{let e=1;e=2;return e};return make(e)})(R)", "a", "another e"],
+    ["function f(e){return make(e)}f(R);f(S)", undefined],
+    ["function f(e){return make(e)}f(R);g(f)", undefined, "other calls aren't known"],
+    ["function f(e){return make(e)}", undefined],
+    ["function f(e){return make(e)+f(e)}", undefined, "only itself"],
+    ["(function(e){e=pick(e);return make(e)})(R)", undefined],
+    ["(function(R){return make(R)})(q)", undefined, "a local with the import's name"],
+    ["(function({e}){return make(e)})(R)", undefined],
+    ["let q=1;make(q)", undefined],
+  ]) {
+    const { ast, node, ancestors } = madeWith(source);
+    assert.equal(importedValue(node, ancestors, ast, imports)?.name, expected, source);
+  }
+});
+
+test("functionOf: a function in place, by its name, or what another one returns", () => {
+  const row = "(t)=>t.days";
+  for (const [source, expected] of [
+    [`make(${row})`, row],
+    [`var f=${row};make(f)`, row],
+    [`function g(a){return ${row}}make(g(1))`, row],
+    [`make((function(a){return ${row}})(1))`, row],
+    [`make(unknown(1))`, undefined],
+    [`var f=${row};function g(f){return make(f)}`, undefined],
+  ]) {
+    const { ast, node, ancestors } = madeWith(source);
+    const fn = functionOf(node, ancestors, moduleFunctions(ast));
+    assert.equal(fn && source.slice(fn.start, fn.end), expected, source);
+  }
+});
+
+test("callsOf: every call of a function, or none when some may be missed", () => {
+  const count = (source) => {
+    const ast = parseModule(source);
+    let calls = null;
+    walk.fullAncestor(ast, (node, _state, ancestors) => {
+      if (isFunction(node)) calls ??= callsOf(node, [...ancestors], ast);
+    });
+    return calls.length;
+  };
+  assert.equal(count("function f(){}f();f()"), 2);
+  assert.equal(count("(function(){})()"), 1);
+  assert.equal(count("function f(){}g(f);f()"), 0);
+  assert.equal(count("var f=memo(()=>1);f()"), 0, "a wrapped function isn't what is called");
+  assert.equal(count("function f(){}(f=>f())(1);f()"), 1, "another f");
+});
+
+test("moduleFunctions: however a bundler writes them", () => {
+  const source =
+    "function a(){}export function b(){}var c=()=>1,d=function(){},e=memo(function(){}),f=1,g=(()=>()=>1)();" +
+    "function h(){function inner(){}}";
+  assert.deepEqual(
+    moduleFunctions(parseModule(source)).map(({ name }) => name),
+    ["a", "b", "c", "d", "e", "h"],
+  );
 });

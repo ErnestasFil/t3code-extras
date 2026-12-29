@@ -26,6 +26,7 @@ import {
   jsxCall,
   jsxValues,
   moduleBindings,
+  moduleFunctions,
   parseModule,
   propertyKey,
   stringValue,
@@ -34,6 +35,7 @@ import {
 } from "../../ast.mjs";
 import { agree, draws, hasMost, only, propsOf } from "../lookups.mjs";
 import { CLIENT as USAGE } from "../usage/locate.mjs";
+import { findUsagePage, rangePattern } from "../usage/page.mjs";
 
 export const CLIENT = "__t3xProjects";
 
@@ -88,7 +90,9 @@ export function planUsageProjects(source, { notes } = {}) {
   if (!isModuleBinding(ns, body.ancestors, moduleNames)) throw new Error("locate: the JSX runtime is not the module's");
   const J = `(0,${ns}.jsx)`;
   const bodyFunction = only(
-    ast.body.filter((node) => node.type === "FunctionDeclaration" && node.id.name === Body.name),
+    moduleFunctions(ast)
+      .filter(({ name }) => name === Body.name)
+      .map(({ fn }) => fn),
     "the function of the page's content",
   );
   const inBody = ({ ancestors }) => ancestors.includes(bodyFunction);
@@ -156,8 +160,8 @@ export function planUsageProjects(source, { notes } = {}) {
   );
   insert(breakdown.end, `,${J}(${CLIENT}.ProjectList,{})`);
 
-  const pageFunction = body.ancestors.find((node) => node.type === "FunctionDeclaration");
-  if (!pageFunction) throw new Error("locate: the page's content is not drawn by a component of the module");
+  const { component: pageFunction } = findUsagePage(ast, notes);
+  if (!body.ancestors.includes(pageFunction)) throw new Error("locate: the page's content is not drawn by the page");
 
   // ---- shown: `{ merged, selectedEnvironments, shown, ... } = useShown(window, selectedIds, hiddenProviders)`,
   // straight in the page's component, where a hook of ours can be too
@@ -175,8 +179,8 @@ export function planUsageProjects(source, { notes } = {}) {
   const chosen = new Set();
   walk.full(pageFunction, (node) => {
     // { days, window: P } = state
-    const value = node.type === "ObjectPattern" && keyOf(node, "days") && keyOf(node, "window")?.value;
-    if (isIdentifier(value) && windowNames.includes(value.name)) chosen.add(value.name);
+    const window = rangePattern(node)?.window;
+    if (windowNames.includes(window)) chosen.add(window);
   });
   const shown = agree(
     "the numbers on the page",

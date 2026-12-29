@@ -83,8 +83,9 @@ function objectsWith(ast, keys) {
 }
 
 // The settings pages the source declares routes for: [{ path: "/settings/labs", file: "the chunk it loads" }].
+// Its options may have whole functions before the component, but the next route isn't looked into.
 const FILE_ROUTE =
-  /[`"']\/_chat(\/settings(?:\/[\w-]+)?)[`"']\)\(\{(?:(?![`"']\/_chat)[\s\S]){0,300}?import\([`"']\.\/([^`"']+)[`"']\)/g;
+  /[`"']\/_chat(\/settings(?:\/[\w-]+)?)[`"']\)\(\{(?:(?![`"']\/_chat|[`"']\)\(\{)[\s\S]){0,3000}?import\([`"']\.\/([^`"']+)[`"']\)/g;
 export const settingsRoutes = (source) =>
   source.includes("/_chat/settings") ? [...source.matchAll(FILE_ROUTE)].map(([, path, file]) => ({ path, file })) : [];
 

@@ -77,7 +77,7 @@ import {
   stringValue,
   walk,
 } from "../../ast.mjs";
-import { agree, draws, hasMost, hasProps, only, propsOf } from "../lookups.mjs";
+import { agree, draws, hasMost, hasProps, importedValue, only, propsOf } from "../lookups.mjs";
 
 export const CLIENT = "__t3xReviews";
 export const SERVICE = "__t3xReviewService";
@@ -633,17 +633,18 @@ function freeNames(arrow) {
 // The chunks that make T3's "prepare pull request thread" mutation (not those only naming its tag,
 // which are T3's largest).
 const PREPARE_USE = new RegExp(`tag:[^,{}]{1,60}\\.${PREPARE_TAG}\\b`);
+const ACTION_LABEL = "label:`environment-data:";
 const checkoutChunks = (archive) =>
   archive.findScripts(CLIENT_ASSETS, (source) => PREPARE_USE.test(source)).map((relPath) => archive.readText(relPath));
 
 // What T3's "prepare pull request thread" mutation is made of, in the chunk that makes it:
 //   function f(e){ return { ..., preparePullRequestThread: F(e, { label, tag: T.gitPreparePullRequestThread, ... }) } }
-//   U = f(R)      (or F(R, { ... }) directly)
+//   U = f(R)      (or `(function(e){...})(R)` since build 6952, or F(R, { ... }) directly)
 // F, R and T must be imports there, from chunks the main chunk imports too; they are imported into
-// `mainSource` under names of our own. Returns { edits, mutation: { factory, registry, tags } }.
-// Throws "locate: ..." otherwise.
+// `mainSource` under names of our own. R is also what T3's other chunks give F.
+// Returns { edits, mutation: { factory, registry, tags } }. Throws "locate: ..." otherwise.
 const MUTATION_NAMES = { factory: "__t3xRrFactory", registry: "__t3xRrMutations", tags: "__t3xRrTags" };
-export function planPrepareMutation(archive, mainSource) {
+export function planPrepareMutation(archive, mainSource, notes) {
   const found = [];
   for (const source of checkoutChunks(archive)) {
     const ast = parseModule(source);
@@ -652,38 +653,60 @@ export function planPrepareMutation(archive, mainSource) {
       if (node.type !== "CallExpression") return;
       const tag = getProperty(node.arguments[1], "tag")?.value;
       if (!isMember(tag, PREPARE_TAG)) return;
-      const imported = (n, at) => (isIdentifier(n) && !isShadowed(n.name, at) ? imports.get(n.name) : undefined);
-      const [first] = node.arguments;
+      const imported = (value) => importedValue(value, ancestors, ast, imports);
       found.push({
-        factory: imported(node.callee, ancestors),
-        registry: imported(first, ancestors) ?? passedImport(ast, imports, first, ancestors),
-        tags: imported(tag.object, ancestors),
+        factory: imported(node.callee),
+        registry: imported(node.arguments[0]),
+        tags: imported(tag.object),
       });
     });
   }
   if (found.length !== 1) fail(`T3's pull request checkout (${PREPARE_TAG}) found ${found.length}x (need 1)`);
   const [specs] = found;
-  for (const what of Object.keys(MUTATION_NAMES))
+  for (const what of ["factory", "tags"])
     if (!specs[what]) fail(`the ${what} of T3's pull request checkout is not an import`);
+  const registries = new Map(); // "name from" -> import
+  const keyOf = (spec) => {
+    const key = `${spec.name} from ${spec.from}`;
+    registries.set(key, spec);
+    return key;
+  };
+  specs.registry = registries.get(
+    agree(
+      "the registry of T3's pull request checkout",
+      {
+        "what the checkout is given": specs.registry ? [keyOf(specs.registry)] : [],
+        "what T3's other actions are given": otherRegistries(archive, specs.factory).map(keyOf),
+      },
+      notes,
+    ),
+  );
   const ast = parseModule(mainSource);
   const edits = importEdits(ast, MUTATION_NAMES, specs);
   return { edits, mutation: { ...MUTATION_NAMES } };
 }
 
-// The import that every call of the module's function around passes for its parameter `param`.
-function passedImport(ast, imports, param, ancestors) {
-  const fn = ancestors.findLast(isFunction);
-  const index = isIdentifier(param) ? (fn?.params ?? []).findIndex((p) => isIdentifier(p, param.name)) : -1;
-  const parent = ancestors[ancestors.indexOf(fn) - 1];
-  const name = fn?.id?.name ?? (parent?.type === "VariableDeclarator" ? parent.id.name : undefined);
-  if (index < 0 || !name || !moduleBindings(ast).has(name)) return undefined;
-  const passed = new Set();
-  walk.fullAncestor(ast, (node, _state, at) => {
-    if (node.type !== "CallExpression" || !isIdentifier(node.callee, name) || isShadowed(name, at)) return;
-    const arg = node.arguments[index];
-    passed.add(isIdentifier(arg) && !isShadowed(arg.name, at) ? arg.name : null);
-  });
-  return passed.size === 1 ? imports.get([...passed][0]) : undefined;
+// The imports that the chunks without the checkout give the same factory: `F(R, { label, tag, ... })`.
+function otherRegistries(archive, factory) {
+  const file = factory.from.split("/").at(-1);
+  const chunks = archive.findScripts(
+    CLIENT_ASSETS,
+    (source) => source.includes(ACTION_LABEL) && source.includes(file) && !PREPARE_USE.test(source),
+  );
+  const found = [];
+  for (const relPath of chunks) {
+    const ast = parseModule(archive.readText(relPath));
+    const imports = importsOf(ast);
+    walk.fullAncestor(ast, (node, _state, ancestors) => {
+      if (node.type !== "CallExpression" || !isIdentifier(node.callee)) return;
+      const made = imports.get(node.callee.name);
+      if (made?.name !== factory.name || made.from !== factory.from || isShadowed(node.callee.name, ancestors)) return;
+      if (!getProperty(node.arguments[1], "label") || !getProperty(node.arguments[1], "tag")) return;
+      const registry = importedValue(node.arguments[0], ancestors, ast, imports);
+      if (registry) found.push(registry);
+    });
+  }
+  return found;
 }
 
 // Edits importing `specs` ({ key: { name, from } }) into the main chunk as `names` ({ key: local }).

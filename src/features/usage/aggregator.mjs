@@ -5,9 +5,9 @@
 // `// src/usage/...` region comments, so the code between two of them could be sliced out; newer
 // ones (0.1.17-nightly 6360 already) are minified by rolldown without them, and a constant it uses
 // (the zero token totals) moved to another chunk. What stays: the top-level names of the server's
-// own functions. So the copy is those functions and every top-level declaration they use, plus
+// own functions, also when it writes one where it is used. So the copy is those functions and every top-level declaration they use, plus
 // imported constants.
-import { declarationClosure, parseModule, stringValue, topLevelDeclarations } from "../../ast.mjs";
+import { declarationClosure, functionInPlace, parseModule, stringValue, topLevelDeclarations } from "../../ast.mjs";
 import { SERVER_DIST } from "../assets.mjs";
 
 // What the self-test needs from the server, by the names T3 Code's source gives them.
@@ -107,6 +107,11 @@ export function copyAggregator(source, readModule) {
   // `new Map()` and the like are only inert while those names are the built-ins.
   const shadowed = [...INERT_CONSTRUCTORS].filter((name) => declarations.has(name) || imports.has(name));
   if (shadowed.length) throw new Error(`${shadowed.join(", ")} is redefined by the bundle`);
+  // Since build 6952 one that is used once is written where it is used.
+  for (const name of AGGREGATOR_EXPORTS) {
+    const inPlace = declarations.has(name) ? null : functionInPlace(ast, source, name);
+    if (inPlace) declarations.set(name, inPlace);
+  }
   const missing = AGGREGATOR_EXPORTS.filter((name) => !declarations.has(name));
   if (missing.length) throw new Error(`${missing.join(", ")} not found`);
   const closure = declarationClosure(ast, declarations, AGGREGATOR_EXPORTS, new Set(imports.keys()));

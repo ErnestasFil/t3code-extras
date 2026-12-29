@@ -183,3 +183,20 @@ test("from an archive: the server module that defines the aggregator, or why it 
     problem: "no server module defines UsageAggregator",
   });
 });
+
+test("a function that T3's bundler wrote where it is used is copied too, unless it needs what is around it", () => {
+  const declared = "function createOverrideRateTable(e) { return new Map(Object.entries(e)); }";
+  const inPlace = (body, more = "") =>
+    rolldownServer.replace(
+      declared,
+      `var read = (s, r) => { let own = 1; return (function createOverrideRateTable(e) { ${body} })(s.prices); };${more}`,
+    );
+  const fine = inPlace("let own = Object.entries(e); return new Map(own);");
+  assert.notEqual(fine, rolldownServer);
+  aggregate(copyAggregator(fine, readModule));
+  for (const source of [
+    inPlace("return own ? new Map() : r;"),
+    inPlace("return new Map();", "var again = (function createOverrideRateTable(e) { return e; })(1);"),
+  ])
+    assert.throws(() => copyAggregator(source, readModule), /createOverrideRateTable not found/);
+});
