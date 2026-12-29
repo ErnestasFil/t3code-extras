@@ -580,12 +580,14 @@ export async function checkExtras(asar, checkout) {
   }
 }
 
-// Runs in its own process: builds every feature of that checkout on the archive, writes nothing to it.
+// Runs in its own process: builds every feature of that checkout on the archive, writes nothing to it. A feature
+// T3 does by itself now (`notNeeded`; releases before 0.7.13 have no such list) works: it is only logged.
 async function probe(asar, checkout, outFile) {
   const load = (file) => import(pathToFileURL(path.join(checkout, file)).href);
   const { features } = await load("src/features/index.mjs");
   const { buildFeatures } = await load("src/patcher.mjs");
-  const { built, skipped } = await buildFeatures(asar, features);
+  const { built, skipped, notNeeded = [] } = await buildFeatures(asar, features);
+  for (const n of notNeeded) console.log(`${n.feature.id}: not needed (${n.reason})`);
   // Like test/app/features.test.mjs: parts a feature left out show up in its report too.
   const partial = (b) => [...b.warnings, ...b.report.filter((line) => /warning|skipped/.test(line))];
   const result = {

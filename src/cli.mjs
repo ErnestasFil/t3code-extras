@@ -337,7 +337,7 @@ const commands = {
         const current = inspect(app.asar);
         const source = current.patched ? appStore(app.path).backup(current.version).archive : app.asar;
         if (!fs.existsSync(source)) throw new Error("it is patched and its backup is missing");
-        const { built, skipped } = await buildFeatures(source, features);
+        const { built, skipped, notNeeded } = await buildFeatures(source, features);
         console.log(`${app.name} ${current.version} (${source})`);
         for (const b of built) {
           const lines = [...b.warnings.map((w) => `WARNING: ${w}`), ...b.report];
@@ -345,6 +345,7 @@ const commands = {
           console.log(`  ${b.feature.id}: ${how} (${b.relPath})${lines.map((line) => `\n    ${line}`).join("")}`);
         }
         for (const s of skipped) console.log(`  ${s.feature.id}: skipped (${s.reason})`);
+        for (const n of notNeeded) console.log(`  ${n.feature.id}: not needed (${n.reason})`);
       },
       console.error,
     );
@@ -381,6 +382,8 @@ const commands = {
         console.log(`  patch        ${patch}`);
         if (current.patched) console.log(`  features     ${current.features.join(", ")}`);
         for (const line of skipped) console.log(`  skipped      ${line}`);
+        // Only this version's own list: an older one that patched since leaves it as it was.
+        if (current.current) for (const line of state.notNeeded ?? []) console.log(`  not needed   ${line}`);
         if (current.patched) for (const line of state.warnings ?? []) console.log(`  WARNING      ${line}`);
         console.log(`  auto-apply   ${autoApply}`);
         console.log(

@@ -226,10 +226,15 @@ export async function selfTest(
       const item = switches[index];
       assert.ok(row.props.title && row.props.description, `${item.id}: a title and a description`);
       const control = switchOf(row);
-      assert.equal(control.type.name, "Switch", "T3's switch");
-      assert.equal(control.props.checked, item.available, `${item.id}: on by default when available`);
-      assert.equal(control.props.disabled, !item.available);
-      assert.equal(Boolean(row.props.status), !item.available, `${item.id}: a note only when unavailable`);
+      if (item.notNeeded) {
+        assert.equal(control, null, `${item.id}: no switch for what T3 Code does by itself`);
+        assert.match(row.props.status, /T3 Code does this by itself/);
+      } else {
+        assert.equal(control.type.name, "Switch", "T3's switch");
+        assert.equal(control.props.checked, item.available, `${item.id}: on by default when available`);
+        assert.equal(control.props.disabled, !item.available);
+      }
+      assert.equal(Boolean(row.props.status), !item.available, `${item.id}: a note only without a working switch`);
       const link = elements(row.props.description).find((e) => e.props?.["data-t3code-extras-tab-link"]);
       assert.equal(Boolean(link), !NO_TAB.includes(item.id), `${item.id}: a link to its tab`);
     }
@@ -254,7 +259,8 @@ export async function selfTest(
       const after = switchRowsOf(pageOn(client, "overview"));
       assert.equal(switchOf(after[index]).props.checked, false, "the switch shows it");
       for (const [i, row] of after.entries())
-        if (i !== index) assert.equal(switchOf(row).props.checked, switches[i].available, "others unchanged");
+        if (i !== index && !switches[i].notNeeded)
+          assert.equal(switchOf(row).props.checked, switches[i].available, "others unchanged");
       const onItsTab = switchRowsOf(pageOn(client, where[id])).find(
         (row) => row.props["data-t3code-extras-switch"] === id,
       );

@@ -6,7 +6,8 @@
 //     and a backup is checked byte for byte every time it is used.
 //   - Every feature locates its patch site in the original code and is self-tested before anything
 //     is written. Features patching the same file are applied one after another, in order. A feature
-//     that can't be located (T3 Code changed) is skipped; the others still apply.
+//     that can't be located (T3 Code changed) is skipped; the others still apply. One that T3 Code
+//     does by itself now is not needed: nothing is patched for it, and that is no problem.
 //   - The archive and Info.plist (its integrity hash) change together: both new files are prepared
 //     and verified next to the originals, then swapped in with renames. If anything fails, the
 //     previous files are put back, so the app is never left with an archive and a hash that don't
@@ -16,8 +17,9 @@
 //
 // A feature is { id, title, findTarget(archive, notes) -> relPath, build(source, context) -> { code, report } }
 // (context: { archive, relPath, notes, built: ids of the features built before it, ... }; what a lookup adds
-// to `notes` ends up in the report).
-// (see src/features/). A patched file ends with a marker naming its features and the code hash.
+// to `notes` ends up in the report; see src/features/). Instead of `code`, build may return
+// { notNeeded: "why, in a few words" }: this T3 Code build does by itself what the feature adds. Only on certain
+// evidence; when unclear it throws. A patched file ends with a marker naming its features and the code hash.
 import fs from "./fs.mjs";
 import path from "node:path";
 import { headerHash, openArchive, readHeader, verifyArchive, writeArchive } from "./archive.mjs";
@@ -59,13 +61,14 @@ export function inspect(archivePath) {
 }
 
 // Locates, builds and self-tests every feature on `archivePath` (an unpatched archive).
-// Returns { built, skipped, files }: per-feature results and the patched files to write. A feature
-// that works only in part on this build says so in its `warnings` (plan, apply.log and status).
+// Returns { built, skipped, notNeeded, files }: per-feature results and the patched files to write. A
+// feature that works only in part on this build says so in its `warnings` (plan, apply.log and status).
 export async function buildFeatures(archivePath, features, context = {}) {
   const archive = openArchive(archivePath);
   const outputs = new Map(); // relPath -> { code, features }
   const built = [];
   const skipped = [];
+  const notNeeded = [];
   for (const feature of features) {
     try {
       // Lines about places found with clues missing (see `agree` in features/lookups.mjs).
@@ -76,14 +79,19 @@ export async function buildFeatures(archivePath, features, context = {}) {
       if (!previous && MARKER_PATTERN.test(source)) throw new Error(`${relPath} is already patched`);
       const featureIds = [...(previous?.features ?? []), feature.id];
       if (markerFor(featureIds).length > MAX_MARKER_LENGTH) throw new Error(`too many features patch ${relPath}`);
-      // `built`: the features applied so far, for a feature that depends on them (settings).
+      // `built`, `notNeeded`: the features so far, for a feature that depends on them (settings).
       const result = await feature.build(source, {
         ...context,
         archive,
         relPath,
         notes,
         built: built.map((b) => b.feature.id),
+        notNeeded: notNeeded.map((n) => n.feature.id),
       });
+      if (result.notNeeded) {
+        notNeeded.push({ feature, reason: result.notNeeded });
+        continue;
+      }
       outputs.set(relPath, { code: result.code, features: featureIds });
       built.push({ feature, relPath, report: [...(result.report ?? []), ...notes], warnings: result.warnings ?? [] });
     } catch (error) {
@@ -95,7 +103,7 @@ export async function buildFeatures(archivePath, features, context = {}) {
     features: output.features,
     code: `${output.code}\n${markerFor(output.features)}\n`,
   }));
-  return { built, skipped, files };
+  return { built, skipped, notNeeded, files };
 }
 
 // Writes a patched copy of `sourcePath` to `destPath` and verifies it. Returns its header hash.
@@ -273,8 +281,8 @@ async function writeBackup(store, backup, app, originalSha, log) {
 // ---- apply
 // What an install nobody asked for looks at first, without changing anything or taking the lock: this
 // version's features built for the app as it is now, and `lost`, the ids of the features it has that
-// this version can't add to this T3 Code build. `apply` takes the result as `prebuilt`: building
-// takes the longest by far, so it isn't done twice.
+// this version can't add to this T3 Code build (one T3 Code does by itself now is not lost). `apply` takes the
+// result as `prebuilt`: building takes the longest by far, so it isn't done twice.
 export async function prebuild(app, features, { log = () => {} } = {}) {
   const current = inspect(app.asar);
   if (current.current) return { lost: [] };
@@ -288,8 +296,8 @@ export async function prebuild(app, features, { log = () => {} } = {}) {
   if (!fs.existsSync(source)) throw new Error(`no backup of version ${current.version}`);
   const originalSha = current.patched ? firstWord(backup.checksum) : await sha256File(source);
   const result = await buildFeatures(source, features, { log });
-  const built = new Set(result.built.map((b) => b.feature.id));
-  return { ...result, originalSha, lost: current.features.filter((id) => !built.has(id)) };
+  const there = new Set([...result.built, ...result.notNeeded].map((f) => f.feature.id));
+  return { ...result, originalSha, lost: current.features.filter((id) => !there.has(id)) };
 }
 
 // settle: options for waitUntilSettled (tests use short times). respectPause: leave an app alone that
@@ -376,7 +384,7 @@ export async function apply(
       originalSha = await sha256File(app.asar);
     }
 
-    const { built, skipped, files } =
+    const { built, skipped, notNeeded, files } =
       prebuilt?.files && prebuilt.originalSha === originalSha
         ? prebuilt
         : await buildFeatures(source, features, { log });
@@ -385,6 +393,7 @@ export async function apply(
       for (const line of b.warnings) log(`  ${b.feature.id}: WARNING: ${line}`);
     }
     for (const s of skipped) log(`  ${s.feature.id}: skipped (${s.reason})`);
+    for (const n of notNeeded) log(`  ${n.feature.id}: not needed (${n.reason})`);
     if (files.length === 0) return fail("no feature could be applied to this T3 Code version");
 
     try {
@@ -413,12 +422,13 @@ export async function apply(
       failedFor: null,
       warnings: built.flatMap((b) => b.warnings.map((line) => `${b.feature.id}: ${line}`)),
       skipped: skipped.map((s) => `${s.feature.id}: ${s.reason}`),
+      notNeeded: notNeeded.map((n) => `${n.feature.id} (${n.reason})`),
     });
     // T3 Code's main process started before the new archive: it runs the old code. Leftover helpers
     // of a closed T3 Code don't count (the same test as status and the automatic restart).
     const running = runsOldCode(mainProcess(app, macos.processTable()), fs.statSync(app.asar).mtimeMs);
     const updated = state.version !== undefined && state.version !== version;
-    return { status: "applied", version, built, skipped, running, updated };
+    return { status: "applied", version, built, skipped, notNeeded, running, updated };
   });
 }
 

@@ -451,6 +451,25 @@ test("install --auto: gives way while another run holds the app, and never repla
   unchanged(before);
 });
 
+test("prebuild: a feature T3 Code does by itself now is not lost, so it blocks no automatic install", async () => {
+  isolate();
+  const app = createFakeApp(tempDir(), { files: { "assets/x.js": "const X = 1;", "assets/y.js": "const Y = 1;" } });
+  const [x, y] = [fakeFeature("x", "X"), fakeFeature("y", "Y")];
+  await apply(app, [x, y], quiet);
+  // The app has both, from another version of the extras.
+  const archive = fs.readFileSync(app.asar);
+  for (const id of ["x", "y"]) archive.write("000000000000", archive.lastIndexOf(`/*t3code-extras:${id}:`) + 18);
+  fs.writeFileSync(app.asar, archive);
+  assert.deepEqual(inspect(app.asar).features.sort(), ["x", "y"]);
+  const theirs = { ...y, build: () => ({ notNeeded: "T3 Code does it itself" }) };
+  const ready = await prebuild(app, [x, theirs]);
+  assert.deepEqual(ready.lost, []);
+  assert.deepEqual((await prebuild(app, [x])).lost, ["y"], "one that is gone still is");
+  const result = await apply(app, [x, theirs], { ...quiet, prebuilt: ready });
+  assert.deepEqual([result.status, result.notNeeded.length], ["applied", 1]);
+  assert.deepEqual(inspect(app.asar).features, ["x"]);
+});
+
 test("prebuild: names lost features; apply uses its result only for the same original", async () => {
   isolate();
   const app = createFakeApp(tempDir(), { files: { "assets/x.js": "const X = 1;", "assets/y.js": "const Y = 1;" } });

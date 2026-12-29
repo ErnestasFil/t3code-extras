@@ -27,7 +27,7 @@ function Side(e) {
     as = (e) => {
       if (Tr !== null) return;
       const n = ns(String(e.active.id), String(e.over.id));
-      if (n !== null) for (const a of n.plan.assignments) P(Mr.get(a.id), a.orderKey);
+      if (n !== null && n.plan.kind === \`reorder-pinned\`) for (const a of n.plan.assignments) P(Mr.get(a.id), a.orderKey);
     };
   return (0, Q.jsx)(D, {
     sensors: move, autoScroll: !Ba && e.scroll, collisionDetection: rs, modifiers: e.m,
@@ -61,6 +61,18 @@ const without = (...replacements) =>
     assert.ok(source.includes(from), from);
     return source.replace(from, () => to);
   }, chunk());
+// The same since build 6978: T3's lock lets a drag from Pinned through, another one also stops the list over a
+// folder that takes the thread, and the plan keeps the drop within Pinned.
+const T3_SORTS = [
+  ["Ba = Tr !== null || ", "Ra = Tr !== null && Ot?.activeSection !== `pinned` || "],
+  ["=== `working`,", "=== `working`, Ba = Ra || Ot?.overFolder === !0,"],
+  ["contextDrag: !1,", "contextDrag: !1, overFolder: !1,"],
+  ["if (Tr !== null) return;", ""],
+  [
+    "ns = (e, t) => X(Ao, e, t),",
+    "ns = (e, t) => { const n = X(Ao, e, t), i = Fr.get(e); if (Tr !== null && (i !== `pinned` || n.section !== `pinned`)) return null; return n; },",
+  ],
+];
 const client = (flags = createFeatureFlags()) => createPinnedDrag(flags);
 
 test("pinned drag: T3's drag is let through for pinned rows only", () => {
@@ -96,9 +108,45 @@ test("pinned drag: each clue can go, and the same places are found", () => {
   }
 });
 
-test("pinned drag: not needed once T3 sorts in folder view itself", () => {
+test("pinned drag: not needed once T3 sorts pinned threads in folder view itself", () => {
   const free = without(["Ba = Tr !== null || ", "Ba = "], ["if (Tr !== null) return;", ""]);
-  assert.throws(() => planPinnedDrag(free), { message: T3_DOES_IT });
+  for (const source of [without(...T3_SORTS), renameAll(without(...T3_SORTS)), free]) {
+    const notes = [];
+    assert.deepEqual(buildPinnedDragPatch(source, { notes }), { notNeeded: T3_DOES_IT });
+    assert.deepEqual(notes, [], "every clue agrees on the lock");
+  }
+});
+
+test("pinned drag: a failure, never 'not needed', while it is unclear whether T3 does it", () => {
+  const [lock, second, state, drop, plan] = T3_SORTS;
+  for (const [what, ...replacements] of [
+    ["the lock lets it through, the drop does not", lock, second, state, plan],
+    ["the drop saves it, the lock stops it", drop, plan],
+    [
+      "the drop is stopped by a condition in a variable",
+      ...T3_SORTS,
+      ["es = Ot", "sv = Tr !== null, es = Ot"],
+      ["const n = ns(", "if (sv) return; const n = ns("],
+    ],
+    [
+      "the plan stops every drop in folder view",
+      ...T3_SORTS,
+      ["(i !== `pinned` || n.section !== `pinned`)", "n.group"],
+    ],
+    ["the lock has a term of its own", ...T3_SORTS, ["Ba = Ra ||", "Ba = Ra || e.frozen ||"]],
+    [
+      "the lock asks for a state T3 does not start with",
+      ...T3_SORTS,
+      ["contextDrag: !1, overFolder: !1,", "contextDrag: !1,"],
+    ],
+    [
+      "the lock lets another section through",
+      ...T3_SORTS,
+      ["activeSection !== `pinned`", "activeSection !== `active`"],
+    ],
+    ["the drop does not save an order", ...T3_SORTS, ["n.plan.kind === `reorder-pinned`", "n.plan"]],
+  ])
+    assert.throws(() => buildPinnedDragPatch(without(...replacements)), /^Error: locate: /, what);
 });
 
 test("pinned drag: skipped as a whole when a place is gone or T3 changed only half", () => {

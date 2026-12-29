@@ -150,6 +150,24 @@ test("a skipped feature: apply and status name it and say why, until the extras 
   assert.doesNotMatch((await run("status")).output, /skipped/);
 });
 
+test("a feature T3 Code does by itself: a line of its own in status, and nothing about it in the notice", async () => {
+  const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x", "assets/y.js": "y" } });
+  const theirs = { ...fakeFeature("y", "y"), build: () => ({ notNeeded: "T3 Code does it itself" }) };
+  const result = await apply(app, [fakeFeature("x", "x"), theirs], { log: () => {} });
+  const { output } = await run("status");
+  assert.match(output, /patch +applied$/m);
+  assert.match(output, /^ +not needed +y \(T3 Code does it itself\)$/m);
+  assert.doesNotMatch(output, /skipped|in part/);
+  const closed = { ...result, running: false };
+  assert.equal(appliedNotice(closed, "none"), null, "nothing to tell");
+  assert.equal(appliedNotice({ ...closed, updated: true }, "none"), "Re-applied to T3 Code 1.0.0.");
+  // State written by 0.7.12 has no such list.
+  appStore(app.path).save({ notNeeded: undefined });
+  assert.equal((await run("status")).code, 0);
+  await run("revert");
+  assert.doesNotMatch((await run("status")).output, /not needed/);
+});
+
 test("install loads the launch agent, watching the Nightly apps", async () => {
   const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
   const { output } = await run("install");

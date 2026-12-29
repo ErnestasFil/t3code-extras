@@ -37,6 +37,9 @@ version, or the section isn't there at all, check `status`: a feature marked `sk
 Extras release is needed. A `WARNING` under a feature (also in `status`) means that it works only in part, and says
 what is missing. T3 Code itself is unaffected.
 
+`not needed` is no problem: T3 Code does by itself now what that feature added, e.g.
+`not needed   pinned-drag (T3 Code does it itself)`.
+
 </details>
 
 <details>
@@ -82,11 +85,11 @@ If T3 Code is in `~/Applications`, use `"$HOME/Applications/T3 Code (Nightly).ap
 
 The other commands run the same way, with their name in place of `status`:
 
-| Command  | What it does                                                              |
-| -------- | ------------------------------------------------------------------------- |
-| `status` | What is applied or skipped (and why), auto-apply, and whether to restart. |
-| `plan`   | Dry run: locate and self-test every feature, write nothing.               |
-| `apply`  | Apply now.                                                                |
-| `revert` | Restore the original apps and pause auto-apply until the next `apply`.    |
+| Command  | What it does                                                                          |
+| -------- | ------------------------------------------------------------------------------------- |
+| `status` | What is applied, skipped (and why) or not needed, auto-apply, and whether to restart. |
+| `plan`   | Dry run: locate and self-test every feature, write nothing.                           |
+| `apply`  | Apply now.                                                                            |
+| `revert` | Restore the original apps and pause auto-apply until the next `apply`.                |
 
 [Back to README](../README.md)
