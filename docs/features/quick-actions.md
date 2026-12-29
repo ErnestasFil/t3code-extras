@@ -63,6 +63,21 @@ For example when a project has its own **Implement** and the general one is in t
   <img src="../images/quick-actions-hidden.png" width="600" alt="The same panel twice: with the line 1 hidden here and Show, and opened, with the general Implement greyed in its place, an eye button next to it, and Done">
 </picture>
 
+## Changing the order
+
+Drag an action up or down by its name. A line shows where it will land, and the new order is saved when you let go.
+With the keyboard: go to the action with Tab, then press Option (Alt) with the up or down arrow. The focus stays on it.
+
+- An action moves within its own group, **All projects** or **Only** and the project's name. To change the group, use
+  **Available in** in the [editor](#editing-actions).
+- The order under **All projects** is the same in every project. An action hidden in this project keeps its place among
+  the others; with **Show** open you can move it too.
+- An action of several projects has one place in the list for all of them. Moving it in one project changes the others
+  only where they show the same actions.
+- A drag never sends anything. **Escape**, or letting go away from the list, leaves the order as it was.
+- You can sort while the actions can't be used, such as during a new thread's setup.
+- Settings and [New branch](new-branch.md) use the same order.
+
 ## Editing actions
 
 - Click the pencil next to an action to change it. **Reset** puts a default action's name and prompt back as they
@@ -74,8 +89,8 @@ For example when a project has its own **Implement** and the general one is in t
   projects you have no thread open in. Saving with **Selected projects** drops this list.
 - The line under the prompt says where the action shows, such as "Shows in all projects except acme/web". For an
   all-projects action it also says that your changes apply everywhere it shows.
-- **Restore default actions** brings back the default all-projects actions, also where you hid them, and removes your
-  own all-projects ones (it asks first and names them). Actions of single projects always stay.
+- **Restore default actions** brings back the default all-projects actions in their first order, also where you hid
+  them, and removes your own all-projects ones (it asks first and names them). Actions of single projects always stay.
 - ⌘Enter saves.
 - Actions are saved on this Mac, in T3 Code's own settings storage. Every open window follows a change. They are kept
   across T3 Code updates. Until you change the list, the defaults are shown.
@@ -115,6 +130,8 @@ names when you point at it. A removed or renamed project stays in **Except in** 
 
 - If this T3 Code build's list of projects can't be found, only the all-projects actions show in threads, also hidden
   ones. The others are kept and stay listed in Settings.
+- With a finger, a drag scrolls the panel instead of moving an action, as T3 Code's own sections can't be dragged by
+  touch either.
 - An older version of T3 Code Extras shows every action in all projects, and forgets the chosen projects when the list
   is changed there. The names and prompts stay. A version before hiding existed shows hidden actions again, and forgets
   where they were hidden when the list is changed there.

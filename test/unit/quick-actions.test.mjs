@@ -260,7 +260,7 @@ test("in a thread Review reminders locked while its setup script runs, the actio
       .props.children.props.children.filter((r) => r?.props?.["data-t3code-extras-action"])
       .map((r) => r.props.children[0].props);
   assert.ok(
-    buttons({ environmentId: "e", threadId: "t" }).every((b) => !b.disabled),
+    buttons({ environmentId: "e", threadId: "t" }).every((b) => !b["aria-disabled"]),
     "no store: nothing locked",
   );
   globalThis.__t3xSetupLockStore = createSetupLockStore();
@@ -269,19 +269,19 @@ test("in a thread Review reminders locked while its setup script runs, the actio
     for (const props of [{ environmentId: "e", threadId: "t" }, { draftId: "d1" }]) {
       const locked = buttons(props);
       assert.ok(
-        locked.every((b) => b.disabled && /Running setup/.test(b.title)),
+        locked.every((b) => b["aria-disabled"] && /Running setup/.test(b.title)),
         JSON.stringify(props),
       );
       await locked[0].onClick();
       assert.deepEqual(c.internals.getState().status, {}, "a click sends nothing");
     }
     assert.ok(
-      buttons({ environmentId: "e", threadId: "other" }).every((b) => !b.disabled),
+      buttons({ environmentId: "e", threadId: "other" }).every((b) => !b["aria-disabled"]),
       "other threads aren't",
     );
     globalThis.__t3xSetupLockStore.release("t");
     assert.ok(
-      buttons({ environmentId: "e", threadId: "t" }).every((b) => !b.disabled),
+      buttons({ environmentId: "e", threadId: "t" }).every((b) => !b["aria-disabled"]),
       "unlocked",
     );
   } finally {
@@ -657,7 +657,10 @@ test("the panel: hide with one click, a line that opens what is hidden, and an e
   panel().show.onClick();
   assert.equal(panel().show.children, "Done");
   assert.deepEqual(panel().ids.actions, ["implement", "review", "open-pr", "address-comments", "migrate"]);
-  assert.deepEqual([panel().name("review").disabled, panel().name("implement").disabled], [true, false]);
+  assert.deepEqual(
+    [panel().name("review")["aria-disabled"], panel().name("implement")["aria-disabled"]],
+    [true, false],
+  );
   assert.equal(panel().eye("review")["aria-label"], "Show in acme/web");
   panel().eye("implement").onClick(click);
   assert.equal(panel().line, "2 hidden here");
@@ -736,4 +739,173 @@ test("the dialog: Except in, for an action for all projects", () => {
   view().drop(0);
   view().button("Add").onClick();
   assert.deepEqual(savedList().at(-1), { id: "custom-1", label: "Deploy", prompt: "d", except: [MOBILE] });
+});
+
+// ---------------------------------------------------------------- their order
+const order = (store) => store.actions().map((a) => a.id);
+const listOf = (spec) =>
+  Object.entries(spec).map(([id, projects]) => ({ id, label: id, prompt: id, ...(projects ? { projects } : {}) }));
+
+test("an action takes the place of another one, up or down, and only what is saved now is changed", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  const entries = store.projectEntries(projects);
+  store.moveAction("review", "address-comments", entries);
+  assert.deepEqual(order(store), ["implement", "open-pr", "address-comments", "review"]);
+  assert.ok(
+    savedList().every((a) => Object.keys(a).join() === "id,label,prompt"),
+    "nothing new is saved",
+  );
+  store.moveAction("review", "implement", entries);
+  assert.deepEqual(order(store), ["review", "implement", "open-pr", "address-comments"]);
+  store.moveAction("implement", "review", entries);
+  assert.equal(storage.has(KEY), false, "the defaults again: nothing is saved");
+
+  // Another window removed one of the two, or put another one there: this one's list is not written back.
+  saveList(listOf({ x: null, y: null, web: [WEB] }));
+  const raw = storage.get(KEY);
+  for (const [id, over] of [
+    ["review", "x"],
+    ["x", "review"],
+    ["x", "x"],
+    ["x", "web"], // another group
+    ["web", "x"],
+  ]) {
+    store.moveAction(id, over, entries);
+    assert.equal(storage.get(KEY), raw, `${id} to ${over}`);
+  }
+  store.moveAction("y", "x", entries);
+  assert.deepEqual(order(store), ["y", "x", "web"]);
+});
+
+test("sorting in one project leaves the order in the others alone, whatever lies in between", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  const entries = store.projectEntries(projects);
+  const NOTES = { key: "project:env:notes", name: "notes" };
+  const moved = (spec, id, over) => {
+    saveList(listOf(spec));
+    store.moveAction(id, over, entries);
+    return order(store).join(" ");
+  };
+  // m (mobile) shows with the shared one only: that is passed around m, not m around it.
+  assert.equal(moved({ shared: [WEB, MOBILE], m: [MOBILE], w: [WEB] }, "shared", "w"), "w shared m");
+  assert.equal(moved({ w: [WEB], m: [MOBILE], shared: [WEB, MOBILE] }, "shared", "w"), "m shared w");
+  assert.equal(moved({ w: [WEB], m: [MOBILE], shared: [WEB, MOBILE] }, "w", "shared"), "m shared w");
+  // Only the two that are swapped change their order for mobile; it can't be kept here.
+  assert.equal(moved({ a: [WEB, MOBILE], m: [MOBILE], b: [WEB, MOBILE] }, "a", "b"), "m b a");
+  // All-projects actions and those of other projects are never carried along.
+  assert.equal(moved({ a: [WEB], g: null, n: [NOTES], b: [WEB] }, "a", "b"), "b a g n");
+  assert.equal(moved({ g: null, a: [WEB], n: [NOTES], h: null }, "h", "g"), "a n h g");
+});
+
+test("no order of any project changes needlessly, and no action is lost (every small list)", () => {
+  const projects = fakeProjects();
+  const kinds = [null, [WEB], [MOBILE], [WEB, MOBILE]];
+  for (let n = 0; n < kinds.length ** 4; n++) {
+    const spec = Object.fromEntries([..."abcd"].map((id, i) => [id, kinds[Math.floor(n / kinds.length ** i) % 4]]));
+    for (const id of "abcd")
+      for (const over of "abcd") {
+        saveList(listOf(spec));
+        const store = createQuickActionsStore();
+        const seen = (project) => {
+          const own = entryFor(store, projects, project);
+          return store.shownIn(own).map((a) => a.id);
+        };
+        const before = { web: seen("web"), mobile: seen("mobile") };
+        store.moveAction(id, over, store.projectEntries(projects));
+        const about = `${JSON.stringify(spec)}: ${id} to ${over}`;
+        assert.equal(order(store).sort().join(""), "abcd", about);
+        for (const [project, other] of [
+          ["web", "mobile"],
+          ["mobile", "web"],
+        ]) {
+          const list = before[project];
+          const [from, to] = [list.indexOf(id), list.indexOf(over)];
+          const same = Array.isArray(spec[id]) === Array.isArray(spec[over]);
+          if (from < 0 || to < 0 || !same) continue;
+          const expected = list.filter((x) => x !== id);
+          expected.splice(to, 0, id);
+          assert.deepEqual(seen(project), expected, about);
+          // Without the moved one, nothing changes for the other project.
+          const rest = (ids) => ids.filter((x) => x !== id);
+          assert.deepEqual(rest(seen(other)), rest(before[other]), about);
+          const passed = list.slice(Math.min(from, to), Math.max(from, to) + 1).filter((x) => x !== id);
+          if (!passed.some((x) => before[other].includes(x))) assert.deepEqual(seen(other), before[other], about);
+        }
+      }
+  }
+});
+
+test("a hidden action keeps its place among its neighbours, whether it is shown or not", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  const entries = store.projectEntries(projects);
+  store.setHidden("review", entryFor(store, projects, "web"), true);
+  store.moveAction("implement", "open-pr", entries);
+  assert.deepEqual(order(store), ["review", "open-pr", "implement", "address-comments"]);
+  assert.deepEqual(store.actions()[0].except, [WEB]);
+  store.moveAction("review", "implement", entries); // shown, greyed
+  assert.deepEqual(order(store), ["open-pr", "implement", "review", "address-comments"]);
+});
+
+test("a project saved under its key from before it had a remote is still the same project", () => {
+  const projects = fakeProjects();
+  projects[3].repositoryIdentity = { canonicalKey: "github.com/acme/notes", displayName: "acme/notes" };
+  const { store } = client({ projects }).internals;
+  saveList(
+    listOf({
+      old: [{ key: "project:env:notes", name: "notes" }],
+      now: [{ key: "repo:github.com/acme/notes", name: "acme/notes" }],
+    }),
+  );
+  store.moveAction("now", "old", store.projectEntries(projects));
+  assert.deepEqual(order(store), ["now", "old"]);
+});
+
+test("all-projects actions come first wherever they are saved, as New branch lists them too", () => {
+  const projects = fakeProjects();
+  saveList(listOf({ w: [WEB], a: null, b: null }));
+  const { store } = client({ projects }).internals;
+  assert.deepEqual(idsIn(store, projects, "web"), ["a", "b", "w"]);
+});
+
+test("Restore default actions is offered when only the order was changed, and puts it back", () => {
+  const projects = fakeProjects();
+  const { store } = client({ projects }).internals;
+  const entries = store.projectEntries(projects);
+  store.saveAction({ id: "w1", label: "w1", prompt: "p", projects: [WEB] });
+  store.saveAction({ id: "w2", label: "w2", prompt: "p", projects: [WEB] });
+  store.moveAction("w2", "w1", entries);
+  assert.equal(store.globalsChanged(), false, "not for the order of a project's own");
+  store.moveAction("review", "implement", entries);
+  assert.equal(store.globalsChanged(), true);
+  store.restoreDefaults();
+  assert.deepEqual(order(store), [...store.DEFAULT_ACTIONS.map((a) => a.id), "w2", "w1"]);
+});
+
+test("Alt with an arrow moves the row within its group and says its new place", () => {
+  const projects = fakeProjects();
+  const c = client({ projects });
+  const { store } = c.internals;
+  for (const id of ["w1", "w2"]) store.saveAction({ id, label: id, prompt: "p", projects: [WEB] });
+  const panel = () => c.internals.QuickActions({ environmentId: "env", threadId: "t", projectId: "web" });
+  const press = (id, key, more) => {
+    const event = { key, altKey: true, preventDefault: () => (event.used = true), stopPropagation() {}, ...more };
+    elementsOf(panel(), (n) => n.props["data-t3code-extras-action"] === id)[0].props.onKeyDown(event);
+    return Boolean(event.used);
+  };
+  const said = () => elementsOf(panel(), (n) => "data-t3code-extras-moved" in n.props)[0].props.children;
+  assert.equal(said(), "");
+  press("implement", "ArrowDown");
+  assert.equal(said(), "Implement: 2 of 4");
+  press("w1", "ArrowUp"); // the first of its group: stays there
+  press("address-comments", "ArrowDown");
+  assert.deepEqual(order(store), ["review", "implement", "open-pr", "address-comments", "w1", "w2"]);
+  press("w1", "ArrowDown");
+  assert.equal(said(), "w1: 2 of 2");
+  assert.deepEqual(order(store).slice(-2), ["w2", "w1"]);
+  for (const more of [{ altKey: false }, { metaKey: true }, { shiftKey: true }])
+    assert.equal(press("w1", "ArrowUp", more), false, "other keys are left alone");
+  assert.equal(press("w1", "Enter"), false);
 });

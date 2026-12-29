@@ -129,6 +129,35 @@ export function createQuickActionsStore() {
     write(list);
   }
 
+  // The defaults as they are need no saved list.
+  const writeUnlessDefault = (list) => write(JSON.stringify(list) === JSON.stringify(DEFAULT_ACTIONS) ? null : list);
+
+  // Moves an action to the place of `targetId`, which makes way for it, like the thread panel's own
+  // sections. Both must be for all projects, or have a project in common. The saved list has one order for
+  // all projects, so between the two of them only what has to move does: an action in between is passed
+  // when it shows together with one that is passed (their order would change otherwise), and stays where
+  // it is when it doesn't, as other projects' actions do.
+  function moveAction(id, targetId, entries) {
+    const list = latest();
+    const from = list.findIndex((a) => a.id === id);
+    const to = list.findIndex((a) => a.id === targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const start = Math.min(from, to);
+    const part = list.slice(start, Math.max(from, to) + 1);
+    const keys = new Map(part.map((a) => [a, isGlobal(a) ? ["all"] : projectsOf(a, entries).map((p) => p.key)]));
+    const together = (a, b) => keys.get(a).some((key) => keys.get(b).includes(key));
+    if (!together(list[from], list[to])) return;
+    // From the target back to the action; upwards is the same, mirrored.
+    if (from < to) part.reverse();
+    const [target, ...between] = part.slice(0, -1);
+    const passed = [target];
+    const staying = [];
+    for (const a of between) (passed.some((b) => together(a, b)) ? passed : staying).push(a);
+    const moved = [...staying, list[from], ...passed];
+    list.splice(start, moved.length, ...(from < to ? moved.reverse() : moved));
+    writeUnlessDefault(list);
+  }
+
   const removeAction = (id) => write(latest().filter((a) => a.id !== id));
 
   // Hides an all-projects action in one project (an entry of projectEntries), or shows it there again.
@@ -140,8 +169,7 @@ export function createQuickActionsStore() {
         ? cleanAction({ ...action, except: changedExcept(action.except, { add, remove }) })
         : action,
     );
-    // The defaults as they are need no saved list.
-    write(JSON.stringify(list) === JSON.stringify(DEFAULT_ACTIONS) ? null : list);
+    writeUnlessDefault(list);
   }
 
   // The all-projects actions become the defaults; those of projects stay as they are. A default
@@ -215,11 +243,15 @@ export function createQuickActionsStore() {
   const entryOf = (entries, environmentId, projectId) =>
     projectId ? (entries.find((e) => e.keys.has(ownKey({ environmentId, id: projectId }))) ?? null) : null;
 
-  // The actions a project shows, in their saved order: the one place with this rule. Without an entry
-  // (a project T3 doesn't know) that is every action for all projects.
+  // The actions a project shows, those for all projects first, each in their saved order: the one place
+  // with this rule. Without an entry (a project T3 doesn't know) that is every action for all projects.
   function shownIn(entry) {
     const has = (projects) => Boolean(entry) && (projects ?? []).some((p) => entry.keys.has(p.key));
-    return actions().filter((action) => (isGlobal(action) ? !has(action.except) : has(action.projects)));
+    const list = actions();
+    return [
+      ...list.filter((action) => isGlobal(action) && !has(action.except)),
+      ...list.filter((action) => !isGlobal(action) && has(action.projects)),
+    ];
   }
 
   // The projects of a list (an action's `projects` or `except`) as they are called now:
@@ -269,6 +301,7 @@ export function createQuickActionsStore() {
     changedExcept,
     removeAction,
     setHidden,
+    moveAction,
     restoreDefaults,
     globalsChanged,
     askToRestore,

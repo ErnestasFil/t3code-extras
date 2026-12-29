@@ -257,6 +257,12 @@ export async function selfTest(patchedSource, plan) {
     const labels = client.internals.store.actions().map((a) => a.label);
     assert.deepEqual(labels, ["Implement", "Review", "Address PR comments", "Deploy"], "changes kept after a restart");
     assert.equal(client.internals.store.actions().find((a) => a.id === "review").prompt, "my own review prompt");
+    client.internals.store.moveAction("custom-1", "review", []);
+    assert.deepEqual(
+      client.internals.store.actions().map((a) => a.id),
+      ["implement", "custom-1", "review", "address-comments"],
+      "self-test: moving a quick action would lose one, or put it in the wrong place",
+    );
     client.internals.store.restoreDefaults();
     assert.equal(storage.has(STORAGE_KEY), false, "restoring the defaults removes the saved list");
     storage.set(STORAGE_KEY, JSON.stringify({ actions: [{ id: 1 }, null, { id: "ok", label: "Ok", prompt: "p" }] }));
