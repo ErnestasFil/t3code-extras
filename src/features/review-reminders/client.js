@@ -3,7 +3,8 @@
 // `getPage()` (found by locate.mjs), the on/off switch through `flags`, the user's choices through
 // `settings` (settings-store.js), the review-time rules through `rules` (rules.js), the row looks
 // through `views` (views.js), the app-protocol route through `config` ({ route }) and the setup lock
-// store's factory through `makeLockStore` (setup-lock-store.js).
+// store's factory through `makeLockStore` (setup-lock-store.js), the provider choices through `choices`
+// (settings/provider-choices.js).
 //
 // What it shows comes from T3's main process (service.js): the page sends T3's project roots and
 // the threads' worktree folders, the main process reads worky.json, the branches and Worky's working
@@ -18,7 +19,7 @@
 //
 // Local state (localStorage, shared by the windows): which PRs were seen, opened, hidden or
 // snoozed, which thread a click made, which pop-ups fired, and which lists are collapsed.
-export function createReviewRemindersClient(getPage, flags, settings, rules, views, config, makeLockStore) {
+export function createReviewRemindersClient(getPage, flags, settings, rules, views, config, makeLockStore, choices) {
   const FEATURE = "review-reminders";
   const STATE_KEY = "t3code-extras:reviews:state:v1";
   const MINUTE = 60 * 1000;
@@ -948,38 +949,14 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
     }
     return Array.isArray(list) ? list : [];
   }
-  const usable = (p) => p.enabled !== false && p.installed !== false && p.availability !== "unavailable";
   // For Labs: T3's provider instances of the environments of T3's projects, first seen first.
   // [{ instanceId, name, available, models: [{ slug, name }] }]
   function providerChoices() {
-    const environments = [
-      ...new Set(latest.projects.map((p) => p?.environmentId).filter((e) => typeof e === "string")),
-    ];
-    const out = new Map();
-    for (const environmentId of environments)
-      for (const p of providersOf(environmentId)) {
-        if (typeof p?.instanceId !== "string" || out.has(p.instanceId)) continue;
-        const models = (Array.isArray(p.models) ? p.models : [])
-          .filter((m) => typeof m?.slug === "string")
-          .map((m) => ({ slug: m.slug, name: typeof m.name === "string" && m.name.trim() ? m.name : m.slug }));
-        const name = typeof p.displayName === "string" && p.displayName.trim() ? p.displayName : p.instanceId;
-        out.set(p.instanceId, { instanceId: p.instanceId, name, available: usable(p), models });
-      }
-    return [...out.values()];
+    const environments = latest.projects.map((p) => p?.environmentId).filter((e) => typeof e === "string");
+    return choices.list([...new Set(environments)].flatMap(providersOf));
   }
-  function chosenModel(environmentId, repo) {
-    const prefs = settings.get();
-    const providers = providersOf(environmentId);
-    const check = (want) => {
-      if (!want || typeof want !== "object") return null;
-      const p = providers.find((x) => x?.instanceId === want.instanceId);
-      if (!p || !usable(p) || !(Array.isArray(p.models) && p.models.some((m) => m?.slug === want.model))) return null;
-      return { instanceId: want.instanceId, model: want.model };
-    };
-    const own = repo ? settings.projectOf?.(repo, prefs)?.model : undefined;
-    if (own === "t3") return null;
-    return check(own) ?? check(prefs.newThreadModel);
-  }
+  const chosenModel = (environmentId, repo) =>
+    choices.fromSettings(settings, repo, choices.list(providersOf(environmentId)));
   // True when the draft got the chosen provider; false leaves T3's default (or the user's pick).
   function applyModel(environmentId, draftId, repo) {
     if (!draftId) return false;
@@ -2428,6 +2405,7 @@ export function createReviewRemindersClient(getPage, flags, settings, rules, vie
       openOrCreate,
       checkDrafts,
       waitForSetup,
+      watchTerminals,
       isPending,
       lockStore,
       timing,

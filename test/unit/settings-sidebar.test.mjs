@@ -281,6 +281,8 @@ const ALL = [
   "update-notice",
   "review-service",
   "review-reminders",
+  "new-branch",
+  "new-branch-service",
   "pinned-drag",
 ];
 

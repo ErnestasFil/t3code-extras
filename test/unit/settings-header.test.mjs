@@ -19,6 +19,8 @@ const ALL = [
   "update-notice",
   "review-service",
   "review-reminders",
+  "new-branch",
+  "new-branch-service",
   "pinned-drag",
 ];
 const RELEASE = { bundled: true, version: "0.4.0", codeHash: "0123456789ab" };

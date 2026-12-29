@@ -25,6 +25,7 @@ import { createReviewRules } from "./rules.js";
 import { createSetupLockStore } from "./setup-lock-store.js";
 import { selfTestReviewService, selfTestReviews } from "./selftest.mjs";
 import { createReviewService } from "./service.js";
+import { createProviderChoices } from "../settings/provider-choices.js";
 import { createReviewSettings } from "./settings-store.js";
 import { createReviewViews } from "./views.js";
 
@@ -119,6 +120,7 @@ export async function buildReviewRemindersPatch(source, context = {}) {
     rulesSource: createReviewRules.toString(),
     viewsSource: createReviewViews.toString(),
     lockStoreSource: createSetupLockStore.toString(),
+    choicesSource: createProviderChoices.toString(),
     config: { route: ROUTE },
   });
   const at = afterImports(parseModule(source));

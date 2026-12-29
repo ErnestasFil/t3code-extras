@@ -33,6 +33,8 @@ const ALL = [
   "update-notice",
   "review-service",
   "review-reminders",
+  "new-branch",
+  "new-branch-service",
   "pinned-drag",
 ];
 
@@ -300,9 +302,15 @@ test("a switch reaches the features in other chunks right away, and follows chan
 });
 
 test("every switch is a flag its feature reads, and every feature flag has a switch", () => {
-  const sources = ["usage", "usage-projects", "quick-actions", "update-notice", "review-reminders", "pinned-drag"].map(
-    (dir) => fs.readFileSync(new URL(`../../src/features/${dir}/client.js`, import.meta.url), "utf8"),
-  );
+  const sources = [
+    "usage",
+    "usage-projects",
+    "quick-actions",
+    "update-notice",
+    "review-reminders",
+    "new-branch",
+    "pinned-drag",
+  ].map((dir) => fs.readFileSync(new URL(`../../src/features/${dir}/client.js`, import.meta.url), "utf8"));
   // The constants the clients pass to flags.isEnabled / useFlag / whenEnabled, and their values.
   const flagIds = sources.flatMap((source) =>
     [...source.matchAll(/(?:isEnabled|useFlag|whenEnabled)\(([A-Z]+)\b/g)].map(

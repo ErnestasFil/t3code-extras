@@ -32,12 +32,17 @@
   - one launch agent file, `~/Library/LaunchAgents/dev.t3code-extras.apply.plist`.
 - Quick actions, the feature switches and the Review reminders options are saved in T3 Code's own settings
   storage, and so is what Review reminders remembers per pull request (seen, hidden, snoozed, and the thread a click
-  made for it). The restart setting and **Install updates automatically** are in `~/.t3code-extras/config.json`; what an
+  made for it) and what New branch remembers (the last project, the quick action and the provider per project, and quick
+  actions still waiting). The restart setting and **Install updates automatically** are in `~/.t3code-extras/config.json`; what an
   automatic install did is in `auto-install.json` next to it, and the last answers from GitHub are in
   `update-check.json` and `t3-check.json`. That you chose **Wait for the fix** is in T3 Code's settings storage.
 - Before a restart it reads T3 Code's state database (`~/.t3/userdata`) without changing it.
 - [Usage by project](features/usage-by-project.md#privacy) reads the projects, threads and sessions in the same database too, only while
   the Usage page is open, without changing it. What it finds goes to T3's own Usage page and isn't saved.
+- [New branch](features/new-branch.md) lets T3 Code's own server make the branch and the worktree, with the call T3 Code
+  uses for a new thread: it takes an exact branch name, picks the folder, links the thread and runs the setup script.
+  A small part in T3 Code's desktop process only fetches and looks. It runs git without a shell, checks every name and
+  folder first, answers only T3 Code's own pages, and never makes, moves, deletes or pushes a branch.
 
 ## Privacy
 
@@ -55,5 +60,7 @@ Nothing about you leaves your Mac. No telemetry, no accounts. The only network r
 - **Review reminders** asks GitHub through your GitHub CLI login, only for the GitHub repositories of your T3
   projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See
   [How often GitHub is asked](features/review-reminders.md#how-often-github-is-asked).
+- **New branch** runs `git fetch` on the chosen project's own remote with your git login: when its dialog opens, at most
+  once a minute per project, and when you press Create. Without using the button there is no request.
 
 [Back to README](../README.md)

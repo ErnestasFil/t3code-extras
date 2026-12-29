@@ -1,4 +1,4 @@
-// The six pictures under "What you get" in the README, as HTML. Everything in them is made up.
+// The pictures under "What you get" in the README, as HTML. Everything in them is made up.
 export const PICTURE = { width: 380, height: 240 };
 
 const DARK = {
@@ -125,6 +125,19 @@ const PICTURES = {
       ${item("Fix review comments", "Answer, fix and push", " on")}
       ${item("Update the docs", "Check what changed")}
       ${cursor(34, 114)}`,
+  },
+  "new-branch": {
+    dark: "#0369a1, #0d2036",
+    light: "#5fb0dd, #d3eaf7",
+    side: "14%",
+    draw: (c) => {
+      const field = (name, value) => `<div class="line" style="margin-top:9px"><span class="muted">${name}</span>
+        <span style="border:1px solid ${c.border};background:${c.row};border-radius:6px;padding:3px 9px">${value}</span></div>`;
+      return `<div class="line head"><span>New branch</span></div>
+        ${field("Branch", "<b>SHOP-214</b>")}${field("From", "development")}${field("Then send", "Implement issue")}
+        <div class="line" style="justify-content:flex-end;margin-top:14px"><span class="button main">Create</span></div>
+        ${cursor(26, 168)}`;
+    },
   },
   "pinned-drag": {
     dark: "#0f766e, #0c2430",

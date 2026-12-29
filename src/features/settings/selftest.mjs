@@ -168,8 +168,8 @@ function selfTestActions(patchedSource, plan) {
 
 const switchRowsOf = (sections) =>
   sections.flatMap((s) => s.rows).filter((row) => row.props["data-t3code-extras-switch"]);
-// The one switch without options, so without a tab: it is on Overview only.
-const NO_TAB = "pinned-drag";
+// The switches without options, so without a tab: they are on Overview only.
+const NO_TAB = ["new-branch", "pinned-drag"];
 const TAB_IDS = ["overview", "reviews", "quick-actions", "usage", "updates"];
 
 export async function selfTest(
@@ -224,7 +224,7 @@ export async function selfTest(
       assert.equal(control.props.disabled, !item.available);
       assert.equal(Boolean(row.props.status), !item.available, `${item.id}: a note only when unavailable`);
       const link = elements(row.props.description).find((e) => e.props?.["data-t3code-extras-tab-link"]);
-      assert.equal(Boolean(link), item.id !== NO_TAB, `${item.id}: a link to its tab`);
+      assert.equal(Boolean(link), !NO_TAB.includes(item.id), `${item.id}: a link to its tab`);
     }
     report.push(`overview: ${rows.length} switches`);
 
@@ -232,7 +232,8 @@ export async function selfTest(
     const where = {};
     for (const tab of TAB_IDS.slice(1))
       for (const row of switchRowsOf(pageOn(client, tab))) where[row.props["data-t3code-extras-switch"]] = tab;
-    for (const item of switches) assert.equal(Boolean(where[item.id]), item.id !== NO_TAB, `${item.id} on a tab`);
+    for (const item of switches)
+      assert.equal(Boolean(where[item.id]), !NO_TAB.includes(item.id), `${item.id} on a tab`);
     assert.equal(where["auto-restart"], "updates", "the restart setting on Updates");
     assert.equal(where["auto-install"], "updates", "installing by itself, next to it");
     report.push(`tabs: ${TAB_IDS.join(", ")}`);

@@ -4,8 +4,10 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createPicker } from "../../src/features/settings/picker.js";
+import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
 import { elements, textOf } from "../../src/features/review-reminders/selftest.mjs";
 
+const choices = createProviderChoices();
 const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
 
 const OPTIONS = [
@@ -339,7 +341,7 @@ test("the settings fall back to a native select when the dropdown can't be made"
   console.warn = () => {};
   try {
     for (const picker of [undefined, broken]) {
-      const client = createSettingsClient(page, flags, config, null, null, null, picker);
+      const client = createSettingsClient(page, flags, config, null, null, null, picker, null, null, null, choices);
       const select = client.internals.dropdown({
         value: "t3",
         options: OPTIONS,
@@ -434,6 +436,7 @@ test("New thread provider: every choice keeps its model, in the list, as the def
     () => ({ jsx, jsxs: jsx, React: {} }),
     { isEnabled: () => true, subscribe: () => () => {} },
     { switches: [], restart: {}, reviews: {} },
+    ...[null, null, null, null, null, null, null, choices],
   );
   const providers = [
     { instanceId: "ex", name: "Claude-Example", available: true, models: [{ slug: "o56", name: "Claude Opus 5.6" }] },
@@ -456,6 +459,7 @@ test("a saved choice of an instance that is off is marked in its group, not list
     () => ({ jsx, jsxs: jsx, React: {} }),
     { isEnabled: () => true, subscribe: () => () => {} },
     { switches: [], restart: {}, reviews: {} },
+    ...[null, null, null, null, null, null, null, choices],
   );
   const providers = [
     { instanceId: "work", name: "Work Claude", available: false, models: [{ slug: "opus", name: "Opus" }] },

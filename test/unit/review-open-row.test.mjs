@@ -17,6 +17,7 @@ import {
 } from "../../src/features/review-reminders/selftest.mjs";
 import { createReviewSettings } from "../../src/features/review-reminders/settings-store.js";
 import { createReviewViews } from "../../src/features/review-reminders/views.js";
+import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
 
 const jsx = (type, props, key) => ({ type, props, key });
 const url = (number) => `https://github.com/${REPO}/pull/${number}`;
@@ -58,6 +59,8 @@ function makeClient(t3 = {}, page = {}) {
     createReviewRules(),
     createReviewViews(),
     { route: "/__t3code-extras/reviews/" },
+    null,
+    createProviderChoices(),
   );
   const answer = fakeAnswer();
   const [pr] = answer.byRepo[REPO].requests.splice(1, 1);
