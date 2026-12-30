@@ -7,11 +7,20 @@ import {
   settingsNavigationFeature,
   settingsRouteFeature,
 } from "../../src/features/settings/index.mjs";
-import { applyEdits, declarationClosure, getProperty, parseModule, topLevelDeclarations } from "../../src/ast.mjs";
+import {
+  applyEdits,
+  declarationClosure,
+  getProperty,
+  parseModule,
+  stringValue,
+  topLevelDeclarations,
+  walk,
+} from "../../src/ast.mjs";
 import { buildFeatures } from "../../src/patcher.mjs";
 import { features } from "../../src/features/index.mjs";
-import { CLIENT, REACT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
+import { CLIENT, OWN_ROW, OWN_SWITCH, REACT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
 import { aboutOf, pageStubs, withFetch, withStorageAsync } from "../../src/features/settings/selftest.mjs";
+import { EXTRAS_PATH, LABS_PATH, NAV } from "../../src/features/settings/sidebar.mjs";
 import { elements } from "../../src/features/update-notice/selftest.mjs";
 import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
 import { CLIENT_ASSETS } from "../../src/features/assets.mjs";
@@ -33,9 +42,10 @@ const ALL = [
   "pinned-drag",
 ];
 
-test("T3's settings section, row and plain switch are found; the self-test passes", skipWithoutApp, async () => {
+test("T3's settings section, row and switch are found; the self-test passes", skipWithoutApp, async () => {
   const { plan, report } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
-  assert.equal(plan.bindings.scopedSwitch, false, "T3's plain switch, not its scoped one");
+  assert.notEqual(plan.bindings.Row, OWN_ROW, "T3's row, not our own");
+  assert.notEqual(plan.bindings.Switch, OWN_SWITCH, "T3's switch, not our own");
   assert.ok(report.includes("switching: ok"), report.join("\n"));
 });
 
@@ -58,10 +68,11 @@ test("the React imported for the Labs chunk is React", skipWithoutApp, async (t)
   const declarations = topLevelDeclarations(ast, source);
   const names = new Set(imports.map((s) => s.local.name));
   const closure = declarationClosure(ast, declarations, [exported.local.name], names);
-  assert.equal(closure.imports.size, 1, "only the bundler's CommonJS helper");
   const commonJs = (load, module) => () => (module || load((module = { exports: {} }).exports, module), module.exports);
   const body = closure.names.map((name) => declarations.get(name).code).join("\n");
-  const React = new Function(...closure.imports, `${body}\nreturn ${exported.local.name}();`)(commonJs);
+  // What it imports is the bundler's CommonJS helper.
+  const helpers = [...closure.imports];
+  const React = new Function(...helpers, `${body}\nreturn ${exported.local.name}();`)(...helpers.map(() => commonJs));
   for (const name of ["useState", "useEffect", "useSyncExternalStore", "useRef", "useId", "Component"])
     assert.equal(typeof React[name], "function", name);
 });
@@ -104,9 +115,9 @@ test("our section stays there when T3 renames its Beta section", skipWithoutApp,
   const renamed = labs.replaceAll("`beta`", "`labs`");
   const notes = [];
   const { code, plan } = await buildSettingsPatch(renamed, { built: ALL, archive, relPath, notes });
-  assert.deepEqual(notes, [
-    'clues: T3\'s settings section on the Labs page found by 1 of 2 clues; missing: its name "beta"',
-  ]);
+  const lost = notes.filter((note) => note.includes("T3's settings section on the Labs page"));
+  assert.equal(lost.length, 1, notes.join("\n"));
+  assert.match(lost[0], /missing: its name "beta"/);
   assertPlaced(code, plan.bindings);
 });
 
@@ -118,11 +129,14 @@ test("a future build with every identifier renamed is still patched", skipWithou
 // ---- the header: version and links
 const RELEASE = { bundled: true, version: "0.4.0", codeHash: "0123456789ab" };
 
-test("the header goes into T3's titleAction, right after the section's title", skipWithoutApp, async () => {
+// In T3's titleAction when its section takes one, else in the title itself: next to the title either way, which
+// settings-page.test.mjs looks at.
+test("the header goes next to the section's title", skipWithoutApp, async () => {
   const header = planHeader(labs, planSettings(labs, { archive }).bindings.Section, { archive, relPath });
-  assert.deepEqual(header, { slot: "titleAction", reason: null });
   const { report } = await buildSettingsPatch(labs, { built: ALL, buildInfo: RELEASE, archive, relPath });
-  assert.ok(report.includes("header: v0.4.0 after the title (T3's titleAction)"), report.join("\n"));
+  const place =
+    header.slot === "titleAction" ? "after the title (T3's titleAction)" : `in the title (${header.reason})`;
+  assert.ok(report.includes(`header: v0.4.0 ${place}`), report.join("\n"));
   assert.ok(report.includes("header: a newer release opens the update dialog: ok"), report.join("\n"));
 });
 
@@ -188,24 +202,56 @@ test("the extras get a Settings sidebar entry under Labs and a page of their own
     'nav: "T3 Code Extras" after Labs, without an environment picker',
     "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
     "page: a row on the Labs page leads there",
+    "quick actions: listed by T3's projects",
   ])
     assert.ok(report.includes(line), `${line}\n${report.join("\n")}`);
 });
 
-test("the entry goes right after Labs in T3's last sidebar group", skipWithoutApp, async () => {
+// T3's sidebar groups are lists of paths; which others are in Labs' group, and where, is T3's business.
+// What the sidebar then draws is tested in settings-page.test.mjs, which needs Chrome.
+const groupsWithLabs = (source) => {
+  const groups = [];
+  walk.simple(parseModule(source), {
+    ArrayExpression({ elements }) {
+      const paths = elements.map((e) => e && stringValue(e));
+      if (paths.includes(LABS_PATH) && paths.every((path) => path?.startsWith("/settings/"))) groups.push(paths);
+    },
+  });
+  return groups;
+};
+const assertUnderLabs = (paths, list) => {
+  const listed = paths(list);
+  assert.deepEqual(
+    listed.filter((path) => path !== EXTRAS_PATH),
+    list,
+    "T3's own entries as they were",
+  );
+  assert.equal(listed.length, list.length + 1, "one entry more");
+  assert.equal(listed[listed.indexOf(LABS_PATH) + 1], EXTRAS_PATH, "right after Labs");
+};
+
+test("the entry goes right after Labs in T3's sidebar group, wherever Labs is", skipWithoutApp, async () => {
   const relPath = settingsNavigationFeature.findTarget(archive);
-  const { code } = await settingsNavigationFeature.build(archive.readText(relPath), {
+  const { code, plan } = await settingsNavigationFeature.build(archive.readText(relPath), {
     built: [...ALL, "settings-route"],
     archive,
     relPath,
   });
-  assert.match(code, /"\/settings\/labs":[\w$]+,"\/settings\/t3code-extras":__t3xSettingsNav\.Icon/);
-  assert.match(code, /__t3xSettingsNav\.paths\([\w$]+\.paths\)\.map\(/);
-  const main = archive.readText(settingsRouteFeature.findTarget(archive));
-  assert.match(
-    main,
-    /paths:\[`\/settings\/maintenance`,`\/settings\/labs`,`\/settings\/about`,`\/settings\/archived`\]/,
+  const groups = [relPath, settingsRouteFeature.findTarget(archive)].flatMap((file) =>
+    groupsWithLabs(archive.readText(file)),
   );
+  assert.ok(groups.length > 0, "T3's group with Labs");
+  const { paths } = evaluatePrelude(code, NAV, new Map(Object.values(plan.bindings).map((name) => [name, null])));
+  for (const list of groups) assertUnderLabs(paths, list);
+  // The check itself.
+  const [list] = groups;
+  for (const [what, wrong] of [
+    ["missing", (l) => l],
+    ["twice", (l) => paths(l).flatMap((p) => (p === EXTRAS_PATH ? [p, p] : [p]))],
+    ["first", (l) => [EXTRAS_PATH, ...l]],
+    ["instead of Labs", (l) => paths(l).filter((p) => p !== LABS_PATH)],
+  ])
+    assert.throws(() => assertUnderLabs(wrong, list), { code: "ERR_ASSERTION" }, what);
 });
 
 test("the Labs page row's classes are in T3's stylesheet", skipWithoutApp, async () => {

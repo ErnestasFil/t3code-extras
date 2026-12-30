@@ -57,7 +57,8 @@ and the extras stay on the **Labs** page instead, below T3's own switches, exact
 [Troubleshooting](../troubleshooting.md)). T3's own settings pages keep working either way.
 
 If only T3's settings row or its switch can't be found, the extras settings draw plain ones of their own instead. The
-settings work the same, and `plan` says which one is `our own`.
+settings work the same, and `plan` says which one is `our own`. **Open ›** on the Labs page is T3's own link where its
+Labs page has one, else a plain link to the same page.
 
 ## The switches
 

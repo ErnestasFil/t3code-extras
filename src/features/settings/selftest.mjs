@@ -807,20 +807,27 @@ export function selfTestOwnPage(patchedSource, plan, route) {
       at("#/settings/labs", "/index.html");
       const onLabs = render(client.Section({}));
       const sections = elements(onLabs).filter((e) => e.type?.name === "Section");
+      assert.deepEqual(
+        sections.map((e) => e.props.id),
+        ["t3code-extras-link"],
+        "only a link on the Labs page",
+      );
       const { useNavigate, Link } = plan.bindings;
-      if (useNavigate || Link) {
-        assert.deepEqual(
-          sections.map((e) => e.props.id),
-          ["t3code-extras-link"],
-          "only a link on the Labs page",
-        );
-        if (useNavigate)
-          elements(onLabs)
-            .find((e) => e.type === "button")
-            .props.onClick({ preventDefault() {} });
-        else navigations.push({ to: elements(onLabs).find((e) => e.type?.name === "Link")?.props.to });
-        assert.deepEqual(navigations, [{ to: "/settings/t3code-extras" }], "the row opens the extras' page");
-      } else assert.deepEqual(sections, [], "nothing on the Labs page without T3's navigate hook or link");
+      // A plain link of ours: its address is where the router looks, in the hash or in the path.
+      const opens = () => elements(render(client.Section({}))).find((e) => e.type === "a")?.props.href;
+      if (useNavigate)
+        elements(onLabs)
+          .find((e) => e.type === "button")
+          .props.onClick({ preventDefault() {} });
+      else if (Link) navigations.push({ to: elements(onLabs).find((e) => e.type?.name === "Link")?.props.to });
+      else {
+        assert.equal(opens(), "#/settings/t3code-extras");
+        at("#/settings/labs?machine=a", "/index.html");
+        assert.equal(opens(), "#/settings/t3code-extras?machine=a");
+        at("", "/settings/labs");
+        navigations.push({ to: opens() });
+      }
+      assert.deepEqual(navigations, [{ to: "/settings/t3code-extras" }], "the row opens the extras' page");
     } finally {
       if (savedLocation) Object.defineProperty(globalThis, "location", savedLocation);
       else delete globalThis.location;
@@ -828,8 +835,9 @@ export function selfTestOwnPage(patchedSource, plan, route) {
   });
   return [
     "page: the Labs route draws the extras on /settings/t3code-extras, T3's Labs page elsewhere",
-    plan.bindings.useNavigate || plan.bindings.Link
-      ? "page: a row on the Labs page leads there"
-      : "page: no link row (neither T3's navigate hook nor its link found)",
+    "page: a row on the Labs page leads there",
+    ...(plan.bindings.useNavigate || plan.bindings.Link
+      ? []
+      : ["page: that row has a plain link (T3's Labs page has no link and no navigate hook)"]),
   ];
 }
