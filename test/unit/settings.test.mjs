@@ -19,6 +19,7 @@ import {
 import { elements } from "../../src/features/review-reminders/selftest.mjs";
 import { createOwnRow, createOwnSwitch } from "../../src/features/settings/own-parts.js";
 import { createPicker } from "../../src/features/settings/picker.js";
+import { labsPage } from "../helpers/labs-page.mjs";
 
 // The feature switches on the Overview tab.
 const overviewRows = (client) =>
@@ -107,6 +108,26 @@ test("small changes around T3's Beta section: ours still goes right after it, in
     const source = chunk({ page: `return ${page.replace("HERE", SECTION)};` });
     assert.equal(planSettings(source).bindings.PageWrapper, "L", what);
     assert.ok(placed(source).includes(page.replace("HERE", WITH_OURS)), what);
+  }
+});
+
+// Since 0.1.19-nightly.20261230.7019 the page also draws a section for hidden settings, a component of its own.
+test("more than the Beta section on T3's page: ours goes below all of it, once", () => {
+  const beta = SECTION.replace("children: []", "children: [(0, K.jsx)(S, {})]");
+  const inline = "(0, K.jsx)(R, { ...o, children: (0, K.jsx)(S, {}) })";
+  for (const [what, list, name = "beta"] of [
+    ["a component after it", `[${beta}, (0, K.jsx)(A, {})]`],
+    ["a component before it", `[(0, K.jsx)(A, {}), ${beta}]`],
+    ["another section with rows", `[${beta}, ${inline}]`],
+    ["a component after it, and T3 renamed the section", `[${beta}, (0, K.jsx)(A, {})]`, "labs"],
+  ]) {
+    const page = `(0, K.jsxs)(L, { banner: n, children: ${list} })`.replace("`beta`", `\`${name}\``);
+    const source = `${chunk({ page: `return ${page};` })}export { Page as component };`;
+    const { all, page: drawn } = labsPage(placed(source), { PageWrapper: "L", Section: "R" });
+    assert.equal(all, 1, what);
+    assert.equal(drawn.length, 3, what);
+    assert.equal(drawn.at(-1), "ours", what);
+    assert.equal(planSettings(source).bindings.PageWrapper, "L", what);
   }
 });
 
