@@ -87,6 +87,57 @@ export function fakePullRequest({
   };
 }
 
+// One check run as GitHub's GraphQL returns it (the fields service.js asks for); without a
+// `workflow` it is another app's.
+export const fakeCheckRun = ({
+  id,
+  name = "test",
+  conclusion = "SUCCESS",
+  status = conclusion ? "COMPLETED" : "QUEUED",
+  workflow = 7,
+  event = "pull_request",
+  run = 1,
+  suite = run,
+  app = 15368,
+  at = "2026-12-17T09:00:00Z",
+}) => ({
+  __typename: "CheckRun",
+  databaseId: id,
+  name,
+  status,
+  conclusion,
+  checkSuite: {
+    databaseId: suite,
+    createdAt: at,
+    app: { databaseId: app },
+    workflowRun: workflow === null ? null : { runNumber: run, event, workflow: { databaseId: workflow } },
+  },
+});
+
+// The checks of the pull requests asked for (`p0`, `p1`, …). `pages`: per pull request id its pages
+// of checks, or null for one GitHub can't read.
+export function checksBody(args, pages, { oid = () => "c0ffee", rateLimit = {} } = {}) {
+  const variables = new Map(
+    args.flatMap((arg) => {
+      const match = /^([pc]\d+)=(.*)$/s.exec(arg);
+      return match ? [[match[1], match[2]]] : [];
+    }),
+  );
+  const data = {
+    rateLimit: { limit: 5000, remaining: 4899, resetAt: iso(Date.now() + 3600e3), cost: 1, ...rateLimit },
+  };
+  for (const [name, id] of variables) {
+    if (name[0] !== "p") continue;
+    const at = Number(variables.get(`c${name.slice(1)}`) ?? 0);
+    const nodes = pages[id]?.[at];
+    const pageInfo = { hasNextPage: at + 1 < (pages[id]?.length ?? 0), endCursor: String(at + 1) };
+    data[name] = nodes && {
+      commits: { nodes: [{ commit: { oid: oid(id, at), statusCheckRollup: { contexts: { pageInfo, nodes } } } }] },
+    };
+  }
+  return { data };
+}
+
 // What `gh api graphql -i` prints: the status line, headers, a blank line and the body.
 export const ghOutput = (body, { status = 200, headers = {} } = {}) =>
   [
@@ -285,6 +336,33 @@ export async function selfTestReviewService(patchedSource) {
     assert.equal((await handler(appRequest("open-file", { method: "POST", body: { root: "/etc" } }))).status, 404);
     await handler(appRequest("open-file", { method: "POST", body: { root: broken } }));
     assert.deepEqual(fake.calls.openPath, [path.join(broken, "worky.json")]);
+
+    // CI counts the newest runs only: GitHub's rollup stays at FAILURE after a cancelled run was replaced.
+    const checks = {
+      PR_7: [[fakeCheckRun({ id: 1, conclusion: "CANCELLED" }), fakeCheckRun({ id: 2, run: 2 })]],
+      PR_8: [[fakeCheckRun({ id: 3 }), fakeCheckRun({ id: 4, name: "lint", conclusion: "FAILURE" })]],
+    };
+    const failing = [7, 8].map((number) =>
+      fakePullRequest({ number, requestedAt, requested: [], author: VIEWER, mine: { ci: "FAILURE" } }),
+    );
+    fake = fakeMainProcess({
+      dir,
+      gh: (args) => ({
+        stdout: ghOutput(args.includes("p0=PR_7") ? checksBody(args, checks) : graphqlBody({ mine: failing })),
+      }),
+      git: baseGit,
+    });
+    handler = loadService(patchedSource, fake).protocolHandler(t3Handler);
+    const ci = await (await handler(appRequest("check", { method: "POST", body }))).json();
+    assert.deepEqual(
+      ci.byRepo[REPO].mine.map((m) => m.ci),
+      [
+        { state: "SUCCESS", failed: 0, total: 1 },
+        { state: "FAILURE", failed: 1, total: 2 },
+      ],
+    );
+    assert.equal(fake.calls.exec.length, 2, "one more gh call for every failing pull request together");
+    report.push("CI of the newest runs: ok");
 
     // Not signed in: a status, not a failure.
     fake = fakeMainProcess({

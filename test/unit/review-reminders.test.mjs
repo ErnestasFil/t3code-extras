@@ -20,7 +20,9 @@ import {
   REPO,
   VIEWER,
   appRequest,
+  checksBody,
   fakeAnswer,
+  fakeCheckRun,
   fakeMainProcess,
   fakeProject,
   fakeReact,
@@ -1439,6 +1441,274 @@ test("service: the full comments of one pull request, only when asked, oldest fi
         ["late", null, false],
       ],
     );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- CI from the newest runs
+const runsOf = (...list) => list.map((run, i) => fakeCheckRun({ id: i + 1, ...run }));
+const statusContext = (context, state) => ({ __typename: "StatusContext", context, state });
+
+test("CI: of each workflow and event only the newest run counts, as on GitHub's page", () => {
+  const dir = tempDir();
+  try {
+    const { ciOf } = service(fakeMainProcess({ dir })).internals;
+    const passes = Array.from({ length: 16 }, (_, i) => ({ name: `job ${i}`, workflow: 100 + i }));
+    const skipped = Array.from({ length: 4 }, (_, i) => ({ name: `skip ${i}`, workflow: 200, conclusion: "SKIPPED" }));
+    const cancelled = { conclusion: "CANCELLED" };
+    const queued = { conclusion: null };
+    for (const [what, list, state, failed, total] of [
+      [
+        "two replaced cancelled runs, 23 checks",
+        runsOf(cancelled, { ...cancelled, run: 2 }, { run: 3 }, ...passes, ...skipped),
+        "SUCCESS",
+        0,
+        21,
+      ],
+      ["the newest first in the list", runsOf({ run: 2 }, cancelled), "SUCCESS", 0, 1],
+      ["the newest failed", runsOf({}, { run: 2, conclusion: "FAILURE" }), "FAILURE", 1, 1],
+      [
+        "a replaced failure and a real one",
+        runsOf({ conclusion: "FAILURE" }, { run: 2 }, { workflow: 8, conclusion: "TIMED_OUT" }),
+        "FAILURE",
+        1,
+        2,
+      ],
+      ["the newest cancelled isn't passed", runsOf({}, { ...cancelled, run: 2 }), "FAILURE", 1, 1],
+      ["replaced, the new one queued", runsOf({ ...queued, run: 2 }, cancelled), "PENDING", 0, 1],
+      [
+        "replaced, the new one running",
+        runsOf(cancelled, { ...queued, status: "IN_PROGRESS", run: 2 }),
+        "PENDING",
+        0,
+        1,
+      ],
+      ["a failure while others run", runsOf({ conclusion: "FAILURE" }, { ...queued, name: "lint" }), "FAILURE", 1, 2],
+      [
+        "skipped and neutral are fine",
+        runsOf({ conclusion: "SKIPPED" }, { name: "x", conclusion: "NEUTRAL" }),
+        "SUCCESS",
+        0,
+        2,
+      ],
+      [
+        "two workflows with a job of the same name",
+        runsOf({ conclusion: "FAILURE" }, { workflow: 8, run: 2 }),
+        "FAILURE",
+        1,
+        2,
+      ],
+      [
+        "one workflow for push and pull_request",
+        runsOf({ event: "push", conclusion: "FAILURE" }, { run: 2 }),
+        "FAILURE",
+        1,
+        2,
+      ],
+      [
+        "a cancelled run's jobs the next one never has",
+        runsOf(
+          { ...cancelled, name: "test (${{ matrix.os }})" },
+          { run: 2, name: "test (mac)" },
+          { run: 2, name: "test (linux)" },
+        ),
+        "SUCCESS",
+        0,
+        2,
+      ],
+      [
+        "one run with two jobs of the same name",
+        runsOf({ conclusion: "SKIPPED" }, { conclusion: "SKIPPED" }),
+        "SUCCESS",
+        0,
+        2,
+      ],
+      [
+        "made in the same second: the run number, not the check's id",
+        [fakeCheckRun({ id: 5, run: 9, conclusion: "CANCELLED" }), fakeCheckRun({ id: 6, run: 8 })],
+        "FAILURE",
+        1,
+        1,
+      ],
+      [
+        "another app's check: the newest suite's",
+        runsOf(
+          { workflow: null, app: 3, suite: 2, at: "2026-12-17T10:00:00Z" },
+          { workflow: null, app: 3, suite: 1, conclusion: "FAILURE" },
+          { workflow: null, app: 4, suite: 3, conclusion: "NEUTRAL" },
+        ),
+        "SUCCESS",
+        0,
+        2,
+      ],
+      [
+        "another app's check twice in one suite, other names kept",
+        runsOf(
+          { workflow: null, app: 3, conclusion: "FAILURE" },
+          { workflow: null, app: 3 },
+          { workflow: null, app: 3, name: "coverage" },
+        ),
+        "SUCCESS",
+        0,
+        2,
+      ],
+      ["status contexts", [statusContext("deploy", "ERROR"), statusContext("docs", "SUCCESS")], "FAILURE", 1, 2],
+      ["a status still to come", [...runsOf({}), statusContext("deploy", "EXPECTED")], "PENDING", 0, 2],
+    ])
+      assert.deepEqual(ciOf(list), { state, failed, total }, what);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// One check with the user's own pull requests ({ number: rollup state }); `checks` answers the calls
+// for their checks: (args, call number) -> what the fake gh returns.
+async function checkMine(states, checks) {
+  const dir = tempDir();
+  try {
+    const root = fakeProject(dir, "storefront");
+    const mine = Object.entries(states).map(([number, ci]) =>
+      fakePullRequest({
+        number: Number(number),
+        requestedAt: "2026-12-17T09:00:00Z",
+        requested: [],
+        author: VIEWER,
+        mine: { ci },
+      }),
+    );
+    const asked = [];
+    const fake = fakeMainProcess({
+      dir,
+      gh: (args) => {
+        if (args.some((a) => a.startsWith("r0="))) return { stdout: ghOutput(graphqlBody({ mine })) };
+        asked.push(args.filter((a) => /^[pc]\d+=/.test(a)));
+        return checks(args, asked.length);
+      },
+    });
+    const answer = await service(fake).internals.check({ projects: [{ key: "a", root }], reason: "force" });
+    const ci = Object.fromEntries(answer.byRepo[REPO].mine.map((pr) => [pr.number, pr.ci]));
+    return { answer, asked, ci };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const AS_BEFORE = { state: "FAILURE", failed: 0, total: 2 }; // the rollup's, as fakePullRequest has it
+
+test("CI: the checks are asked for only when some look failing, all in one call; the row follows", async () => {
+  const none = await checkMine({ 1: "SUCCESS", 2: "PENDING" }, () => assert.fail("not asked"));
+  assert.deepEqual(none.asked, []);
+  assert.deepEqual(none.ci[1], { state: "SUCCESS", failed: 0, total: 0 }, "no number of checks that may be too high");
+
+  const pages = {
+    PR_2: [runsOf({ conclusion: "CANCELLED" }, { run: 2 })],
+    PR_3: [runsOf({ conclusion: "CANCELLED" }, { run: 2, conclusion: null })],
+    PR_4: [runsOf({ conclusion: "FAILURE" }, { name: "lint" })],
+  };
+  const { answer, asked, ci } = await checkMine(
+    { 1: "SUCCESS", 2: "FAILURE", 3: "ERROR", 4: "FAILURE", 5: "FAILURE" },
+    (args) => ({ stdout: ghOutput(checksBody(args, pages)) }),
+  );
+  assert.deepEqual(asked, [["p0=PR_2", "p1=PR_3", "p2=PR_4", "p3=PR_5"]]);
+  assert.deepEqual(ci[2], { state: "SUCCESS", failed: 0, total: 1 });
+  assert.deepEqual(ci[3], { state: "PENDING", failed: 0, total: 1 });
+  assert.deepEqual(ci[4], { state: "FAILURE", failed: 1, total: 2 });
+  assert.deepEqual(ci[5], AS_BEFORE, "one GitHub can't read keeps the rollup's");
+  const rules = createReviewRules();
+  const shown = answer.byRepo[REPO].mine.map((pr) => rules.mine(pr, { viewer: VIEWER, now: Date.now() }));
+  assert.deepEqual(
+    shown.map((s) => [s.status, s.ciText]),
+    [
+      ["waiting", "CI passed"],
+      ["waiting", "CI passed"],
+      ["waiting", "CI running"],
+      ["ci", "1 checks failed"],
+      ["ci", "some checks failed"],
+    ],
+  );
+});
+
+test("CI: more than 100 checks are read page by page; too many, or a push in between, keep the rollup's", async () => {
+  const jobs = (from, more = []) => [
+    ...Array.from({ length: 100 }, (_, i) => fakeCheckRun({ id: from + i, name: `job ${from + i}`, run: 2 })),
+    ...more,
+  ];
+  const pages = {
+    PR_1: [jobs(100, [fakeCheckRun({ id: 1, conclusion: "CANCELLED" })]), jobs(200), jobs(300)],
+    PR_2: [runsOf({ run: 2 })],
+    PR_3: [jobs(100), jobs(200)],
+    PR_4: Array.from({ length: 6 }, (_, i) => jobs(100 * (i + 1))),
+  };
+  const oid = (id, at) => (id === "PR_3" ? `commit ${at}` : "same");
+  const { asked, ci } = await checkMine({ 1: "FAILURE", 2: "FAILURE", 3: "FAILURE", 4: "FAILURE" }, (args) => ({
+    stdout: ghOutput(checksBody(args, pages, { oid })),
+  }));
+  assert.deepEqual(ci[1], { state: "SUCCESS", failed: 0, total: 300 });
+  assert.deepEqual(ci[2], { state: "SUCCESS", failed: 0, total: 1 });
+  assert.deepEqual(ci[3], AS_BEFORE);
+  assert.deepEqual(ci[4], AS_BEFORE);
+  assert.deepEqual(asked.slice(1), [
+    ["p0=PR_1", "c0=1", "p1=PR_3", "c1=1", "p2=PR_4", "c2=1"],
+    ["p0=PR_1", "c0=2", "p1=PR_4", "c1=2"],
+    ["p0=PR_4", "c0=3"],
+    ["p0=PR_4", "c0=4"],
+  ]);
+});
+
+test("CI: when the extra call fails the list is as before; a rate limit there is waited for", async () => {
+  for (const failure of [
+    () => ({ error: new Error("exit 1"), stderr: "gh: connection reset" }),
+    () => ({ stdout: ghOutput({ errors: [{ message: "Something went wrong" }] }) }),
+    () => ({ stdout: "not json" }),
+    () => {
+      throw new Error("spawn failed");
+    },
+  ]) {
+    const { answer, asked, ci } = await checkMine({ 1: "FAILURE" }, failure);
+    assert.equal(asked.length, 1, "not tried again");
+    assert.equal(answer.status, "ok");
+    assert.equal(answer.error, null);
+    assert.equal(answer.projects[0].error, null);
+    assert.deepEqual(ci[1], AS_BEFORE);
+  }
+  const limited = await checkMine({ 1: "FAILURE" }, () => ({
+    stdout: ghOutput({ message: "slow down" }, { status: 403, headers: { "retry-after": "120" } }),
+    error: new Error("exit 1"),
+  }));
+  assert.deepEqual(limited.ci[1], AS_BEFORE, "the list is there");
+  assert.equal(limited.answer.status, "limited");
+  assert.ok(Math.abs(limited.answer.pausedUntil - Date.now() - 120e3) < 5000, "GitHub's own wait");
+  const low = await checkMine({ 1: "FAILURE" }, (args) => ({
+    stdout: ghOutput(checksBody(args, { PR_1: [runsOf({})] }, { rateLimit: { remaining: 900 } })),
+  }));
+  assert.equal(low.ci[1].state, "SUCCESS");
+  assert.equal(low.answer.status, "limited", "what is left after the last call counts");
+});
+
+test("CI: asked again on every check, as a rerun that ends the same way can't be told from no change", async () => {
+  const dir = tempDir();
+  try {
+    const root = fakeProject(dir, "storefront");
+    const mine = [fakePullRequest({ requestedAt: "2026-12-17T09:00:00Z", author: VIEWER, mine: { ci: "FAILURE" } })];
+    let extra = 0;
+    const fake = fakeMainProcess({
+      dir,
+      gh: (args) => {
+        if (args.some((a) => a.startsWith("r0="))) return { stdout: ghOutput(graphqlBody({ mine })) };
+        const conclusion = ++extra === 1 ? "FAILURE" : "SUCCESS";
+        return { stdout: ghOutput(checksBody(args, { PR_412: [runsOf({ conclusion })] })) };
+      },
+    });
+    const time = { now: Date.now() };
+    fake.host.now = () => time.now;
+    const svc = service(fake);
+    const states = [];
+    for (let i = 0; i < 2; i++, time.now += 5 * 60e3) {
+      const answer = await svc.internals.check({ projects: [{ key: "a", root }] });
+      states.push(answer.byRepo[REPO].mine[0].ci.state);
+    }
+    assert.deepEqual(states, ["FAILURE", "SUCCESS"]);
+    assert.equal(fake.calls.exec.length, 4);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

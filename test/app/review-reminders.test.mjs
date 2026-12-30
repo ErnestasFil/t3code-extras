@@ -110,7 +110,8 @@ test(
   async () => {
     assert.equal(reviewServiceFeature.findTarget(archive), "apps/desktop/dist-electron/main.cjs");
     const { report } = await buildReviewServicePatch(mainProcess);
-    assert.ok(report.includes("check: ok") && report.includes("rate limit: ok"), report.join("\n"));
+    for (const line of ["check: ok", "CI of the newest runs: ok", "rate limit: ok"])
+      assert.ok(report.includes(line), report.join("\n"));
     const updated = await buildUpdateServicePatch(mainProcess, { version: "1.0.0" });
     const both = await buildReviewServicePatch(updated.code);
     assert.match(both.code, /__t3xReviewService\.protocolHandler\(__t3xUpdateService\.protocolHandler\(/);
