@@ -245,7 +245,8 @@ My PRs lists only your open pull requests that need you:
 
 - changes requested,
 - new comments (ones you haven't seen),
-- CI failing,
+- CI failing: as on GitHub's page, only the newest run of each workflow counts, so a cancelled run that a newer one
+  replaced doesn't,
 - merge conflicts,
 - approved: until you open its thread or mark it seen. Something new (a new approval, comment, CI failure or
   conflict) brings it back.
@@ -445,10 +446,13 @@ repository you haven't had for 30 days are removed. Settings saved by earlier ve
 - A project T3 Code didn't list at the last check is checked as soon as it appears, also right after a start, when
   T3 Code draws its sidebar before its projects are loaded.
 - ⟳ in the section header checks now.
-- **Every check is one `gh api graphql` call** for all the repositories that are due. Repositories due soon (within
+- **Every check is one `gh api graphql` call** (two when the CI of a pull request of yours looks failing) for all the repositories that are due. Repositories due soon (within
   the next quarter of their interval) are taken along, so the intervals line up: with three 5-minute and four
   15-minute projects, a focused hour makes 13 calls, not 52.
-- Never more than one call a minute. A ⟳ inside that minute waits.
+- The second call reads the checks of all your pull requests that look failing, to leave out the replaced runs. Only
+  more than 100 checks on a pull request, or more than 40 such pull requests, take further calls (five at most). When
+  it fails, or there are too many checks, the row shows GitHub's own summary, which counts replaced runs too.
+- Never more than one check a minute. A ⟳ inside that minute waits.
 - At most 25 repositories go in one call. The most overdue go first; the rest wait for the next minute.
 - Review comments are fetched in full only when you send them to a thread.
 - Git facts of a project (remote, `worky.json`, default branch) are kept for 5 minutes, or until `worky.json`
@@ -464,6 +468,8 @@ with `rateLimit(dryRun: true)` on a public repository:
 | 1                         | 3 points         | 1 point        |
 | 25                        | 63 points        | 23 points      |
 | 10, 3 of them with My PRs | 14 points in all | —              |
+
+The second call, for the pull requests whose CI looks failing, costs 1 point (measured with 1 to 50 of them).
 
 GitHub's limit is 5,000 points an hour. When close to it (under a fifth left, or less than ten times the next
 check's cost), or after a rate-limited answer, it waits for GitHub's reset time, and the section shows **Retry at

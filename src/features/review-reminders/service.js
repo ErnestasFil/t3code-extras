@@ -11,8 +11,9 @@
 // Nothing here may break T3 Code: a broken worky.json is that project's `error`, a gh failure is the
 // answer's `status`, and anything unexpected falls through to T3's handler.
 //
-// GitHub's limits: one gh call (one GraphQL query) per check at most, and at most one a minute,
-// for the repositories that are due (see "the check"). After a rate-limited answer, or when fewer
+// GitHub's limits: one check a minute at most, for the repositories that are due (see "the check"):
+// one gh call (one GraphQL query), and a second one only when some pull request's CI looks failing
+// (see "the newest runs"). After a rate-limited answer, or when fewer
 // than a fifth of the points (or ten checks' worth) are left, gh waits for GitHub's reset time.
 //
 // Runs inside T3 Code's main process (its source is injected with Function.prototype.toString), so
@@ -372,7 +373,8 @@ export function createReviewService(require, config, host, createReviewRules) {
   // Polling keeps the user's own pull requests light. GitHub's cost counts every nested connection
   // once per parent, so there are no nested lists under the pull requests: review threads only say
   // whether they are resolved (the count of open ones), inline comments show up through their
-  // review (every inline comment belongs to one), and CI comes as counts by state. The comments
+  // review (every inline comment belongs to one), and CI comes as counts by state (the checks
+  // themselves only for pull requests that look failing: CHECK_FIELDS). The comments
   // themselves are asked for only when they are sent to a thread (THREAD_FIELDS). Merged and
   // closed pull requests are never asked for.
   const MINE_FIELDS = `${PR_FIELDS} reviewDecision mergeable
@@ -382,6 +384,15 @@ export function createReviewService(require, config, host, createReviewRules) {
     reviewThreads(last:50){nodes{isResolved}}
     commits(last:1){nodes{commit{statusCheckRollup{state contexts{totalCount
       checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}`;
+  // A page of a pull request's checks, for "the newest runs". Measured: 1 point for 1 to 50 pull
+  // requests in one query (about 0.7 s for 1, 5 s for 50 with 2,100 checks).
+  const CHECK_FIELDS = `commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:AFTER){
+    pageInfo{hasNextPage endCursor} nodes{__typename
+      ...on CheckRun{databaseId name status conclusion checkSuite{databaseId createdAt app{databaseId}
+        workflowRun{runNumber event workflow{databaseId}}}}
+      ...on StatusContext{context state}}}}}}}`;
+  const CHECK_PRS = 40;
+  const CHECK_CALLS = 5;
   // Everything a review left, for "Send review comments to thread".
   const THREAD_FIELDS = `comments(last:50){nodes{author{login} createdAt body url}}
     reviews(last:30){nodes{author{login} state submittedAt body url}}
@@ -461,13 +472,9 @@ export function createReviewService(require, config, host, createReviewRules) {
         0,
       );
     const failed =
-      counts(rollup?.contexts?.checkRunCountsByState, [
-        "FAILURE",
-        "TIMED_OUT",
-        "CANCELLED",
-        "ACTION_REQUIRED",
-        "STARTUP_FAILURE",
-      ]) + counts(rollup?.contexts?.statusContextCountsByState, ["FAILURE", "ERROR"]);
+      counts(rollup?.contexts?.checkRunCountsByState, FAILED_RUNS) +
+      counts(rollup?.contexts?.statusContextCountsByState, FAILED_STATUSES);
+    const state = rollup?.state ?? null;
     return {
       ...pr,
       reviewDecision: node.reviewDecision ?? null,
@@ -477,8 +484,95 @@ export function createReviewService(require, config, host, createReviewRules) {
         .filter((r) => r.author),
       comments: commentsOf(node),
       openThreads: (node.reviewThreads?.nodes ?? []).filter((t) => t && t.isResolved === false).length,
-      ci: { state: rollup?.state ?? null, failed, total: rollup?.contexts?.totalCount ?? 0 },
+      // These counts include runs that were replaced since. Failing ones are counted again
+      // (newestRuns); for the others the number of checks isn't known, so none is given.
+      ci: { state, failed, total: looksFailing(state) ? (rollup?.contexts?.totalCount ?? 0) : 0 },
     };
+  }
+
+  // ---------------------------------------------------------------- the newest runs
+  // GitHub's rollup (its state and its counts) also has the runs that were replaced: with
+  // cancel-in-progress, a cancelled run keeps it at FAILURE after the next run passed. GitHub's own
+  // pages leave those out: of each workflow and event only the newest run counts, with every job in
+  // it. Not the newest of each job by name: a run cancelled early leaves jobs the next run never
+  // has ("test (${{ matrix.os }})").
+  const FAILED_RUNS = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"];
+  const FAILED_STATUSES = ["FAILURE", "ERROR"];
+  const PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+  const looksFailing = (state) => state === "FAILURE" || state === "ERROR";
+
+  // Is suite `a` newer than `b` (of the same workflow and event, or of the same app)? Never by when
+  // a run started: a queued one hasn't, and of two made in the same second either may start first.
+  function newerSuite(a, b) {
+    const order = (s) => [s.workflowRun?.runNumber ?? 0, Date.parse(s.createdAt ?? "") || 0, s.databaseId ?? 0];
+    const [x, y] = [order(a), order(b)];
+    const i = x.findIndex((value, at) => value !== y[at]);
+    return i >= 0 && x[i] > y[i];
+  }
+
+  // A commit's checks (CHECK_FIELDS) -> { state, failed, total } of the ones GitHub's page counts.
+  function ciOf(contexts) {
+    const statuses = new Map();
+    const groups = new Map(); // workflow and event, or an app's check -> { suite, runs }
+    for (const c of contexts) {
+      if (c?.__typename === "StatusContext") statuses.set(c.context, c.state);
+      if (c?.__typename !== "CheckRun") continue;
+      const suite = c.checkSuite ?? {};
+      const run = suite.workflowRun;
+      const app = suite.app?.databaseId ?? null;
+      // An app without workflows has no run that belongs together: its newest check of each name.
+      const key = JSON.stringify(run ? [app, run.workflow?.databaseId ?? null, run.event ?? null] : [app, c.name]);
+      const group = groups.get(key);
+      if (!group || newerSuite(suite, group.suite)) groups.set(key, { suite, runs: new Map([[c.databaseId, c]]) });
+      else if (!newerSuite(group.suite, suite)) {
+        if (run) group.runs.set(c.databaseId, c);
+        else if (c.databaseId > Math.max(...group.runs.keys())) group.runs = new Map([[c.databaseId, c]]);
+      }
+    }
+    const runs = [...groups.values()].flatMap((g) => [...g.runs.values()]);
+    const states = [
+      ...runs.map((c) => (c.status === "COMPLETED" ? c.conclusion : "PENDING")),
+      ...[...statuses.values()].map((s) => (FAILED_STATUSES.includes(s) ? "FAILURE" : s)),
+    ];
+    const failed = states.filter((s) => FAILED_RUNS.includes(s)).length;
+    const passed = states.every((s) => PASSED.includes(s));
+    return { state: failed ? "FAILURE" : passed ? "SUCCESS" : "PENDING", failed, total: states.length };
+  }
+
+  // Counts the CI of the pull requests that look failing again, from the newest runs only: one query
+  // for all of them, and another only for those with more than 100 checks (or past CHECK_PRS). One
+  // that can't be read, or has more checks than CHECK_CALLS pages, keeps the rollup's counts.
+  // Asked on every check, although it is often the same: a rerun changes neither the pull request's
+  // updatedAt nor, when it ends the same way, the counts.
+  // -> the last answer's { rate, limited (ms to wait) }.
+  async function newestRuns(gh, prs, now) {
+    const queue = prs.map((pr) => ({ pr, after: null, oid: null, contexts: [] }));
+    let seen = {};
+    for (let i = 0; i < CHECK_CALLS && queue.length; i++) {
+      const page = queue.splice(0, CHECK_PRS);
+      const variables = {};
+      const fields = page.map(({ pr, after }, n) => {
+        variables[`p${n}`] = pr.id;
+        if (after) variables[`c${n}`] = after;
+        return `p${n}:node(id:$p${n}){...on PullRequest{${CHECK_FIELDS.replace("AFTER", after ? `$c${n}` : "null")}}}`;
+      });
+      const declare = Object.keys(variables).map((name) => `$${name}:${name[0] === "p" ? "ID" : "String"}!`);
+      const query = `query(${declare.join(",")}){rateLimit{limit remaining resetAt cost} ${fields.join(" ")}}`;
+      const { data, limited } = await graphql(gh, query, variables, now);
+      if (limited) return { ...seen, limited };
+      if (!data) return seen;
+      seen = { rate: data.rateLimit };
+      page.forEach((item, n) => {
+        const commit = data[`p${n}`]?.commits?.nodes?.[0]?.commit;
+        const contexts = commit?.statusCheckRollup?.contexts;
+        // Not readable, or pushed to between two pages: the next check gets it.
+        if (!Array.isArray(contexts?.nodes) || (item.oid && item.oid !== commit.oid)) return;
+        item.contexts.push(...contexts.nodes);
+        if (!contexts.pageInfo?.hasNextPage) item.pr.ci = ciOf(item.contexts);
+        else queue.push({ ...item, oid: commit.oid, after: contexts.pageInfo.endCursor });
+      });
+    }
+    return seen;
   }
 
   // A pull request's comments, oldest first: its conversation, its reviews (a review with inline
@@ -536,9 +630,10 @@ export function createReviewService(require, config, host, createReviewRules) {
   // A repository's interval is the shortest of its enabled projects'. A tick asks GitHub only when
   // some repository is due, and then also takes every repository that falls due within the next
   // quarter of its own interval (at least a minute), so the cadences line up: a 5-minute and a
-  // 15-minute project share calls. All repositories taken go into ONE gh call with ONE query; past
+  // 15-minute project share calls. All repositories taken go into ONE gh call with ONE query (then
+  // newestRuns' for the pull requests that look failing); past
   // the query budget (MAX_REPOS) the most overdue go first and the rest wait for the next tick.
-  // Never more than one gh call a minute (FLOOR_MS), whatever the windows ask.
+  // Never more than one check a minute (FLOOR_MS), whatever the windows ask.
   const FLOOR_MS = 60 * 1000;
   const SLACK_MS = 5 * 1000;
   const LOOKAHEAD = 0.25;
@@ -728,10 +823,9 @@ export function createReviewService(require, config, host, createReviewRules) {
     return chosen.sort((a, b) => b.ratio - a.ratio).slice(0, MAX_REPOS);
   }
 
-  async function askGitHub(selected, now) {
-    const gh = findGh();
-    if (!gh) return { status: "missing", error: "The GitHub CLI (gh) isn't installed." };
-    const { query, variables } = buildQuery(selected);
+  // One `gh api graphql` call -> { data (null without one), errors, limited (ms to wait, or 0),
+  // response, result }.
+  async function graphql(gh, query, variables, now) {
     const args = ["api", "graphql", "-i", "-f", `query=${query}`];
     for (const [name, value] of Object.entries(variables)) args.push("-f", `${name}=${value}`);
     calls++;
@@ -749,11 +843,24 @@ export function createReviewService(require, config, host, createReviewRules) {
       errors.some((e) => e?.type === "RATE_LIMITED") ||
       (response.status === 403 &&
         (response.headers["x-ratelimit-remaining"] === "0" || response.headers["retry-after"]));
-    if (limited)
-      return { status: "limited", wait: rateLimitWait(response.headers, now), error: "GitHub's rate limit is used up" };
+    return {
+      data: body?.data ?? null,
+      errors,
+      limited: limited ? rateLimitWait(response.headers, now) : 0,
+      response,
+      result,
+    };
+  }
+
+  async function askGitHub(selected, now) {
+    const gh = findGh();
+    if (!gh) return { status: "missing", error: "The GitHub CLI (gh) isn't installed." };
+    const { query, variables } = buildQuery(selected);
+    const { data, errors, limited, response, result } = await graphql(gh, query, variables, now);
+    if (limited) return { status: "limited", wait: limited, error: "GitHub's rate limit is used up" };
     if (notSignedIn(`${result.stderr}\n${response.status === 401 ? "HTTP 401" : ""}`))
       return { status: "auth", error: "The GitHub CLI isn't signed in." };
-    if (!body?.data) {
+    if (!data) {
       const line = (result.stderr || errors[0]?.message || result.error?.message || "no answer")
         .trim()
         .split("\n")
@@ -775,7 +882,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     }
     const byRepo = {};
     selected.forEach(({ repo, mine }, i) => {
-      const nodes = (alias) => body.data[alias]?.nodes ?? [];
+      const nodes = (alias) => data[alias]?.nodes ?? [];
       byRepo[repo] = {
         requests: nodes(`r${i}`)
           .map((n) => normalize(n, false))
@@ -788,15 +895,19 @@ export function createReviewService(require, config, host, createReviewRules) {
         mineFetched: mine,
       };
     });
+    const failing = Object.values(byRepo).flatMap((r) => r.mine.filter((pr) => pr.id && looksFailing(pr.ci.state)));
+    // Whatever goes wrong there, the list itself is fine.
+    const runs = failing.length ? await newestRuns(gh, failing, now).catch(() => ({})) : {};
     // Close to the limit (under a fifth of it, or under ten checks like this one): wait for the
     // reset rather than use up what other gh users on this account need.
-    const rate = body.data.rateLimit ?? {};
+    const rate = { ...data.rateLimit, ...runs.rate, cost: data.rateLimit?.cost };
     const [limit, remaining, cost] = [Number(rate.limit), Number(rate.remaining), Number(rate.cost) || 1];
     const resetAt = Date.parse(rate.resetAt ?? "");
     const low = Number.isFinite(remaining) && (remaining < 0.2 * (Number(limit) || 5000) || remaining < 10 * cost);
     const nearLimit =
-      low && resetAt > now ? Math.min(RATE_LIMIT_WAIT.max, Math.max(RATE_LIMIT_WAIT.min, resetAt - now)) : 0;
-    return { status: "ok", viewer: body.data.viewer?.login ?? null, byRepo, repoErrors, nearLimit };
+      runs.limited ||
+      (low && resetAt > now ? Math.min(RATE_LIMIT_WAIT.max, Math.max(RATE_LIMIT_WAIT.min, resetAt - now)) : 0);
+    return { status: "ok", viewer: data.viewer?.login ?? null, byRepo, repoErrors, nearLimit };
   }
 
   // One call for the selected repositories; every window waiting meanwhile shares it.
@@ -1004,6 +1115,7 @@ export function createReviewService(require, config, host, createReviewRules) {
       buildQuery,
       parseResponse,
       normalize,
+      ciOf,
       check,
       status,
       selectRepos,
