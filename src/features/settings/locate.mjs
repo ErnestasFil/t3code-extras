@@ -22,7 +22,8 @@
 //            component T3 declares with its page's scroll area (data-settings-page-scroll).
 //   useNavigate, Link  optional: T3's navigate hook (`n = N()`, later `n({ to })`), or else its link
 //            component (JSX props to: "/settings/..." + children), for the Labs page's link to the
-//            extras' own page.
+//            extras' own page. T3's Labs page has neither since 0.1.19-nightly.20261230.7032: then a
+//            plain link (see pageAddress in client.js).
 //   component  the chunk's export `component`: the Labs route's component. For a page of our own it
 //            is wrapped (see planLabsRoute).
 // Every binding must be a module-level name where it is used: the client is created at module level.

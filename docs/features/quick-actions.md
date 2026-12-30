@@ -90,7 +90,8 @@ With the keyboard: go to the action with Tab, then press Option (Alt) with the u
   were, and **Remove** deletes it.
 - **+ Add action** adds your own. It starts as **All projects**.
 - **Available in** decides where the action shows: **All projects**, or **Selected projects** with a searchable list
-  to add projects from. In a thread, that starts with the thread's project. You can change it at any time.
+  to add projects from. In a thread, that starts with the thread's project. In Settings the list has every project T3
+  Code knows. You can change it at any time.
 - **Except in**, under **All projects**, lists the projects the action is hidden in. Add or remove some there, also for
   projects you have no thread open in. Saving with **Selected projects** drops this list.
 - The line under the prompt says where the action shows, such as "Shows in all projects except acme/web". For an

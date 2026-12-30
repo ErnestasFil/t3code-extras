@@ -14,6 +14,7 @@ import {
   settingsRoutes,
   planSettingsRoute,
 } from "../../src/features/settings/sidebar.mjs";
+import { selfTestOwnPage } from "../../src/features/settings/selftest.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
 // T3's main chunk in miniature: the sidebar's labels, groups, the Labs file route, its place in the
@@ -292,6 +293,26 @@ test("with the entry, the Labs route draws the extras on their path and the Labs
   assert.ok(code.includes(`function ${LABS_ROUTE}(props){return __t3xSettings.Route(Page,props)}`));
   assert.ok(report.includes("page: a row on the Labs page leads there"), report.join("\n"));
   assert.ok(report.some((line) => line.startsWith("page: its own, Settings > T3 Code Extras")));
+});
+
+// T3's Labs chunk since 0.1.19-nightly.20261230.7032: it navigates nowhere and has no link. The self-test looks
+// at the address of ours.
+test("without T3's navigate hook and link, the Labs page links there with a plain link", async () => {
+  const source = labsChunk().replace("i({ to: `.`, hash: `x`, replace: !0 })", "i(`x`)");
+  const { code, plan, report } = await buildSettingsPatch(source, {
+    built: [...ALL, "settings-route", "settings-nav"],
+  });
+  assert.deepEqual([plan.bindings.useNavigate, plan.bindings.Link], [null, null]);
+  assert.ok(report.includes("page: a row on the Labs page leads there"), report.join("\n"));
+  assert.ok(report.some((line) => line.startsWith("page: that row has a plain link")));
+  const broken = [
+    ['jsx("a", { href: pageAddress()', 'jsx("a", { href: "#/settings/labs"'],
+    ['safely(LabsLink, props, "link")', "null"],
+  ];
+  for (const [from, to] of broken) {
+    assert.ok(code.includes(from), from);
+    assert.throws(() => selfTestOwnPage(code.replace(from, to), plan, plan.route), { code: "ERR_ASSERTION" }, to);
+  }
 });
 
 test("without the entry, the extras stay on the Labs page as before", async () => {

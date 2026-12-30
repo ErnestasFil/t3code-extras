@@ -22,7 +22,7 @@ export function labsPage(code, { PageWrapper, Section: section }) {
     if (isOurs({ call: node })) all++;
     if (isIdentifier(node.arguments[0], PageWrapper)) pages.push({ call: node, ancestors: [...ancestors] });
   });
-  if (pages.length !== 1) throw new Error(`test: T3's page container drawn ${pages.length}x (need 1)`);
+  if (!pages.length) throw new Error("test: T3's page container isn't drawn");
   const childrenOf = ({ call, ancestors }) => {
     const drawn = drawnElements(getProperty(propsOf(call), "children")?.value, ancestors);
     // The elements in the props of another one are inside it, not next to it.
@@ -30,6 +30,11 @@ export function labsPage(code, { PageWrapper, Section: section }) {
     return drawn.filter((e) => !inside.has(e.call)).flatMap((e) => (isFragment(e) ? childrenOf(e) : [e]));
   };
   const nameOf = (e) => (isOurs(e) ? "ours" : isIdentifier(e.call.arguments[0], section) ? "section" : "other");
-  const places = childrenOf(pages[0]).map((e) => ({ name: nameOf(e), ...e }));
+  // T3 may draw its container more than once, such as while loading: the one with ours, else the first.
+  const inside = pages.map(childrenOf);
+  const places = (inside.find((elements) => elements.some(isOurs)) ?? inside[0]).map((e) => ({
+    name: nameOf(e),
+    ...e,
+  }));
   return { all, places, page: places.map(({ name }) => name) };
 }

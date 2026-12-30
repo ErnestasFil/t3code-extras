@@ -120,6 +120,8 @@ async function startChrome(profile, { width, height }) {
       "--disable-extensions",
       "--disable-background-networking",
       "--disable-component-update",
+      // Nothing but the test's own server is reached.
+      "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
       "--use-mock-keychain",
       "--password-store=basic",
       `--user-data-dir=${profile}`,

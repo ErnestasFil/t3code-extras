@@ -2520,12 +2520,21 @@ export function createSettingsClient(
     return jsx(PageWrapper, { children: safely(Page, {}, "t3code-extras") });
   }
 
-  // On the Labs page, when the extras have their own: one row leading there (only where T3's
-  // navigate hook or link was found; the sidebar entry is there either way).
+  // Our page's address for a plain link, kept where the router keeps it (see onExtrasPage), with the
+  // query T3's settings pages share. In the hash, following it is a navigation T3's router sees.
+  function pageAddress(location = globalThis.location) {
+    const hash = String(location?.hash ?? "").replace(/^#/, "");
+    const [, query] = hash.split("?");
+    return hash.startsWith("/")
+      ? `#${config.page.path}${query ? `?${query}` : ""}`
+      : `${config.page.path}${location?.search ?? ""}`;
+  }
+
+  // On the Labs page, when the extras have their own: one row leading there, by T3's navigate hook or link
+  // where its Labs chunk has one, else by a plain link.
   function LabsLink() {
     const { jsx, Section, Row, useNavigate, Link } = bindings();
     const hook = typeof useNavigate === "function";
-    if (!hook && !Link) return null;
     const navigate = hook ? useNavigate() : null;
     const look = {
       className: "text-sm font-medium text-primary underline-offset-2 hover:underline",
@@ -2544,7 +2553,9 @@ export function createSettingsClient(
         "data-t3code-extras-page-link": "",
         control: hook
           ? jsx("button", { type: "button", onClick: open, ...look })
-          : jsx(Link, { to: config.page.path, ...look }),
+          : Link
+            ? jsx(Link, { to: config.page.path, ...look })
+            : jsx("a", { href: pageAddress(), ...look }),
       }),
     });
   }
@@ -2555,6 +2566,7 @@ export function createSettingsClient(
     internals: {
       Page,
       onExtrasPage,
+      pageAddress,
       LabsLink,
       Extras,
       TabBar,
