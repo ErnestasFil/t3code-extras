@@ -7,7 +7,7 @@ import {
   settingsNavigationFeature,
   settingsRouteFeature,
 } from "../../src/features/settings/index.mjs";
-import { declarationClosure, parseModule, topLevelDeclarations } from "../../src/ast.mjs";
+import { applyEdits, declarationClosure, getProperty, parseModule, topLevelDeclarations } from "../../src/ast.mjs";
 import { buildFeatures } from "../../src/patcher.mjs";
 import { features } from "../../src/features/index.mjs";
 import { CLIENT, REACT, planHeader, planSettings } from "../../src/features/settings/locate.mjs";
@@ -16,6 +16,7 @@ import { elements } from "../../src/features/update-notice/selftest.mjs";
 import { evaluatePrelude } from "../../src/features/emitted-code.mjs";
 import { CLIENT_ASSETS } from "../../src/features/assets.mjs";
 import { archive, skipWithoutApp } from "../helpers/t3-app.mjs";
+import { labsPage } from "../helpers/labs-page.mjs";
 import { renameAll } from "../helpers/rename.mjs";
 
 const relPath = archive ? settingsFeature.findTarget(archive) : "";
@@ -65,17 +66,48 @@ test("the React imported for the Labs chunk is React", skipWithoutApp, async (t)
     assert.equal(typeof React[name], "function", name);
 });
 
-test("the section follows T3's own Beta section on the Labs page", skipWithoutApp, async () => {
-  const { code } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
-  // T3 names the section with id:`beta`, or since 0.1.19 build 6911 with the props kept in a local.
-  const found = code.match(
-    /[\w$]+\.jsxs\)?\([\w$]+\.Fragment,\{children:\[(?:\(0,)?[\w$]+\.jsxs\)?\([\w$]+,\{(?:id:`beta`|\.\.\.([\w$]+)),[^\]]+\]\}\),\(0,[\w$]+\.jsx\)\(__t3xSettings\.Section,\{\}\)\]\}\)/,
-  );
-  assert.ok(found, "our section right after the Beta section");
-  if (found[1]) {
-    const name = found[1].replace(/\$/g, "\\$");
-    assert.match(code, new RegExp(`[^\\w$]${name}=[\\w$]+\\(\`beta\`\\)`), "its props are the Beta section's");
-  }
+// T3 may draw more on the page than its Beta section (since 0.1.19 build 7019 a section for hidden settings):
+// ours goes below all of it.
+const assertPlaced = (code, bindings) => {
+  const { all, page } = labsPage(code, bindings);
+  assert.equal(all, 1, "our section is drawn once");
+  assert.ok(page.includes("section"), `T3's own section is on the page: ${page}`);
+  assert.equal(page.at(-1), "ours", `our section is on T3's page, below T3's own: ${page}`);
+};
+
+test("our section is on T3's Labs page once, below T3's own sections", skipWithoutApp, async () => {
+  const { code, plan } = await buildSettingsPatch(labs, { built: ALL, archive, relPath });
+  assertPlaced(code, plan.bindings);
+
+  // The check itself: it fails when ours is missing, twice, above T3's or inside T3's section.
+  const { places } = labsPage(code, plan.bindings);
+  const { call: ours } = places.at(-1);
+  const { call: section } = places.find(({ name }) => name === "section");
+  // The call with the brackets and the comma around it: `,(0,q.jsx)(...)`.
+  const text = code.slice(ours.start, ours.end);
+  const cut = { start: code.lastIndexOf(",", ours.start - 1), end: ours.end, text: "" };
+  const at = (start, text) => ({ start, end: start, text });
+  // Where the list of T3's sections and ours starts.
+  const list = "Fragment,{children:[";
+  const top = code.lastIndexOf(list, ours.start) + list.length;
+  const rows = getProperty(section.arguments[1], "children").value;
+  for (const [what, edits, problem] of [
+    ["missing", [cut], /drawn once/],
+    ["twice", [at(ours.end, `,${text}`)], /drawn once/],
+    ["above", [cut, at(top, `${text},`)], /below T3's own/],
+    ["inside", [cut, at(rows.start, `[${text},`), at(rows.end, "]")], /below T3's own/],
+  ])
+    assert.throws(() => assertPlaced(applyEdits(code, edits), plan.bindings), problem, what);
+});
+
+test("our section stays there when T3 renames its Beta section", skipWithoutApp, async () => {
+  const renamed = labs.replaceAll("`beta`", "`labs`");
+  const notes = [];
+  const { code, plan } = await buildSettingsPatch(renamed, { built: ALL, archive, relPath, notes });
+  assert.deepEqual(notes, [
+    'clues: T3\'s settings section on the Labs page found by 1 of 2 clues; missing: its name "beta"',
+  ]);
+  assertPlaced(code, plan.bindings);
 });
 
 test("a future build with every identifier renamed is still patched", skipWithoutApp, async () => {
