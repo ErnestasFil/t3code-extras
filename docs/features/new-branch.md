@@ -67,6 +67,8 @@ If the branch exists already, here or on the remote, the dialog says so before y
 
 - It gets a worktree with its own commits. Nothing is reset, and **From** isn't used.
 - If it has a worktree, that one is used. If it is open in the project's own folder, the thread works there.
+  If the project is itself a worktree and the branch is open in the repository's main folder, no thread is started: the
+  dialog names that folder. A thread that is on the branch already can still be opened.
   A folder that git lists for the branch is never used if it doesn't lead back to this repository, or if the project only
   borrows the repository of another folder; the dialog names it.
 - If it has a thread, that thread is opened and nothing is sent.

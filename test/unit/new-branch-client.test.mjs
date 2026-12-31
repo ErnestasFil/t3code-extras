@@ -589,10 +589,11 @@ test(
   "a branch open in the project's folder: a thread there",
   on(
     {
-      answers: both(local("SHOP-7", { worktree: ROOT, isMain: true })),
+      answers: both(local("SHOP-7", { worktree: ROOT, isMain: true, isProject: true })),
     },
     async ({ it, t3, open }) => {
       await open("SHOP-7", "implement");
+      assert.deepEqual(it.nameNote(), { text: "Uses the existing branch, open in the project's folder" });
       await it.create();
       await tick(40);
       assert.deepEqual(t3.launched[0].workspaceStrategy, { type: "root", branch: "SHOP-7" });
@@ -609,6 +610,65 @@ const thread = (id, more) => ({
   updatedAt: "2026-01-01T00:00:00Z",
   ...more,
 });
+
+test(
+  "a project that is a linked worktree, and its own branch: a thread in its folder",
+  on(
+    {
+      answers: both(local("SHOP-7", { worktree: ROOT, isMain: false, isProject: true })),
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-7");
+      assert.equal(it.nameNote().text, "Uses the existing branch, open in the project's folder");
+      await it.create();
+      assert.deepEqual(t3.launched[0].workspaceStrategy, { type: "root", branch: "SHOP-7" });
+    },
+  ),
+);
+
+// Open in the main checkout, and the project is a linked worktree of it.
+const elsewhere = {
+  check: () => local("SHOP-8", { isMain: true, isProject: false, elsewhere: "/code/shop" }),
+  prepare: () => ({ error: { code: "elsewhere", message: "Open in another folder" } }),
+};
+const submit = (it) => elements(it.Form()).find((e) => e.props?.type === "submit").props;
+const ELSEWHERE = { text: "The branch is open in /code/shop, which isn't this project's folder", error: true };
+test(
+  "a branch open in a folder that isn't the project's: the dialog names it, and no thread is made",
+  on({ answers: elsewhere }, async ({ it, t3, open }) => {
+    await open("SHOP-8");
+    assert.deepEqual(it.nameNote(), ELSEWHERE);
+    assert.equal(submit(it).disabled, true);
+    await it.create();
+    assert.deepEqual([t3.launched.length, t3.worktrees.length, it.getUi().open], [0, 0, true]);
+  }),
+);
+
+test(
+  "Enter before the check is back: the same, and Create goes off",
+  on({ answers: elsewhere }, async ({ it, t3, open }) => {
+    await open("SHOP-8");
+    it.setUi({ found: null });
+    assert.equal(submit(it).disabled, false);
+    await it.create();
+    assert.deepEqual([it.nameNote(), it.getUi().error, it.getUi().busy], [ELSEWHERE, null, false]);
+    assert.equal(submit(it).disabled, true);
+    assert.equal(t3.launched.length, 0);
+  }),
+);
+
+test(
+  "a branch open in a folder that isn't the project's, with a thread: it is opened",
+  on({ answers: elsewhere, threads: [thread("there")] }, async ({ it, t3, open }) => {
+    await open("SHOP-8");
+    it.setUi({ found: null }); // Enter before the check is back: first the dialog says what will happen
+    await it.create();
+    assert.deepEqual([it.nameNote(), t3.navigations], [{ text: "Uses the existing branch: opens its thread" }, []]);
+    assert.equal(submit(it).disabled, false);
+    await it.create();
+    assert.deepEqual([t3.navigations, t3.launched.length, it.getUi().open], [["there"], 0, false]);
+  }),
+);
 test(
   "its thread is opened, and nothing is sent",
   on(

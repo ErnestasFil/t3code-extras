@@ -56,7 +56,7 @@ export function createNewBranchClient(getPage, parts, config) {
       warn(action, error);
     }
     if (answer?.t3codeExtrasNewBranch !== 1) throw new Error("T3 Code Extras isn't fully loaded. Restart T3 Code");
-    if (answer.error) throw new Error(answer.error.message);
+    if (answer.error) throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
     return answer;
   }
 
@@ -227,7 +227,7 @@ export function createNewBranchClient(getPage, parts, config) {
     send: "", // a quick action's id, "" for nothing
     touched: false,
     info: null, // { key, remote, bases, base } | { key, error }
-    found: null, // the last check: { key, branch, state, worktree, isMain, conflict, missing }
+    found: null, // the last check: { key, ...what check says (service.js) }
     offline: null, // why the branches weren't refreshed
     busy: false,
     made: false, // closed by Create: the focus is the thread's
@@ -332,11 +332,14 @@ export function createNewBranchClient(getPage, parts, config) {
     if (found?.missing) return { text: `Its worktree folder is gone: ${found.missing}`, error: true };
     if (found?.foreign)
       return { text: `The worktree listed for it isn't part of this project: ${found.foreign}`, error: true };
+    const thread = threadFor(entryOf(ui.key), found);
+    if (found?.elsewhere && !thread)
+      return { text: `The branch is open in ${found.elsewhere}, which isn't this project's folder`, error: true };
     if (found?.conflict)
       return { text: `The branch ${found.conflict} exists, so git can't make this one`, error: true };
     if (found && found.state !== "new") {
-      if (threadFor(entryOf(ui.key), found)) return { text: "Uses the existing branch: opens its thread" };
-      if (found.isMain && found.worktree) return { text: "Uses the existing branch, open in the project's folder" };
+      if (thread) return { text: "Uses the existing branch: opens its thread" };
+      if (found.isProject) return { text: "Uses the existing branch, open in the project's folder" };
       if (found.worktree) return { text: "Uses the existing branch and its worktree" };
       return {
         text: found.state === "remote" ? `Uses the existing branch on ${found.remote}` : "Uses the existing branch",
@@ -452,11 +455,11 @@ export function createNewBranchClient(getPage, parts, config) {
   // Where the thread works. A branch that exists is checked out as it is: git refuses to check one out
   // twice, and nothing here moves, resets or removes it.
   async function workspaceFor(project, found) {
-    const { branch, state, worktree, isMain } = found;
+    const { branch, state, worktree, isProject } = found;
     if (state === "new")
       return { type: "worktree", branch, baseRef: found.baseRef, startFromOrigin: Boolean(found.remote) };
     if (worktree)
-      return isMain ? { type: "root", branch } : { type: "existing_worktree", worktreePath: worktree, branch };
+      return isProject ? { type: "root", branch } : { type: "existing_worktree", worktreePath: worktree, branch };
     const input = { cwd: rootOf(project), path: null };
     const made = value(
       await t3.createWorktree({
@@ -486,7 +489,9 @@ export function createNewBranchClient(getPage, parts, config) {
     try {
       const { launch } = t3;
       if (!launch || !t3.createWorktree) throw new Error("T3 Code isn't ready yet. Try again");
-      const found = { key, ...(await ask("prepare", { root: rootOf(project), branch, base })) };
+      // A thread on a branch that is open in another folder can be opened; `prepare` refuses to make one.
+      const opens = shown?.elsewhere && threadFor(entry, shown);
+      const found = opens ? shown : { key, ...(await ask("prepare", { root: rootOf(project), branch, base })) };
       // Never use an existing branch, or make a new one, when the dialog said something else.
       if (found.state !== (shown?.state ?? "new"))
         return setUi({
@@ -549,7 +554,11 @@ export function createNewBranchClient(getPage, parts, config) {
       finished();
       void follow(job, setup).catch((error) => warn("after the thread was made", error));
     } catch (error) {
-      setUi({ busy: false, error: String(error?.message ?? error) });
+      // Create was pressed before the check was back: the note under the name says it then, or that the
+      // branch's thread can be opened.
+      const found =
+        error?.code === "elsewhere" && (await ask("check", { root: rootOf(project), branch }).catch(() => null));
+      setUi({ busy: false, ...(found ? { found: { key, ...found } } : { error: String(error?.message ?? error) }) });
     }
   }
   const finished = () =>

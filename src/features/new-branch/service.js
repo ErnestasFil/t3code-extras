@@ -308,14 +308,21 @@ export function createNewBranchService(require, config, host, createRules, creat
     return name;
   }
 
-  // { state: "new" | "local" | "remote", worktree, isMain, missing, foreign, conflict }: what is there for
-  // `branch`. missing, foreign: the folder listed for it when it's gone, or no worktree of this project.
+  // { state: "new" | "local" | "remote", worktree, isMain, isProject, missing, foreign, elsewhere, conflict }:
+  // what is there for `branch`. isMain: it is open in the main checkout; isProject: in the checkout that the
+  // project's folder is (in). missing, foreign, elsewhere: the folder listed for it when it's gone, no worktree
+  // of this project, or the main checkout while the project is in another one.
   async function look(root, branch, remote) {
     const local = await branches(root, "refs/heads");
     const at = (await worktrees(root)).map((tree, i) => ({ ...tree, isMain: i === 0 }));
     const tree = at.find((t) => t.branch === branch) ?? null;
     // Git takes the main checkout's folder from where the repository is, whatever core.worktree says.
     const foreign = Boolean(tree && !tree.gone && !tree.isMain && !(await belongs(root, tree.path)));
+    // Asked in the project's folder, not by comparing paths: for a submodule or a separate git folder, git
+    // lists the main checkout with the path of its git folder.
+    const head = tree && (await git(root, ["symbolic-ref", "--quiet", "HEAD"])).out.trim();
+    const isProject = Boolean(tree && !tree.gone && !foreign && head === `refs/heads/${branch}`);
+    const elsewhere = Boolean(tree?.isMain && !tree.gone && !isProject);
     const state = local.includes(branch)
       ? "local"
       : remote && (await hasRef(root, `refs/remotes/${remote}/${branch}`))
@@ -325,10 +332,12 @@ export function createNewBranchService(require, config, host, createRules, creat
       branch,
       state,
       remote,
-      worktree: tree && !tree.gone && !foreign ? tree.path : null,
+      worktree: tree && !tree.gone && !foreign && !elsewhere ? tree.path : null,
       isMain: Boolean(tree?.isMain),
+      isProject,
       missing: tree?.gone ? tree.path : null,
       foreign: foreign ? tree.path : null,
+      elsewhere: elsewhere ? tree.path : null,
       conflict: state === "local" ? null : rules.conflictOf(branch, local),
     };
   }
@@ -394,6 +403,11 @@ export function createNewBranchService(require, config, host, createRules, creat
       );
     if (found.foreign)
       throw new Told("worktree", `The worktree listed for ${branch} isn't part of this project: ${found.foreign}`);
+    if (found.elsewhere)
+      throw new Told(
+        "elsewhere",
+        `The branch ${branch} is open in ${found.elsewhere}, which isn't this project's folder`,
+      );
     if (found.state === "local") return found;
     if (found.conflict)
       throw new Told("conflict", `The branch ${found.conflict} exists, so git can't make ${branch} next to it`);
