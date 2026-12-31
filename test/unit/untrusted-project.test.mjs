@@ -378,8 +378,12 @@ test("core.worktree doesn't move the main checkout that New branch sees", async 
   git(project.root, "config", "core.worktree", other.root);
   assert.equal(git(project.root, "rev-parse", "--show-toplevel"), other.root, "git itself works there");
   for (const root of [project.root, project.tree]) {
-    const found = await newBranch().check({ root, branch: "main" });
-    assert.deepEqual([found.worktree, found.isMain], [project.root, true]);
+    const { worktree, isMain, isProject, elsewhere } = await newBranch().check({ root, branch: "main" });
+    const own = root === project.root;
+    assert.deepEqual(
+      [isMain, isProject, worktree, elsewhere],
+      [true, own, ...(own ? [root, null] : [null, project.root])],
+    );
     assert.equal((await newBranch().check({ root, branch: "SHOP-1" })).worktree, project.tree);
   }
 });
@@ -438,6 +442,9 @@ test("a submodule's own worktrees are used", async () => {
     }
   };
   await used();
+  // Git lists it with the path of its git folder, but its branch is open in the project's folder.
+  const main = await newBranch().prepare({ root: sub, branch: "main", base: "main" });
+  assert.deepEqual([main.isMain, main.isProject, main.elsewhere], [true, true, null]);
   // Then core.worktree is in config.worktree.
   git(sub, "config", "extensions.worktreeConfig", "true");
   git(sub, "config", "--worktree", "core.worktree", git(sub, "config", "core.worktree"));
@@ -451,6 +458,7 @@ test("a separate git folder: an existing worktree isn't reused, a new branch wor
   const tree = path.join(at, "tree");
   git(root, "worktree", "add", "-q", "-b", "SHOP-1", tree);
   await notOffered(root, tree);
+  assert.equal((await newBranch().prepare({ root, branch: "main", base: "main" })).isProject, true);
   const found = await newBranch().prepare({ root, branch: "SHOP-2", base: "main" });
   assert.deepEqual([found.state, found.baseRef], ["new", "origin/main"]);
   git(root, "branch", "SHOP-3");

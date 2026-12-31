@@ -80,11 +80,11 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
   after(() => dir && fs.rmSync(dir, { recursive: true, force: true }));
 
   const on = (options, fn) => async () => {
-    const { root, other } = makeRepository(path.join(dir, `r${++count}`), { worky: '{"baseBranch":"development"}' });
+    const at = path.join(dir, `r${++count}`);
+    const { root, other } = makeRepository(at, { worky: '{"baseBranch":"development"}' });
+    const workspaceRoot = options.project?.(root, at) ?? root;
     const repositoryIdentity = { canonicalKey: "github.com/acme/shop", displayName: "acme/shop" };
-    const projects = [
-      { id: "p1", environmentId: "local", title: "Acme Shop", workspaceRoot: root, repositoryIdentity },
-    ];
+    const projects = [{ id: "p1", environmentId: "local", title: "Acme Shop", workspaceRoot, repositoryIdentity }];
     const it = await openNewBranchPage(archive, { page, root, env, projects, stored, ...options });
     try {
       const open = async () => {
@@ -367,6 +367,33 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
       assert.equal(git(root, "rev-parse", "SHOP-198"), sha);
       assert.deepEqual(branches(), ["SHOP-198", "main"]);
     }),
+  );
+
+  test(
+    "a project that is a linked worktree: no thread on the main checkout's branch, one in its folder on its own",
+    on(
+      { project: (root, at) => (git(root, "worktree", "add", "-q", "-b", "SHOP-301", `${at}/tree`), `${at}/tree`) },
+      async ({ root, open, type, press, until, evaluate, log, worktrees }) => {
+        const create = `[...${FORM}.querySelectorAll("button")].find((b) => b.type === "submit")`;
+        await open();
+        await type("main");
+        await until(
+          `document.querySelector('[role="alert"]')?.innerText === ${JSON.stringify(`The branch is open in ${root}, which isn't this project's folder`)}`,
+        );
+        assert.equal(await evaluate(`${create}.disabled`), true);
+        await press("Enter");
+        assert.deepEqual([await log("launch"), worktrees()], [[], 2]);
+        await evaluate(`${NAME}.select()`);
+        await type("SHOP-301");
+        await until(`${FORM}.innerText.includes("Uses the existing branch, open in the project's folder")`);
+        await press("Enter");
+        await until(`!${FORM}`);
+        assert.deepEqual(
+          (await log("launch")).map((input) => input.workspaceStrategy),
+          [{ type: "root", branch: "SHOP-301" }],
+        );
+      },
+    ),
   );
 
   test(

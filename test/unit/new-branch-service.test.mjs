@@ -165,6 +165,54 @@ for (const [name, make] of [
     }
   });
 
+// What each project sees of a branch: [worktree, isMain, isProject, elsewhere].
+const seen = async (root, branch) => {
+  const found = await it.check({ root, branch });
+  return [found.worktree, found.isMain, found.isProject, found.elsewhere];
+};
+test("which branch is open in the project's own folder: the main checkout, a worktree, a folder in them, a link", async () => {
+  const { root, at } = repository();
+  const [tree, other] = [path.join(at, "tree"), path.join(at, "second")];
+  git(root, "worktree", "add", "-q", "-b", "SHOP-1", tree);
+  git(root, "worktree", "add", "-q", "-b", "SHOP-2", other);
+  git(root, "branch", "SHOP-3");
+  for (const [folder, name] of [
+    [root, "main"],
+    [tree, "tree"],
+  ]) {
+    fs.mkdirSync(path.join(folder, "packages"));
+    fs.symlinkSync(folder, path.join(at, `link to ${name}`));
+  }
+  const free = [null, false, false, null];
+  for (const project of [root, path.join(root, "packages"), path.join(at, "link to main")]) {
+    assert.deepEqual(await seen(project, "main"), [root, true, true, null], project);
+    assert.deepEqual(await seen(project, "SHOP-1"), [tree, false, false, null], project);
+    assert.deepEqual(await seen(project, "SHOP-3"), free, project);
+  }
+  for (const project of [tree, path.join(tree, "packages"), path.join(at, "link to tree")]) {
+    assert.deepEqual(await seen(project, "main"), [null, true, false, root], project);
+    assert.deepEqual(await seen(project, "SHOP-1"), [tree, false, true, null], project);
+    assert.deepEqual(await seen(project, "SHOP-2"), [other, false, false, null], project);
+    assert.deepEqual(await seen(project, "SHOP-3"), free, project);
+    await refused(
+      it.prepare({ root: project, branch: "main", base: "main" }),
+      "elsewhere",
+      /^The branch main is open in /,
+    );
+    for (const branch of ["SHOP-1", "SHOP-2", "SHOP-3", "SHOP-4"])
+      assert.equal((await it.prepare({ root: project, branch, base: "main" })).elsewhere, null);
+  }
+});
+
+test("names in other letters than on the disk are the same folder", async (t) => {
+  const { root, at } = repository();
+  const shout = path.join(at, "SHOP");
+  if (!fs.existsSync(shout)) return t.skip("this disk tells the letter case apart");
+  assert.deepEqual((await seen(shout, "main")).slice(1), [true, true, null]);
+  git(root, "worktree", "add", "-q", "-b", "SHOP-1", path.join(at, "tree"));
+  assert.deepEqual((await seen(path.join(at, "TREE"), "SHOP-1")).slice(1), [false, true, null]);
+});
+
 test("names git can't have next to each other", async () => {
   const { root } = repository();
   git(root, "branch", "shop/a");
