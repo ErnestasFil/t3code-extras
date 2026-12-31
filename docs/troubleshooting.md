@@ -60,6 +60,23 @@ on your terminal app, then run the [install command](install.md) again.
 </details>
 
 <details>
+<summary><b>The status says "not sandboxed"</b></summary>
+
+The background job normally runs in a [sandbox](how-it-works.md#what-the-background-job-may-do). Without it the extras work
+all the same. The reason is in brackets:
+
+- `set up by an older version`: run the [install command](install.md) again.
+- `it could not start in its sandbox on …`: the job noticed it by itself and goes on without the sandbox, so it can't
+  fail again and again. After the next T3 Code update it tries once more; the install command tries at once.
+- Anything else is what didn't work when `install` tried it on your Mac. Please
+  [open an issue](https://github.com/ErnestasFil/t3code-extras/issues/new/choose) with that line.
+
+A line `blocked by the background job's sandbox: …` in `~/.t3code-extras/apply.log` names something the job wanted
+and wasn't allowed to do. T3 Code is unchanged or complete then. Please report that line too.
+
+</details>
+
+<details>
 <summary><b>Review reminders shows a note instead of pull requests</b></summary>
 
 Usually the GitHub CLI isn't installed or isn't signed in (`gh auth login`), GitHub's rate limit is used up, or a

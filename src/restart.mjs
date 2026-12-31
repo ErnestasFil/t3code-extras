@@ -47,6 +47,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "./fs.mjs";
 import * as macos from "./macos.mjs";
+import { PROGRAMS, SANDBOX_ENV, isSandboxed, reportBlocked } from "./sandbox.mjs";
 import { appStore, homeDir } from "./state.mjs";
 import { createToolConfig } from "./tool-config.js";
 import { createReviewRules } from "./features/review-reminders/rules.js";
@@ -81,7 +82,16 @@ export const OPEN_ATTEMPTS = 3;
 export const NOT_REOPENED = "T3 Code quit but could not be opened again";
 const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "pwsh"]);
 
-export const readToolConfig = () => createToolConfig(fs, path.join(homeDir(), "config.json")).read();
+export function readToolConfig() {
+  const file = path.join(homeDir(), "config.json");
+  if (isSandboxed())
+    try {
+      fs.closeSync(fs.openSync(file, "r"));
+    } catch (error) {
+      reportBlocked(`reading your settings in ${file}, so the defaults are used`, error);
+    }
+  return createToolConfig(fs, file).read();
+}
 
 // The restart options from a config (a cleaned one, or an older shape with only `autoRestart`).
 export function restartOptions(config = {}) {
@@ -172,6 +182,12 @@ export async function threadActivity(dbPath, { loadSqlite = () => import("node:s
       .get(...LIVE_RUN_STATUSES);
     return live > 0 ? "busy" : "idle";
   } catch {
+    if (isSandboxed())
+      try {
+        fs.closeSync(fs.openSync(dbPath, "r"));
+      } catch (error) {
+        reportBlocked(`reading ${dbPath}, so it can't tell whether threads are running`, error);
+      }
     return "unknown";
   } finally {
     db?.close();
@@ -209,7 +225,7 @@ export function parseHidIdleMs(ioregOutput) {
 }
 
 export function userIdleMs() {
-  const result = spawnSync("/usr/sbin/ioreg", ["-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime"], {
+  const result = macos.run("ioreg", ["-c", "IOHIDSystem", "-r", "-d", "1", "-k", "HIDIdleTime"], {
     encoding: "utf8",
   });
   return result.status === 0 ? parseHidIdleMs(result.stdout) : null;
@@ -224,10 +240,10 @@ export const parseFrontPid = (output) => {
 
 // The pid of the app in front (`lsappinfo`, no permission needed), or null.
 export function frontmostPid() {
-  const front = spawnSync("/usr/bin/lsappinfo", ["front"], { encoding: "utf8" });
+  const front = macos.run("lsappinfo", ["front"], { encoding: "utf8" });
   const asn = front.status === 0 ? front.stdout.trim() : "";
   if (!asn) return null;
-  const info = spawnSync("/usr/bin/lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" });
+  const info = macos.run("lsappinfo", ["info", "-only", "pid", asn], { encoding: "utf8" });
   return info.status === 0 ? parseFrontPid(info.stdout) : null;
 }
 
@@ -341,22 +357,25 @@ function isAlive(pid) {
 // its ASN while it is, and nothing once LaunchServices has let it go. Unknown counts as gone: this
 // only decides how long to wait before opening, never whether to.
 export function isRegistered(pid) {
-  const result = spawnSync("/usr/bin/lsappinfo", ["find", `pid=${pid}`], { encoding: "utf8" });
+  const result = macos.run("lsappinfo", ["find", `pid=${pid}`], { encoding: "utf8" });
   return result.status === 0 && result.stdout.trim() !== "";
 }
 
 // The environment an app is opened with: ours without ELECTRON_* (above all ELECTRON_RUN_AS_NODE)
-// and NODE_OPTIONS, which would change how T3 Code's Electron binary starts.
+// and NODE_OPTIONS, which would change how T3 Code's Electron binary starts, and without the note that this job
+// runs in a sandbox: T3 Code doesn't.
 export function launchEnv(env = process.env) {
   return Object.fromEntries(
-    Object.entries(env).filter(([name]) => !name.startsWith("ELECTRON_") && name !== "NODE_OPTIONS"),
+    Object.entries(env).filter(
+      ([name]) => !name.startsWith("ELECTRON_") && name !== "NODE_OPTIONS" && name !== SANDBOX_ENV,
+    ),
   );
 }
 
 // `open` without `-n`: one T3 Code only. true when `open` says it worked (which alone proves little,
 // see restartApp).
 export const openApp = (appPath, { spawn = spawnSync, env = process.env } = {}) =>
-  spawn("/usr/bin/open", [appPath], { stdio: "ignore", env: launchEnv(env) }).status === 0;
+  spawn(PROGRAMS.open, [appPath], { stdio: "ignore", env: launchEnv(env) }).status === 0;
 
 // Waits until `done()` is truthy or `timeoutMs` has passed; returns done()'s last value.
 async function waitUntil(done, timeoutMs, wait) {
@@ -413,8 +432,8 @@ export async function restartApp(
 ) {
   try {
     terminate(main.pid);
-  } catch {
-    // already gone
+  } catch (error) {
+    reportBlocked("quitting T3 Code", error); // otherwise it is already gone
   }
   if (!(await waitUntil(() => !alive(main.pid), timeoutMs, wait)))
     return { problem: "T3 Code did not quit in time", leftovers: [], pid: null, attempts: 0 };

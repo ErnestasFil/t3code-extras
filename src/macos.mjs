@@ -4,15 +4,23 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "./fs.mjs";
 import os from "node:os";
 import path from "node:path";
+import { PROGRAMS, isSandboxed, reportBlocked } from "./sandbox.mjs";
 
 // T3CODE_EXTRAS_APP_DIRS (colon separated) replaces these, so tests never touch real apps.
-const appSearchDirs = () =>
+export const appSearchDirs = () =>
   process.env.T3CODE_EXTRAS_APP_DIRS?.split(":") ?? ["/Applications", path.join(os.homedir(), "Applications")];
 
 function plistValue(plistPath, key) {
   if (!fs.existsSync(plistPath)) return null;
-  const result = spawnSync("plutil", ["-extract", key, "raw", plistPath], { encoding: "utf8" });
+  const result = run("plutil", ["-extract", key, "raw", plistPath], { encoding: "utf8" });
   return result.status === 0 ? result.stdout.trim() : null;
+}
+
+// Starts one of macOS's programs by its full path; one that the job's sandbox refuses is named in the log.
+export function run(name, args, options) {
+  const result = spawnSync(PROGRAMS[name], args, options);
+  if (result.error) reportBlocked(`starting ${PROGRAMS[name]}`, result.error);
+  return result;
 }
 
 // An app bundle path -> details, or null when it is not a T3 Code app.
@@ -87,7 +95,7 @@ export function stageIntegrityHash(plistPath, hash) {
   const staged = path.join(path.dirname(plistPath), `.Info.plist.t3code-extras-${process.pid}.tmp`);
   fs.copyFileSync(plistPath, staged);
   try {
-    execFileSync("plutil", ["-replace", INTEGRITY_HASH_KEY, "-string", hash, staged]);
+    execFileSync(PROGRAMS.plutil, ["-replace", INTEGRITY_HASH_KEY, "-string", hash, staged]);
     if (readIntegrityHash(staged) !== hash) throw new Error("Info.plist hash update did not verify");
     return staged;
   } catch (error) {
@@ -100,7 +108,7 @@ export function stageIntegrityHash(plistPath, hash) {
 // Every process: [{ pid, ppid, startedAt, command }]. `ps` instead of `pgrep`: pgrep skips its own
 // ancestors, and this tool often runs inside T3 Code.
 export function processTable() {
-  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,tpgid=,lstart=,command="], {
+  const result = run("ps", ["-axo", "pid=,ppid=,pgid=,tpgid=,lstart=,command="], {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
   });
@@ -150,7 +158,9 @@ export function bundleWriteError(app) {
 export function notify(title, text) {
   if (process.env.T3CODE_EXTRAS_NO_NOTIFY) return;
   const quote = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  spawnSync("osascript", ["-e", `display notification ${quote(text)} with title ${quote(title)}`], { stdio: "ignore" });
+  const script = `display notification ${quote(text)} with title ${quote(title)}`;
+  const result = run("osascript", ["-e", script], { encoding: "utf8" });
+  if (isSandboxed() && result.status) console.error(`the notification could not be shown: ${result.stderr.trim()}`);
 }
 
 // `display dialog`'s answer ("button returned:Later, gave up:false") -> the button, or null when
@@ -177,7 +187,7 @@ export function dialogScript(title, text, buttons, { safe, timeoutSeconds }) {
 export function askDialog(title, text, buttons, { safe, timeoutSeconds = 300 } = {}) {
   if (process.env.T3CODE_EXTRAS_NO_NOTIFY) return null;
   const script = dialogScript(title, text, buttons, { safe, timeoutSeconds });
-  const result = spawnSync(
+  const result = run(
     "osascript",
     script.flatMap((line) => ["-e", line]),
     {
@@ -185,5 +195,6 @@ export function askDialog(title, text, buttons, { safe, timeoutSeconds = 300 } =
       timeout: (timeoutSeconds + 30) * 1000,
     },
   );
+  if (isSandboxed() && result.status) console.error(`the question could not be shown: ${result.stderr.trim()}`);
   return result.status === 0 ? parseDialogAnswer(result.stdout) : null;
 }

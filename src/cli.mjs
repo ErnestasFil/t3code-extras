@@ -9,6 +9,8 @@ import * as launchAgent from "./launch-agent.mjs";
 import * as macos from "./macos.mjs";
 import { apply, buildFeatures, inspect, integrityProblem, prebuild, revert } from "./patcher.mjs";
 import { afterApply, readToolConfig, restartOptions } from "./restart.mjs";
+import { insideReport } from "./sandbox-check.mjs";
+import { plainMessage, startedByLaunchd } from "./sandbox.mjs";
 import { appStore, homeDir, knownApps } from "./state.mjs";
 
 const USAGE = `Usage: t3code-extras <command> [--app <path>]
@@ -74,6 +76,21 @@ function installedScript() {
   return target;
 }
 
+// Sets up the background job with `script`, and says when it had to do without its sandbox.
+async function installJob(script, apps, log) {
+  const root = path.dirname(path.dirname(script));
+  const tool = build.bundled
+    ? [script]
+    : ["bin", "src", "node_modules", "package.json"].map((name) => path.join(root, name));
+  const { file, unsandboxed } = await launchAgent.install({ script, tool, apps, appDirs: macos.appSearchDirs() });
+  if (unsandboxed) {
+    const line = `The background job runs without its sandbox: ${unsandboxed}. The extras work all the same.`;
+    log(line);
+    fs.appendFileSync(path.join(homeDir(), "apply.log"), `[${timestamp()}] ${line}\n`);
+  }
+  return file;
+}
+
 // Runs `work` for every app; one app failing does not stop the others. Returns the exit code.
 async function forEachApp(apps, work, log) {
   let failed = 0;
@@ -82,7 +99,7 @@ async function forEachApp(apps, work, log) {
       if ((await work(app)) === false) failed++;
     } catch (error) {
       failed++;
-      log(`${app.name}: ${error.message}`);
+      log(`${app.name}: ${plainMessage(error)}`);
     }
   }
   return failed ? 1 : 0;
@@ -242,7 +259,7 @@ async function installUnattended() {
     const code = await applyAll(targets, { auto: false, respectPause: true, prebuilt });
     if (!targets.some((app) => inspect(app.asar).current))
       return targets.some(isPaused) ? stop(UNATTENDED_EXIT.paused, "the extras were reverted") : code || 1;
-    launchAgent.install({ script: installedScript(), apps });
+    await installJob(installedScript(), apps, console.log);
     // Noted here, not by T3 Code, which may have quit: the notice and the Updates tab show it.
     const note = path.join(homeDir(), "auto-install.json");
     fs.writeFileSync(`${note}.tmp`, JSON.stringify({ installed: { version: build.version, at: Date.now() } }));
@@ -274,7 +291,7 @@ const commands = {
     launchAgent.uninstall();
     const script = installedScript();
     const code = await applyAll(apps, options);
-    const plist = launchAgent.install({ script, apps });
+    const plist = await installJob(script, apps, console.log);
     console.log(`Automatic re-apply after T3 Code updates is on (${plist}).`);
     return code;
   },
@@ -316,7 +333,20 @@ const commands = {
     return 0;
   },
 
-  apply: (options) => applyAll(selectApps(options), options),
+  apply(options) {
+    if (options.auto)
+      startedByLaunchd(homeDir(), {
+        log: (line) => console.log(`[${timestamp()}] ${line}`),
+        notify: (text) => macos.notify("T3 Code Extras", text),
+      });
+    return applyAll(selectApps(options), options);
+  },
+
+  // Not in the usage: install runs this in the background job's sandbox (see sandbox-check.mjs).
+  async "check-sandbox"() {
+    console.log(JSON.stringify(await insideReport()));
+    return 0;
+  },
 
   revert(options) {
     return forEachApp(
@@ -355,6 +385,7 @@ const commands = {
     const apps = selectApps(options);
     if (apps.length === 0) console.log("T3 Code Nightly was not found.");
     const agentLoaded = launchAgent.isLoaded();
+    const sandbox = agentLoaded ? launchAgent.sandboxStatus() : null;
     const watched = new Set(macos.findApps().map((a) => a.path));
     const code = await forEachApp(
       apps,
@@ -369,7 +400,7 @@ const commands = {
             ? "off (only for T3 Code Nightly in /Applications or ~/Applications)"
             : state.disabled
               ? "paused (revert was run; apply turns it back on)"
-              : "on";
+              : `on, ${sandbox}`;
         const skipped = (current.patched && state.skipped) || [];
         const patch = !current.patched
           ? "not applied"
@@ -421,7 +452,7 @@ export async function main(argv) {
   try {
     return await command(options);
   } catch (error) {
-    console.error(options.auto ? `[${timestamp()}] ERROR: ${error.message}` : `Error: ${error.message}`);
+    console.error(options.auto ? `[${timestamp()}] ERROR: ${plainMessage(error)}` : `Error: ${error.message}`);
     return 1;
   }
 }

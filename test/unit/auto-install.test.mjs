@@ -398,7 +398,7 @@ const quiet = { log: () => {} };
 async function installedApp() {
   const app = createFakeApp(process.env.T3CODE_EXTRAS_APP_DIRS, { files: { "assets/x.js": "x" } });
   await apply(app, [fakeFeature("x", "x")], quiet);
-  launchAgent.install({ script: "/old/t3code-extras.mjs", apps: [app] });
+  await launchAgent.install({ script: "/old/t3code-extras.mjs", apps: [app], appDirs: [] });
   return { app, archive: fs.readFileSync(app.asar), agent: agentFile() };
 }
 const agentFile = () =>
