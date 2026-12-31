@@ -124,8 +124,8 @@ function files(tag, bundleDir, outdir) {
   const version = plainVersion(tag);
   checkFiles(bundleDir, { [BUNDLE]: process.env.BUNDLE_SHA256 });
   const bundle = path.join(bundleDir, BUNDLE);
-  // The update notice reads the installed version from the first line.
-  if (!fs.readFileSync(bundle, "utf8").startsWith(`// T3 Code Extras ${version} (`))
+  // The update notice reads the installed version from this line, the first after "#!".
+  if (!fs.readFileSync(bundle, "utf8").split("\n", 2)[1]?.startsWith(`// T3 Code Extras ${version} (`))
     throw new Error(`${BUNDLE} doesn't say that it is ${tag}`);
   fs.mkdirSync(outdir);
   fs.copyFileSync(bundle, path.join(outdir, BUNDLE));

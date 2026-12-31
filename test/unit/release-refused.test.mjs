@@ -53,7 +53,7 @@ test("a bundle of another version is refused", () => {
   github.merge("Reviews");
   const run = startRun(github);
   const bundle = path.join(run.bundle, "t3code-extras.mjs");
-  fs.writeFileSync(bundle, "// T3 Code Extras 9.9.9 (made-up)\n");
+  fs.writeFileSync(bundle, "#!/usr/bin/env node\n// T3 Code Extras 9.9.9 (made-up)\n");
   run.bundleSha = sha256(bundle);
   assert.match(run.makeFiles().text, /::error::t3code-extras\.mjs doesn't say that it is v1\.0\.1/);
 });

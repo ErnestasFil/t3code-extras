@@ -105,7 +105,10 @@ export function startRun(github, bump = "patch") {
   run.bundle = path.join(at, "bundle");
   fs.mkdirSync(run.bundle);
   const bundle = path.join(run.bundle, "t3code-extras.mjs");
-  fs.writeFileSync(bundle, `// T3 Code Extras ${run.version.slice(1)} (made-up)\n// ${run.tree}\n`);
+  fs.writeFileSync(
+    bundle,
+    `#!/usr/bin/env node\n// T3 Code Extras ${run.version.slice(1)} (made-up)\n// ${run.tree}\n`,
+  );
   run.bundleSha = sha256(bundle);
 
   run.dir = path.join(at, "release");
