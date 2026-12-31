@@ -15,7 +15,8 @@ Needs [T3 Code Nightly](https://t3.codes) in `/Applications` or `~/Applications`
 
 The original app archive is backed up to `~/.t3code-extras` before the first change. A background job keeps the
 extras applied after T3 Code updates itself. See [How it works](how-it-works.md), [Updating](updating.md) and
-[Uninstall](uninstall.md).
+[Uninstall](uninstall.md). To make sure that a download was built from this repository's source, see
+[Check a release](check-a-release.md).
 
 ## Install from the zip
 

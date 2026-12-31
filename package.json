@@ -16,11 +16,11 @@
     "readme-images": "node scripts/readme-images/draw.mjs"
   },
   "devDependencies": {
-    "esbuild": "0.28.2",
     "prettier": "3.9.10"
   },
   "dependencies": {
     "acorn": "8.19.0",
-    "acorn-walk": "8.3.5"
+    "acorn-walk": "8.3.5",
+    "esbuild": "0.28.2"
   }
 }

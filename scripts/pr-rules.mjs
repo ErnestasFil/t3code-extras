@@ -79,7 +79,8 @@ const UI_FILE = /^src\/features\/[^/]+\/(?:client|views|picker)\.js$/;
 const FEATURE_FILE = /^src\/features\/([^/]+)\//;
 const DOCS_FILE = /^(?:docs\/features\/[^/]+\.md|README\.md)$/;
 // The checks themselves: a change here needs the maintainer's CI_REVIEWED_LABEL.
-const CI_FILE = /^(?:\.github\/workflows\/|scripts\/(?:pr-rules|design-lint)\.mjs$)/;
+// So does what the release workflow runs where it can write or sign.
+const CI_FILE = /^(?:\.github\/workflows\/|scripts\/(?:pr-rules|design-lint|release|release-notes|pack)\.mjs$)/;
 
 // AI tools by name, for "Generated with …" lines.
 const AI_NAMES = "claude|anthropic|codex|openai|chatgpt|copilot|gemini";

@@ -180,7 +180,8 @@ test("AI attribution: prose and people called Claude are fine", () => {
 });
 
 test("CI changes need the maintainer's label", () => {
-  for (const file of [".github/workflows/ci.yml", "scripts/pr-rules.mjs", "scripts/design-lint.mjs"]) {
+  const scripts = ["pr-rules", "design-lint", "release", "release-notes", "pack"].map((name) => `scripts/${name}.mjs`);
+  for (const file of [".github/workflows/ci.yml", ...scripts]) {
     assert.match(checkCiChanges([file], []).problems[0], /maintainer reviews/, file);
     assert.ok(checkCiChanges([file], ["ci-change-reviewed"]).ok, file);
   }
