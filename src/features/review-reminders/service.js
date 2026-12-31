@@ -18,9 +18,14 @@
 //
 // Runs inside T3 Code's main process (its source is injected with Function.prototype.toString), so
 // it must be self-contained: everything comes in through `require` (Node's and Electron's), `config`
-// ({ route }), `host` (globalThis: process, timers, Response) and `createReviewRules` (rules.js).
-export function createReviewService(require, config, host, createReviewRules) {
+// ({ route }), `host` (globalThis: process, timers, Response), `createReviewRules` (rules.js) and
+// `createPlainFiles` (src/plain-files.js).
+//
+// A project folder may come from anyone: its files are read with `plainFiles` only, and git gets no
+// network (see `git`).
+export function createReviewService(require, config, host, createReviewRules, createPlainFiles) {
   const { reviewConfig } = createReviewRules();
+  const plainFiles = createPlainFiles(require);
   const childProcess = require("node:child_process");
   const fs = require("node:fs");
   const os = require("node:os");
@@ -42,6 +47,9 @@ export function createReviewService(require, config, host, createReviewRules) {
   const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
   const GIT_TIMEOUT_MS = 10 * 1000;
   const WORKY_FILE = "worky.json";
+  const WORKY_MAX = 1024 * 1024;
+  // git's own files: a config with thousands of branches is still far smaller.
+  const GIT_FILE_MAX = 16 * 1024 * 1024;
 
   // ---------------------------------------------------------------- files
   const isAbsolutePath = (p) => typeof p === "string" && p.length > 1 && p.length < 4096 && path.isAbsolute(p);
@@ -70,18 +78,24 @@ export function createReviewService(require, config, host, createReviewRules) {
     }
   }
 
-  // The working tree's worky.json: as parseWorky, or null when there is none.
+  // The working tree's worky.json: as parseWorky, or null when there is none. A link is followed inside the
+  // project only, and "Open file" is offered for a plain file only (see openFile).
   function readWorky(root) {
     const file = path.join(root, WORKY_FILE);
+    let toOpen = null;
     let text;
     try {
-      text = fs.readFileSync(file, "utf8");
+      toOpen = plainFiles.isPlain(file) ? file : null;
+      text = plainFiles.read(file, { max: WORKY_MAX, inside: root });
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-      return { error: { message: `worky.json can't be read (${error.code ?? error.message})`, line: null, file } };
+      const why = error.code === "NOT_PLAIN" ? error.message : `can't be read (${error.code ?? error.message})`;
+      return { error: { message: `${WORKY_FILE} ${why}`, line: null, file: toOpen } };
     }
-    return parseWorky(text, WORKY_FILE, file);
+    return parseWorky(text, WORKY_FILE, toOpen);
   }
+
+  const readGitFile = (file) => plainFiles.read(file, { max: GIT_FILE_MAX });
 
   // The branch the team's worky.json is on: origin/<baseBranch> when the working tree's worky.json
   // names one, otherwise the remote's default branch (origin/HEAD). Local refs only: nothing is
@@ -132,7 +146,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     }
     if (stat.isDirectory()) return dotGit;
     try {
-      const target = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"))?.[1]?.trim();
+      const target = /^gitdir:\s*(.+)$/m.exec(readGitFile(dotGit))?.[1]?.trim();
       return target ? path.resolve(dir, target) : null;
     } catch {
       return null;
@@ -144,7 +158,7 @@ export function createReviewService(require, config, host, createReviewRules) {
     const git = gitDir(dir);
     if (!git) return null;
     try {
-      return /^ref:\s*refs\/heads\/(.+)$/m.exec(fs.readFileSync(path.join(git, "HEAD"), "utf8"))?.[1]?.trim() ?? null;
+      return /^ref:\s*refs\/heads\/(.+)$/m.exec(readGitFile(path.join(git, "HEAD")))?.[1]?.trim() ?? null;
     } catch {
       return null;
     }
@@ -168,13 +182,13 @@ export function createReviewService(require, config, host, createReviewRules) {
     if (!git) return { error: "not a git checkout" };
     let common = git;
     try {
-      common = path.resolve(git, fs.readFileSync(path.join(git, "commondir"), "utf8").trim());
+      common = path.resolve(git, readGitFile(path.join(git, "commondir")).trim());
     } catch {
       // not a linked worktree
     }
     let text;
     try {
-      text = fs.readFileSync(path.join(common, "config"), "utf8");
+      text = readGitFile(path.join(common, "config"));
     } catch {
       return { error: "its git settings can't be read" };
     }
@@ -299,7 +313,9 @@ export function createReviewService(require, config, host, createReviewRules) {
     return null;
   }
 
-  // git's output (trimmed for one-line answers), or null when it fails. Never prompts, never locks.
+  // git's output (trimmed for one-line answers), or null when it fails. Never prompts, never locks, never
+  // contacts a remote: in a partial clone `git show` would get a missing file by itself, with the SSH command
+  // and other programs the project's git settings name, and this runs without a click.
   async function git(cwd, args) {
     const file = findTool("git", host.process.env.T3CODE_EXTRAS_GIT_FOLDERS?.split(":") ?? GIT_FOLDERS);
     if (!file) return null;
@@ -311,7 +327,13 @@ export function createReviewService(require, config, host, createReviewRules) {
           {
             timeout: GIT_TIMEOUT_MS,
             maxBuffer: 1024 * 1024,
-            env: { ...host.process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+            env: {
+              ...host.process.env,
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_OPTIONAL_LOCKS: "0",
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_ALLOW_PROTOCOL: "", // no protocol at all: for a git that doesn't know the line above
+            },
           },
           (error, stdout) => resolve(error ? null : String(stdout ?? "")),
         );
@@ -1033,12 +1055,18 @@ export function createReviewService(require, config, host, createReviewRules) {
     };
   }
 
-  // "Open file" next to a worky.json error: only a worky.json of a project the last check saw.
+  // "Open file" next to a worky.json error: only a worky.json of a project the last check saw, and only a
+  // plain file, looked at now. macOS picks the program by what a link leads to, so a link could start an app
+  // or a script of the project, also when its target is inside it.
   async function openFile(request) {
     const project = lastProjects.find((p) => p.root === request?.root);
     if (!project) return json({ error: "unknown project" }, 404);
+    const file = path.join(project.root, WORKY_FILE);
+    const plain = plainFiles.isPlain(file);
+    if (plain === null) return json({ error: `${WORKY_FILE} isn't there any more` }, 404);
+    if (!plain) return json({ error: `${WORKY_FILE} isn't a plain file, so it isn't opened` }, 409);
     const { shell } = require("electron");
-    const failure = await shell.openPath(path.join(project.root, WORKY_FILE));
+    const failure = await shell.openPath(file);
     return failure ? json({ error: failure }, 500) : json({ t3codeExtrasReviews: 1, opened: true });
   }
 

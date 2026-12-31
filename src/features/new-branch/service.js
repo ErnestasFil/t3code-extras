@@ -14,17 +14,20 @@
 // argument list, as full refs or after `--`. There is no shell.
 //
 // Runs inside T3 Code's main process (injected with Function.prototype.toString), so it must stay
-// self-contained: `require` (Node's), `config` ({ route }), `host` (globalThis), `createRules` (rules.js).
-export function createNewBranchService(require, config, host, createRules) {
+// self-contained: `require` (Node's), `config` ({ route }), `host` (globalThis), `createRules` (rules.js),
+// `createPlainFiles` (src/plain-files.js).
+export function createNewBranchService(require, config, host, createRules, createPlainFiles) {
   const childProcess = require("node:child_process");
   const fs = require("node:fs");
   const path = require("node:path");
   const rules = createRules();
+  const plainFiles = createPlainFiles(require);
 
   const MAX_ROOTS = 200;
   const MAX_BASES = 500;
   const LOCAL_MS = 15 * 1000;
   const FETCH_MS = 2 * 60 * 1000;
+  const WORKY_MAX = 1024 * 1024;
   const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
   const isRoot = (p) => typeof p === "string" && p.length > 1 && p.length < 4096 && path.isAbsolute(p);
@@ -54,23 +57,43 @@ export function createNewBranchService(require, config, host, createRules) {
     return null;
   }
 
+  // The repository's git settings can name programs, and it may come from anyone. Off is what a fetch works
+  // without: hooks, ext:: remotes (a command as an address), the tidying up afterwards and the command that
+  // looks through borrowed objects. What reaching the remote can need stays: core.sshCommand,
+  // core.gitProxy, credential helpers, url.insteadOf, remote.<name>.uploadpack.
+  const SETTINGS = [
+    ["core.hooksPath", "/dev/null"],
+    ["protocol.ext.allow", "never"],
+    ["maintenance.auto", "false"],
+    ["gc.auto", "0"], // the same for an older git
+    ["core.alternateRefsCommand", "true"], // the program `true`: does nothing
+  ];
+
   // Never prompts. The repository is the one at `cwd`, whatever the environment says.
-  function environment() {
+  function environment(settings) {
     const env = { ...host.process.env };
     for (const key of Object.keys(env))
       if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE)$/.test(key)) delete env[key];
+    // Settings given this way win over the repository's; the ones already there stay.
+    let count = Number(env.GIT_CONFIG_COUNT) || 0;
+    for (const [key, value] of [...SETTINGS, ...settings]) {
+      env[`GIT_CONFIG_KEY_${count}`] = key;
+      env[`GIT_CONFIG_VALUE_${count}`] = value;
+      count++;
+    }
+    env.GIT_CONFIG_COUNT = String(count);
     return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", SSH_ASKPASS_REQUIRE: "never", LC_ALL: "C" };
   }
 
   // { ok, out, err }
-  function git(cwd, args, { timeout = LOCAL_MS, signal } = {}) {
+  function git(cwd, args, { timeout = LOCAL_MS, signal, settings = [] } = {}) {
     const file = findGit();
     if (!file) throw new Told("no-git", "git isn't installed");
     return new Promise((resolve) => {
       childProcess.execFile(
         file,
         ["-C", cwd, ...args],
-        { timeout, signal, maxBuffer: 16 * 1024 * 1024, env: environment() },
+        { timeout, signal, maxBuffer: 16 * 1024 * 1024, env: environment(settings) },
         (error, stdout, stderr) =>
           resolve({
             ok: !error,
@@ -81,6 +104,19 @@ export function createNewBranchService(require, config, host, createRules) {
     });
   }
   const lines = (text) => text.split("\n").filter(Boolean);
+
+  // Newer gits also have hooks in the settings (hook.<name>.command), which core.hooksPath doesn't switch
+  // off: each one is, by its name.
+  async function fetch(root, args, signal) {
+    const { out } = await git(root, ["config", "-z", "--name-only", "--get-regexp", "^hook\\."]);
+    const names = new Set(out.split("\0").map((key) => /^hook\.([^]+)\.[^.]+$/.exec(key)?.[1]));
+    names.delete(undefined);
+    return git(root, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", ...args], {
+      timeout: FETCH_MS,
+      signal,
+      settings: [...names].map((name) => [`hook.${name}.enabled`, "false"]),
+    });
+  }
 
   async function repository(root) {
     if (!isRoot(root)) throw new Told("folder", "The project's folder isn't known");
@@ -133,10 +169,10 @@ export function createNewBranchService(require, config, host, createRules) {
   // The checkout's worky.json, else the one on the remote's default branch.
   async function workyBase(root, remote, main) {
     try {
-      const own = baseIn(fs.readFileSync(path.join(root, "worky.json"), "utf8"), remote);
+      const own = baseIn(plainFiles.read(path.join(root, "worky.json"), { max: WORKY_MAX, inside: root }), remote);
       if (own) return own;
     } catch {
-      // none here
+      // none here, or not a plain file (Review reminders says so)
     }
     if (!remote || !main) return null;
     const { ok, out } = await git(root, ["show", `refs/remotes/${remote}/${main}:worky.json`]);
@@ -203,10 +239,7 @@ export function createNewBranchService(require, config, host, createRules) {
     if (!remote) return { refreshed: false };
     if (!refreshing.has(root)) {
       const stop = new AbortController();
-      const done = git(root, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote], {
-        timeout: FETCH_MS,
-        signal: stop.signal,
-      }).finally(() => refreshing.delete(root));
+      const done = fetch(root, [remote], stop.signal).finally(() => refreshing.delete(root));
       refreshing.set(root, { done, stop });
     }
     const { ok, err } = await refreshing.get(root).done;
@@ -216,11 +249,7 @@ export function createNewBranchService(require, config, host, createRules) {
   // The remote's `name` now, into its remote-tracking ref. Throws in plain words.
   async function fetchBranch(root, remote, name) {
     const spec = `+refs/heads/${name}:refs/remotes/${remote}/${name}`;
-    const { ok, err } = await git(
-      root,
-      ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, spec],
-      { timeout: FETCH_MS },
-    );
+    const { ok, err } = await fetch(root, [remote, spec]);
     if (ok) return;
     const { code, message } = rules.fetchProblem(err, { name, remote });
     throw new Told(code, message);

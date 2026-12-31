@@ -81,7 +81,8 @@ is used, so a checkout of an older branch still follows the team's rules:
 1. `origin/<baseBranch>` when the working tree's `worky.json` names a `baseBranch`;
 2. otherwise the remote's default branch (`origin/HEAD`).
 
-It is read with `git show <ref>:worky.json` from what was last fetched. Nothing is fetched. Any git failure counts
+It is read with `git show <ref>:worky.json` from what was last fetched. Nothing is fetched, also not in a partial
+clone (`--filter`), where the file may be missing until you check that branch out. Any git failure counts
 as "no review time". A working-tree file that has `reviewTimeHours` always wins.
 
 The extras settings show which file each project uses, for example "worky.json · 8h from origin/development" or
@@ -487,6 +488,9 @@ These show as a note in the section. The rest of the section keeps working.
   After either of these it waits 2 minutes before it asks again.
 - **Rate limited**: see [GitHub cost](#github-cost).
 - **A broken `worky.json`**: the note names the project and line, with **Open file**. Other projects still work.
+- **A `worky.json` that isn't read**: it is a folder, a link to a file outside the project, not a plain file, or larger
+  than 1 MB. The note says which. **Open file** is only there for a plain file. A link to a file inside the project is
+  read, but not opened: macOS chooses the program by what the link leads to.
 
 ## Known limits
 

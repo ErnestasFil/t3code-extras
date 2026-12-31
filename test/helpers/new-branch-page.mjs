@@ -15,6 +15,7 @@ import { buildNewBranchPatch } from "../../src/features/new-branch/index.mjs";
 import { CLIENT, ROUTE } from "../../src/features/new-branch/locate.mjs";
 import { createNewBranchRules } from "../../src/features/new-branch/rules.js";
 import { createNewBranchService } from "../../src/features/new-branch/service.js";
+import { createPlainFiles } from "../../src/plain-files.js";
 import { reviewRemindersFeature } from "../../src/features/review-reminders/index.mjs";
 import { openPage, stylesheets, withoutStart } from "./t3-page.mjs";
 
@@ -262,7 +263,13 @@ export async function openNewBranchPage(
 ) {
   const git = async (...args) => (await run("git", ["-C", root, ...args], { env })).stdout.trim();
   const host = { process: { env }, Response, Request, URL };
-  const service = createNewBranchService(createRequire(import.meta.url), { route: ROUTE }, host, createNewBranchRules);
+  const service = createNewBranchService(
+    createRequire(import.meta.url),
+    { route: ROUTE },
+    host,
+    createNewBranchRules,
+    createPlainFiles,
+  );
   const handler = service.protocolHandler(() => new Response("not there", { status: 404 }));
   const folderOf = (branch) => path.join(path.dirname(root), "worktrees", branch.replaceAll("/", "-"));
   const server = {

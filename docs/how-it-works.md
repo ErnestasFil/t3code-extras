@@ -45,6 +45,14 @@
   uses for a new thread: it takes an exact branch name, picks the folder, links the thread and runs the setup script.
   A small part in T3 Code's desktop process only fetches and looks. It runs git without a shell, checks every name and
   folder first, answers only T3 Code's own pages, and never makes, moves, deletes or pushes a branch.
+- **Project folders aren't trusted.** Of a project's files, Review reminders and New branch read only plain files, up to
+  a size, and no `worky.json` that is a link out of the project. **Open file** opens `worky.json` only if it is a plain
+  file, not a link or a folder.
+- Review reminders runs git in a project only to read what is there, and git can't contact a remote then. The
+  `git fetch` of New branch runs no hooks, no `ext::` remotes and no tidying up. It does use what a project's git settings
+  say about reaching the remote, such as an SSH command or a credential helper, because fetching can need them. Such
+  settings can name a program, so use New branch only in projects you trust. A `git clone` never brings them along; a
+  copied or unpacked folder can.
 
 ## Privacy
 

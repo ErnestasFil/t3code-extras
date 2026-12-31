@@ -427,9 +427,9 @@ export function clientPrelude(b, sources, config) {
 // The main process: T3's handler of its app protocol, wrapped once more (as Review reminders does).
 export const planNewBranchService = (source, { notes } = {}) => planReviewService(source, { notes, service: SERVICE });
 
-export function servicePrelude({ serviceSource, rulesSource, config }) {
+export function servicePrelude({ serviceSource, rulesSource, plainFilesSource, config }) {
   return (
-    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${rulesSource}))}` +
+    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${rulesSource}),(${plainFilesSource}))}` +
     `catch(error){console.warn("[t3code-extras new branch]",error);return{protocolHandler:(handler)=>handler}}})();\n`
   );
 }

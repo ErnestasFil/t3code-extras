@@ -89,6 +89,7 @@ Nothing is ever overwritten, moved, deleted or pushed.
 - It works for projects on this Mac, not for projects on another machine.
 - If making the thread fails after an existing branch got its worktree, that worktree stays. The next try uses it.
 - There is no keyboard shortcut.
+- `baseBranch` is ignored in a `worky.json` that is a link out of the project, not a plain file or larger than 1 MB.
 - Other options of a model, such as fast mode, can't be chosen here. They are T3 Code's own defaults.
 - If T3 Code's list of providers can't be found in a build, the field has only T3 Code's default. If only the
   reasoning levels can't be found, there is no Reasoning field and the model's default is used.
@@ -100,7 +101,8 @@ Nothing is ever overwritten, moved, deleted or pushed.
 
 `git fetch` from the project's own remote, with your own git login, is the only network request: when the dialog opens
 (at most once a minute per project) and when you press Create. It updates what git knows about the remote and no
-branch of yours. The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting
+branch of yours. The project's git hooks don't run for it, but its SSH command and credential helper do; see
+[Safety](../how-it-works.md#safety). The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting
 are kept in T3 Code's own settings storage on this Mac. See
 [How it works, safety and privacy](../how-it-works.md).
 

@@ -336,6 +336,12 @@ export async function selfTestReviewService(patchedSource) {
     assert.equal((await handler(appRequest("open-file", { method: "POST", body: { root: "/etc" } }))).status, 404);
     await handler(appRequest("open-file", { method: "POST", body: { root: broken } }));
     assert.deepEqual(fake.calls.openPath, [path.join(broken, "worky.json")]);
+    // Not when it leads to something else by now: that could be an app.
+    fs.rmSync(path.join(broken, "worky.json"));
+    fs.mkdirSync(path.join(broken, "Tool.app"));
+    fs.symlinkSync("Tool.app", path.join(broken, "worky.json"));
+    assert.equal((await handler(appRequest("open-file", { method: "POST", body: { root: broken } }))).status, 409);
+    assert.equal(fake.calls.openPath.length, 1, "a link is not opened");
 
     // CI counts the newest runs only: GitHub's rollup stays at FAILURE after a cancelled run was replaced.
     const checks = {
