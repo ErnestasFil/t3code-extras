@@ -81,7 +81,7 @@ is used, so a checkout of an older branch still follows the team's rules:
 1. `origin/<baseBranch>` when the working tree's `worky.json` names a `baseBranch`;
 2. otherwise the remote's default branch (`origin/HEAD`).
 
-It is read with `git show <ref>:worky.json` from what was last fetched. Nothing is fetched, also not in a partial
+It is read with `git cat-file blob <ref>:worky.json` from what was last fetched. Nothing is fetched, also not in a partial
 clone (`--filter`), where the file may be missing until you check that branch out. Any git failure counts
 as "no review time". A working-tree file that has `reviewTimeHours` always wins.
 

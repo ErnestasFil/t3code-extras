@@ -352,6 +352,21 @@ test(
 );
 
 test(
+  "the project has its own settings for reaching the remote: the dialog says so quietly, and Create works",
+  on({ answers: { refresh: () => ({ refreshed: false, skipped: true }) } }, async (page) => {
+    page.it.timing.refreshMs = 1000;
+    await page.open("SHOP-2");
+    const form = page.it.Form();
+    const text =
+      "Branches weren't refreshed: this project has its own git settings for reaching the remote. Create still fetches.";
+    assert.ok(textOf(form).includes(text));
+    assert.ok(!textOf(form).includes("out of date"));
+    await page.it.create();
+    assert.equal(page.t3.launched.length, 1);
+  }),
+);
+
+test(
   "a script that runs next to the agent and fails is a failure too",
   on({}, async ({ it, t3, open }) => {
     await open("SHOP-2", "implement");

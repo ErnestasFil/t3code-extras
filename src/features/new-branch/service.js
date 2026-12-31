@@ -2,7 +2,8 @@
 //   roots    which of T3's project folders are git checkouts on this Mac, and which are linked worktrees
 //   info     a repository's remote, its branches, and the base to start with (worky.json's baseBranch,
 //            else the remote's default branch)
-//   refresh  `git fetch` of the remote, so the dialog knows the branches that are there now
+//   refresh  `git fetch` of the remote, so the dialog knows the branches that are there now; not if the
+//            project's own git settings name a program or a detour for it, as nobody asked for this fetch
 //   check    whether a branch exists here or on the remote, and its worktree
 //   prepare  right before the branch is made: `git fetch` of the base and of the branch itself, then `check`
 //
@@ -60,8 +61,8 @@ export function createNewBranchService(require, config, host, createRules, creat
 
   // The repository's git settings can name programs, and it may come from anyone. Off is what a fetch works
   // without: hooks, ext:: remotes (a command as an address), the tidying up afterwards and the command that
-  // looks through borrowed objects. What reaching the remote can need stays: core.sshCommand,
-  // core.gitProxy, credential helpers, url.insteadOf, remote.<name>.uploadpack.
+  // looks through borrowed objects. What reaching the remote can need stays, for when Create is pressed
+  // (see `quietly` for the dialog's own fetch).
   const SETTINGS = [
     ["core.hooksPath", "/dev/null"],
     ["protocol.ext.allow", "never"],
@@ -70,8 +71,9 @@ export function createNewBranchService(require, config, host, createRules, creat
     ["core.alternateRefsCommand", "true"], // the program `true`: does nothing
   ];
 
-  // Never prompts. The repository is the one at `cwd`, whatever the environment says.
-  function environment(settings) {
+  // Never prompts. The repository is the one at `cwd`, whatever the environment says. `protocols`: the only
+  // ways to reach a remote, null for what git's settings say.
+  function environment(settings, protocols) {
     const env = { ...host.process.env };
     for (const key of Object.keys(env))
       if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE)$/.test(key)) delete env[key];
@@ -83,18 +85,20 @@ export function createNewBranchService(require, config, host, createRules, creat
       count++;
     }
     env.GIT_CONFIG_COUNT = String(count);
+    if (protocols) env.GIT_ALLOW_PROTOCOL = protocols.join(":");
     return { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", SSH_ASKPASS_REQUIRE: "never", LC_ALL: "C" };
   }
 
-  // { ok, out, err }
-  function git(cwd, args, { timeout = LOCAL_MS, signal, settings = [] } = {}) {
+  // { ok, out, err }. No protocol at all, unless told: git would get an object that is missing here from the
+  // remote by itself, with the project's programs.
+  function git(cwd, args, { timeout = LOCAL_MS, signal, settings = [], protocols = [] } = {}) {
     const file = findGit();
     if (!file) throw new Told("no-git", "git isn't installed");
     return new Promise((resolve) => {
       childProcess.execFile(
         file,
         ["-C", cwd, ...args],
-        { timeout, signal, maxBuffer: 16 * 1024 * 1024, env: environment(settings) },
+        { timeout, signal, maxBuffer: 16 * 1024 * 1024, env: environment(settings, protocols) },
         (error, stdout, stderr) =>
           resolve({
             ok: !error,
@@ -108,15 +112,65 @@ export function createNewBranchService(require, config, host, createRules, creat
 
   // Newer gits also have hooks in the settings (hook.<name>.command), which core.hooksPath doesn't switch
   // off: each one is, by its name.
-  async function fetch(root, args, signal) {
+  async function fetch(root, args, { signal, protocols = null } = {}) {
     const { out } = await git(root, ["config", "-z", "--name-only", "--get-regexp", "^hook\\."]);
     const names = new Set(out.split("\0").map((key) => /^hook\.([^]+)\.[^.]+$/.exec(key)?.[1]));
     names.delete(undefined);
     return git(root, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", ...args], {
       timeout: FETCH_MS,
       signal,
+      protocols,
       settings: [...names].map((name) => [`hook.${name}.enabled`, "false"]),
     });
+  }
+
+  // The project's settings that keep the dialog from fetching, in two groups.
+  // They name a program. The aliases: git runs a credential or remote helper as `git credential-<name>` and
+  // `git remote-<name>`, and looks there when it isn't installed.
+  const PROGRAM =
+    /^(?:core\.(?:sshcommand|gitproxy|askpass)|credential\.[^]*helper|remote\.[^]+\.(?:uploadpack|vcs)|alias\.(?:credential|remote)-[^]+)$/;
+  // Or they could hand the user's login, certificate or cookies to someone else (another way to the server, a
+  // weaker check of who it is), or have a file written.
+  const DETOUR =
+    /^(?:http\.(?:[^]+\.)?(?:proxy\w*|curloptresolve|cookiefile|savecookies|delegation|ssl(?:verify|cainfo|capath|cert|certtype|key|keytype|version|cipherlist))|remote\.[^]+\.proxy(?:authmethod)?|credential\.(?:[^]+\.)?protectprotocol)$/;
+  // An empty value only switches off the user's helper, askpass or proxy; `true` is the safe one of a check.
+  const isHarmless = (key, value) =>
+    value === ""
+      ? /^credential\.[^]*helper$|^core\.askpass$|\.proxy$/.test(key)
+      : /\.(?:sslverify|protectprotocol)$/.test(key) && /^(?:true|yes|on|1)$/i.test(value);
+
+  // The protocols git has itself. For any other name it starts the program git-remote-<name>.
+  const PROTOCOLS = ["file", "git", "ssh", "http", "https", "ftp", "ftps"];
+  // That name in an address: "<name>::…", or "<name>://…".
+  function helperIn(address) {
+    const name = /^([a-z0-9][a-z0-9+.-]*):(?::|\/\/)/i.exec(address)?.[1];
+    return name && ![...PROTOCOLS, "git+ssh", "ssh+git"].includes(name) ? name : null;
+  }
+
+  // The protocols for a fetch that nobody asked for, or null when it must not run: the project's own git
+  // settings say how to reach the remote (see above), or can't be read. The user's may say anything. The list also
+  // stops a helper that an address leads to in a way not seen here.
+  async function quietly(root) {
+    const { ok, out } = await git(root, ["config", "--list", "--show-scope", "--includes", "-z"]);
+    if (!ok) return null;
+    const helpers = [];
+    const values = new Map();
+    for (const [, scope, key, value = ""] of out.matchAll(/([^\0]*)\0([^\0\n]*)(?:\n([^\0]*))?\0/g)) {
+      const address = /^url\.([^]*)\.insteadof$/.exec(key)?.[1] ?? (/^remote\.[^]*\.url$/.test(key) ? value : "");
+      const helper = helperIn(address) ?? (/^remote\.[^]*\.vcs$/.test(key) ? value : null);
+      // Not "everything but the user's": Apple's git calls its own settings "unknown".
+      if (scope === "local" || scope === "worktree") {
+        if (helper !== null || ((PROGRAM.test(key) || DETOUR.test(key)) && !isHarmless(key, value))) return null;
+      } else if (helper && helper !== "ext") helpers.push(helper);
+      values.set(key, value);
+    }
+    // What the settings and the environment forbid stays forbidden: the list would win over them.
+    const env = host.process.env.GIT_ALLOW_PROTOCOL?.split(":");
+    return [...PROTOCOLS, ...helpers].filter(
+      (name) =>
+        (values.get(`protocol.${name}.allow`) ?? values.get("protocol.allow")) !== "never" &&
+        (!env || env.includes(name)),
+    );
   }
 
   async function repository(root) {
@@ -156,20 +210,49 @@ export function createNewBranchService(require, config, host, createRules, creat
       });
   }
 
-  // Is a linked worktree's folder really one of this repository? The list comes from files in the project,
+  // The git folder that the .git file in `folder` leads to, or null. Only read, as git obeys the settings
+  // of a folder it runs in.
+  function gitFolderOf(folder) {
+    const file = path.join(folder, ".git");
+    if (!plainFiles.isPlain(file)) return null;
+    const to = /^gitdir: ([^]+?)[\r\n]*$/.exec(plainFiles.read(file, { max: GIT_FILE_MAX }))?.[1];
+    return to ? fs.realpathSync.native(path.resolve(folder, to)) : null;
+  }
+
+  // Is the repository really the project's? A project's .git can lead to any repository on this Mac, so
+  // either it is that repository (no file, no link), or the repository names the project's folder too.
+  async function isOwn(root, common) {
+    let folder = fs.realpathSync.native(root);
+    while (!fs.lstatSync(path.join(folder, ".git"), { throwIfNoEntry: false })) {
+      if (folder === path.dirname(folder)) return false;
+      folder = path.dirname(folder);
+    }
+    const own = path.join(folder, ".git");
+    if (common === own) return true;
+    const at = gitFolderOf(folder);
+    if (!at) return false;
+    // A linked worktree: <common>/worktrees/<id>/gitdir names its .git.
+    if (path.dirname(at) === path.join(common, "worktrees")) {
+      const back = plainFiles.read(path.join(at, "gitdir"), { max: GIT_FILE_MAX }).replace(/[\r\n]+$/, "");
+      return fs.realpathSync.native(path.resolve(at, back)) === own;
+    }
+    // A submodule: core.worktree names its folder. Only the repository's own settings are read then.
+    if (at !== common) return false;
+    const { ok, out } = await git(root, ["config", "--get", "core.worktree"]);
+    return ok && fs.realpathSync.native(path.resolve(at, out.replace(/\n$/, ""))) === folder;
+  }
+
+  // Is a linked worktree's folder really one of this project? The list comes from files in the project,
   // which may come from anyone and can name any folder. The folder's own .git can't: it must lead back to
   // <common git folder>/worktrees/<id>. That path is put together here, so a link on the way doesn't count.
-  // Only read, as git obeys the settings of a folder it runs in.
-  async function pointsBack(root, folder) {
+  // And the repository must be the project's, else its real worktrees would pass.
+  async function belongs(root, folder) {
     const { ok, out } = await git(root, ["rev-parse", "--git-common-dir"]);
     if (!ok) return false;
     try {
       const common = fs.realpathSync.native(path.resolve(root, out.replace(/\n$/, "")));
-      const file = path.join(folder, ".git");
-      if (!plainFiles.isPlain(file)) return false;
-      const to = /^gitdir: ([^]+?)[\r\n]*$/.exec(plainFiles.read(file, { max: GIT_FILE_MAX }))?.[1];
-      if (!to) return false;
-      return path.dirname(fs.realpathSync.native(path.resolve(folder, to))) === path.join(common, "worktrees");
+      const at = gitFolderOf(folder);
+      return at !== null && path.dirname(at) === path.join(common, "worktrees") && (await isOwn(root, common));
     } catch {
       return false; // not there, or can't be read
     }
@@ -195,7 +278,8 @@ export function createNewBranchService(require, config, host, createRules, creat
       // none here, or not a plain file (Review reminders says so)
     }
     if (!remote || !main) return null;
-    const { ok, out } = await git(root, ["show", `refs/remotes/${remote}/${main}:worky.json`]);
+    // Not `git show`: for anything but a file it can start the project's programs (signatures, textconv).
+    const { ok, out } = await git(root, ["cat-file", "blob", `refs/remotes/${remote}/${main}:worky.json`]);
     return ok ? baseIn(out, remote) : null;
   }
 
@@ -225,13 +309,13 @@ export function createNewBranchService(require, config, host, createRules, creat
   }
 
   // { state: "new" | "local" | "remote", worktree, isMain, missing, foreign, conflict }: what is there for
-  // `branch`. missing, foreign: the folder listed for it when it's gone, or no worktree of this repository.
+  // `branch`. missing, foreign: the folder listed for it when it's gone, or no worktree of this project.
   async function look(root, branch, remote) {
     const local = await branches(root, "refs/heads");
     const at = (await worktrees(root)).map((tree, i) => ({ ...tree, isMain: i === 0 }));
     const tree = at.find((t) => t.branch === branch) ?? null;
     // Git takes the main checkout's folder from where the repository is, whatever core.worktree says.
-    const foreign = Boolean(tree && !tree.gone && !tree.isMain && !(await pointsBack(root, tree.path)));
+    const foreign = Boolean(tree && !tree.gone && !tree.isMain && !(await belongs(root, tree.path)));
     const state = local.includes(branch)
       ? "local"
       : remote && (await hasRef(root, `refs/remotes/${remote}/${branch}`))
@@ -261,12 +345,16 @@ export function createNewBranchService(require, config, host, createRules, creat
     await repository(root);
     const remote = await remoteOf(root);
     if (!remote) return { refreshed: false };
+    const protocols = await quietly(root);
+    if (!protocols) return { refreshed: false, skipped: true };
     if (!refreshing.has(root)) {
       const stop = new AbortController();
-      const done = fetch(root, [remote], stop.signal).finally(() => refreshing.delete(root));
+      const done = fetch(root, [remote], { signal: stop.signal, protocols }).finally(() => refreshing.delete(root));
       refreshing.set(root, { done, stop });
     }
     const { ok, err } = await refreshing.get(root).done;
+    const refused = /transport '(.*)' not allowed/.exec(err)?.[1];
+    if (!ok && refused !== undefined && !PROTOCOLS.includes(refused)) return { refreshed: false, skipped: true };
     return { refreshed: ok, problem: ok ? null : rules.fetchProblem(err, { name: "its branches", remote }).message };
   }
 

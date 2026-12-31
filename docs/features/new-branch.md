@@ -67,7 +67,8 @@ If the branch exists already, here or on the remote, the dialog says so before y
 
 - It gets a worktree with its own commits. Nothing is reset, and **From** isn't used.
 - If it has a worktree, that one is used. If it is open in the project's own folder, the thread works there.
-  A folder that git lists for the branch but that doesn't lead back to this repository is never used; the dialog names it.
+  A folder that git lists for the branch is never used if it doesn't lead back to this repository, or if the project only
+  borrows the repository of another folder; the dialog names it.
 - If it has a thread, that thread is opened and nothing is sent.
 
 Nothing is ever overwritten, moved, deleted or pushed.
@@ -76,6 +77,7 @@ Nothing is ever overwritten, moved, deleted or pushed.
 
 | What happened                                                            | What you see                                                                                                          |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| The project has its own git settings for reaching the remote             | A quiet line in the dialog: the branches weren't refreshed, so the list may be older. Create still fetches.           |
 | No network, not signed in, the base is gone, or a branch is in the way   | The reason in the dialog, with everything you typed. No thread is made.                                               |
 | The provider shown is off or gone, or T3 Code's default has changed      | The dialog says so before anything is made. Choose another one, or press Create again for the new default.            |
 | T3 Code can't make the worktree, for example because the folder is taken | A notification with T3 Code's reason. **Try again** opens the dialog with what you typed. The new thread stays empty. |
@@ -90,6 +92,9 @@ Nothing is ever overwritten, moved, deleted or pushed.
 - It works for projects on this Mac, not for projects on another machine.
 - If making the thread fails after an existing branch got its worktree, that worktree stays. The next try uses it.
 - There is no keyboard shortcut.
+- In a project whose git folder is somewhere else (`git init --separate-git-dir`, or a `.git` that is a link), a branch
+  that already has a worktree can't be opened from here: git keeps no way back that proves the two belong together. New
+  branches work.
 - `baseBranch` is ignored in a `worky.json` that is a link out of the project, not a plain file or larger than 1 MB.
 - Other options of a model, such as fast mode, can't be chosen here. They are T3 Code's own defaults.
 - If T3 Code's list of providers can't be found in a build, the field has only T3 Code's default. If only the
@@ -102,8 +107,14 @@ Nothing is ever overwritten, moved, deleted or pushed.
 
 `git fetch` from the project's own remote, with your own git login, is the only network request: when the dialog opens
 (at most once a minute per project) and when you press Create. It updates what git knows about the remote and no
-branch of yours. The project's git hooks don't run for it, but its SSH command and credential helper do; see
-[Safety](../how-it-works.md#safety). The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting
+branch of yours. The project's git hooks don't run for it.
+
+Opening the dialog starts no program that the project's own git settings name, such as an SSH command or a credential
+helper. It also doesn't let the project decide where your login goes or have a file written. If its settings say
+anything of that kind, the branches aren't refreshed. Your own git settings work as always. Create does use the
+project's, so use it only in projects you trust; see [Safety](../how-it-works.md#safety).
+
+The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting
 are kept in T3 Code's own settings storage on this Mac. See
 [How it works, safety and privacy](../how-it-works.md).
 
