@@ -77,7 +77,7 @@ Nothing is ever overwritten, moved, deleted or pushed.
 
 | What happened                                                            | What you see                                                                                                          |
 | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| The project's own git settings name a program for reaching the remote    | A quiet line in the dialog: the branches weren't refreshed, so the list may be older. Create still fetches.           |
+| The project has its own git settings for reaching the remote             | A quiet line in the dialog: the branches weren't refreshed, so the list may be older. Create still fetches.           |
 | No network, not signed in, the base is gone, or a branch is in the way   | The reason in the dialog, with everything you typed. No thread is made.                                               |
 | The provider shown is off or gone, or T3 Code's default has changed      | The dialog says so before anything is made. Choose another one, or press Create again for the new default.            |
 | T3 Code can't make the worktree, for example because the folder is taken | A notification with T3 Code's reason. **Try again** opens the dialog with what you typed. The new thread stays empty. |
@@ -110,7 +110,8 @@ Nothing is ever overwritten, moved, deleted or pushed.
 branch of yours. The project's git hooks don't run for it.
 
 Opening the dialog starts no program that the project's own git settings name, such as an SSH command or a credential
-helper: then the branches aren't refreshed. The ones in your own git settings work as always. Create does use the
+helper. It also doesn't let the project decide where your login goes or have a file written. If its settings say
+anything of that kind, the branches aren't refreshed. Your own git settings work as always. Create does use the
 project's, so use it only in projects you trust; see [Safety](../how-it-works.md#safety).
 
 The project used last, the quick action, the provider and the reasoning used per project, and quick actions that are still waiting

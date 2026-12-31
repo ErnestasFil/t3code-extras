@@ -268,11 +268,11 @@ export function createNewBranchClient(getPage, parts, config) {
     const root = rootOf(entryOf(key)?.project);
     if (!ui.info?.remote || ui.key !== key || Date.now() - (refreshed.get(root) ?? 0) < timing.refreshMs) return;
     refreshed.set(root, Date.now());
-    const { refreshed: ok, problem, program } = await ask("refresh", { root }).catch(() => ({ refreshed: false }));
+    const { refreshed: ok, problem, skipped } = await ask("refresh", { root }).catch(() => ({ refreshed: false }));
     if (!ok) refreshed.delete(root);
     if (ui.key !== key || !ui.open || ui.busy) return;
-    const why = program
-      ? "Branches weren't refreshed: this project's git settings name a program. Create still fetches."
+    const why = skipped
+      ? "Branches weren't refreshed: this project has its own git settings for reaching the remote. Create still fetches."
       : problem && `${problem}. The branches may be out of date`;
     setUi({ offline: ok ? null : (why ?? null) });
     if (!ok) return;

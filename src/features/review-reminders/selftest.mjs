@@ -261,7 +261,7 @@ export async function selfTestReviewService(patchedSource) {
       const [, cwd, command, ...rest] = args;
       if (cwd !== legacy) return { error: new Error("fatal: no such ref") };
       if (command === "symbolic-ref") return { stdout: "origin/development\n" };
-      if (command === "show" && rest[0] === "origin/development:worky.json")
+      if (command === "cat-file" && rest.join(" ") === "blob origin/development:worky.json")
         return { stdout: JSON.stringify({ reviewTimeHours: 4 }) };
       return { error: new Error("fatal: bad revision") };
     };

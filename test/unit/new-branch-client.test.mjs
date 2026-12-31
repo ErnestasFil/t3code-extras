@@ -352,12 +352,13 @@ test(
 );
 
 test(
-  "the project's git settings name a program: the dialog says so quietly, and Create works",
-  on({ answers: { refresh: () => ({ refreshed: false, program: true }) } }, async (page) => {
+  "the project has its own settings for reaching the remote: the dialog says so quietly, and Create works",
+  on({ answers: { refresh: () => ({ refreshed: false, skipped: true }) } }, async (page) => {
     page.it.timing.refreshMs = 1000;
     await page.open("SHOP-2");
     const form = page.it.Form();
-    const text = "Branches weren't refreshed: this project's git settings name a program. Create still fetches.";
+    const text =
+      "Branches weren't refreshed: this project has its own git settings for reaching the remote. Create still fetches.";
     assert.ok(textOf(form).includes(text));
     assert.ok(!textOf(form).includes("out of date"));
     await page.it.create();

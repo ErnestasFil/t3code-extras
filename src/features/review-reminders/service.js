@@ -117,7 +117,7 @@ export function createReviewService(require, config, host, createReviewRules, cr
   }
 
   // The project's review settings: the working tree's worky.json when it has reviewTimeHours,
-  // otherwise the one on the remote's base branch (`git show <ref>:worky.json`), so a checkout of
+  // otherwise the one on the remote's base branch (`git cat-file blob <ref>:worky.json`), so a checkout of
   // an older branch still follows the team's rules. Any git failure means "no settings there".
   //   { config, source } | { error } | null (no review time anywhere)
   async function projectWorky(root) {
@@ -128,7 +128,8 @@ export function createReviewService(require, config, host, createReviewRules, cr
     if (!remote) return null;
     const ref = await baseRef(root, remote, local?.json?.baseBranch);
     if (!ref || !isRefName(ref)) return null;
-    const text = await git(root, ["show", `${ref}:${WORKY_FILE}`]);
+    // Not `git show`: for a commit or a tag in the file's place it can start the project's programs.
+    const text = await git(root, ["cat-file", "blob", `${ref}:${WORKY_FILE}`]);
     if (text === null) return null;
     const base = parseWorky(text, `${WORKY_FILE} on ${ref}`, null);
     if (base.error) return base;
@@ -314,7 +315,7 @@ export function createReviewService(require, config, host, createReviewRules, cr
   }
 
   // git's output (trimmed for one-line answers), or null when it fails. Never prompts, never locks, never
-  // contacts a remote: in a partial clone `git show` would get a missing file by itself, with the SSH command
+  // contacts a remote: in a partial clone `git cat-file` would get a missing file by itself, with the SSH command
   // and other programs the project's git settings name, and this runs without a click.
   async function git(cwd, args) {
     const file = findTool("git", host.process.env.T3CODE_EXTRAS_GIT_FOLDERS?.split(":") ?? GIT_FOLDERS);
@@ -342,7 +343,7 @@ export function createReviewService(require, config, host, createReviewRules, cr
       }
     });
     if (result === null) return null;
-    return args[0] === "show" ? result : result.trim() || null;
+    return args[0] === "cat-file" ? result : result.trim() || null;
   }
 
   function run(file, args) {

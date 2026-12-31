@@ -3,7 +3,7 @@
 //   info     a repository's remote, its branches, and the base to start with (worky.json's baseBranch,
 //            else the remote's default branch)
 //   refresh  `git fetch` of the remote, so the dialog knows the branches that are there now; not if the
-//            project's own git settings name a program for it, as nobody asked for this fetch
+//            project's own git settings name a program or a detour for it, as nobody asked for this fetch
 //   check    whether a branch exists here or on the remote, and its worktree
 //   prepare  right before the branch is made: `git fetch` of the base and of the branch itself, then `check`
 //
@@ -124,10 +124,21 @@ export function createNewBranchService(require, config, host, createRules, creat
     });
   }
 
-  // The project's settings that name a program a fetch starts. The aliases: git runs a credential or remote
-  // helper as `git credential-<name>` and `git remote-<name>`, and looks there when it isn't installed.
+  // The project's settings that keep the dialog from fetching, in two groups.
+  // They name a program. The aliases: git runs a credential or remote helper as `git credential-<name>` and
+  // `git remote-<name>`, and looks there when it isn't installed.
   const PROGRAM =
     /^(?:core\.(?:sshcommand|gitproxy|askpass)|credential\.[^]*helper|remote\.[^]+\.(?:uploadpack|vcs)|alias\.(?:credential|remote)-[^]+)$/;
+  // Or they could hand the user's login, certificate or cookies to someone else (another way to the server, a
+  // weaker check of who it is), or have a file written.
+  const DETOUR =
+    /^(?:http\.(?:[^]+\.)?(?:proxy\w*|curloptresolve|cookiefile|savecookies|delegation|ssl(?:verify|cainfo|capath|cert|certtype|key|keytype|version|cipherlist))|remote\.[^]+\.proxy(?:authmethod)?|credential\.(?:[^]+\.)?protectprotocol)$/;
+  // An empty value only switches off the user's helper, askpass or proxy; `true` is the safe one of a check.
+  const isHarmless = (key, value) =>
+    value === ""
+      ? /^credential\.[^]*helper$|^core\.askpass$|\.proxy$/.test(key)
+      : /\.(?:sslverify|protectprotocol)$/.test(key) && /^(?:true|yes|on|1)$/i.test(value);
+
   // The protocols git has itself. For any other name it starts the program git-remote-<name>.
   const PROTOCOLS = ["file", "git", "ssh", "http", "https", "ftp", "ftps"];
   // That name in an address: "<name>::…", or "<name>://…".
@@ -137,7 +148,7 @@ export function createNewBranchService(require, config, host, createRules, creat
   }
 
   // The protocols for a fetch that nobody asked for, or null when it must not run: the project's own git
-  // settings name a program for it, or can't be read. The user's settings may name any. The list also
+  // settings say how to reach the remote (see above), or can't be read. The user's may say anything. The list also
   // stops a helper that an address leads to in a way not seen here.
   async function quietly(root) {
     const { ok, out } = await git(root, ["config", "--list", "--show-scope", "--includes", "-z"]);
@@ -149,9 +160,7 @@ export function createNewBranchService(require, config, host, createRules, creat
       const helper = helperIn(address) ?? (/^remote\.[^]*\.vcs$/.test(key) ? value : null);
       // Not "everything but the user's": Apple's git calls its own settings "unknown".
       if (scope === "local" || scope === "worktree") {
-        // An empty helper or askpass only switches off the user's.
-        if (helper !== null || (PROGRAM.test(key) && (value || !/^(?:credential|core\.askpass)/.test(key))))
-          return null;
+        if (helper !== null || ((PROGRAM.test(key) || DETOUR.test(key)) && !isHarmless(key, value))) return null;
       } else if (helper && helper !== "ext") helpers.push(helper);
       values.set(key, value);
     }
@@ -337,7 +346,7 @@ export function createNewBranchService(require, config, host, createRules, creat
     const remote = await remoteOf(root);
     if (!remote) return { refreshed: false };
     const protocols = await quietly(root);
-    if (!protocols) return { refreshed: false, program: true };
+    if (!protocols) return { refreshed: false, skipped: true };
     if (!refreshing.has(root)) {
       const stop = new AbortController();
       const done = fetch(root, [remote], { signal: stop.signal, protocols }).finally(() => refreshing.delete(root));
@@ -345,7 +354,7 @@ export function createNewBranchService(require, config, host, createRules, creat
     }
     const { ok, err } = await refreshing.get(root).done;
     const refused = /transport '(.*)' not allowed/.exec(err)?.[1];
-    if (!ok && refused !== undefined && !PROTOCOLS.includes(refused)) return { refreshed: false, program: true };
+    if (!ok && refused !== undefined && !PROTOCOLS.includes(refused)) return { refreshed: false, skipped: true };
     return { refreshed: ok, problem: ok ? null : rules.fetchProblem(err, { name: "its branches", remote }).message };
   }
 

@@ -60,7 +60,8 @@
 - Review reminders runs git in a project only to read what is there, and git can't contact a remote then. The
   `git fetch` of New branch runs no hooks, no `ext::` remotes and no tidying up.
 - A project's git settings can name a program for reaching the remote, such as an SSH command or a credential helper.
-  When New branch's dialog opens, it doesn't fetch if they do; programs in your own git settings are used. When you press
+  They can also send your login another way, or have a file written. When New branch's dialog opens, it doesn't fetch if
+  they do any of this; your own git settings are used as always. When you press
   **Create**, the project's are used too, because people set an SSH key per project. So press it only in projects you
   trust. A `git clone` never brings such settings along; a copied or unpacked folder can.
 
@@ -110,7 +111,7 @@ Nothing about you leaves your Mac. No telemetry, no accounts. The only network r
   projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See
   [How often GitHub is asked](features/review-reminders.md#how-often-github-is-asked).
 - **New branch** runs `git fetch` on the chosen project's own remote with your git login: when its dialog opens, at most
-  once a minute per project and not if the project's own git settings name a program for it, and when you press Create.
+  once a minute per project and not if the project has its own git settings for reaching it, and when you press Create.
   Without using the button there is no request.
 
 [Back to README](../README.md)

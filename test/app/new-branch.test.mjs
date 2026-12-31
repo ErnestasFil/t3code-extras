@@ -136,12 +136,12 @@ describe("in T3's own page", { ...skip, concurrency: 3 }, () => {
     );
 
   test(
-    "a project whose git settings name a program: a quiet line, and Create works",
+    "a project with its own settings for reaching the remote: a quiet line, and Create works",
     on({}, async ({ root, open, type, press, until, evaluate, log }) => {
       git(root, "config", "remote.origin.uploadpack", "git-upload-pack ");
       await open();
       const line = `[...document.querySelectorAll("[data-t3code-extras-new-branch] p")]
-        .find((p) => p.innerText.includes("name a program. Create still fetches."))`;
+        .find((p) => p.innerText.includes("settings for reaching the remote. Create still fetches."))`;
       await until(line, "the line");
       assert.ok(await evaluate(`${line}.className.includes("text-muted-foreground") && ${line}.role === "status"`));
       await type("SHOP-215");
