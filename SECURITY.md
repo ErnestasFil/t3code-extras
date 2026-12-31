@@ -8,6 +8,9 @@ T3 Code Extras runs on macOS only and patches the T3 Code Nightly app installed 
 a new release: run the [install command](docs/install.md) again to get it; the launch agent then
 keeps it applied after T3 Code updates.
 
+You can check that a release was built from this repository's public source: see
+[Check a release](docs/check-a-release.md).
+
 ## Reporting a vulnerability
 
 [Open a security report](https://github.com/ErnestasFil/t3code-extras/issues/new?template=security_report.yml)
