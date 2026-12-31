@@ -26,6 +26,7 @@ import { headerHash, openArchive, readHeader, verifyArchive, writeArchive } from
 import { build } from "./build-info.mjs";
 import * as macos from "./macos.mjs";
 import { mainProcess, runsOldCode } from "./restart.mjs";
+import { isSandboxed, plainMessage } from "./sandbox.mjs";
 import { appStore, sha256File } from "./state.mjs";
 
 export const markerFor = (featureIds, codeHash = build.codeHash) =>
@@ -366,7 +367,7 @@ export async function apply(
     const writeError = macos.bundleWriteError(app);
     if (writeError)
       return fail(
-        `cannot write into the app (${writeError}). Allow your terminal in System Settings > Privacy & Security > App Management, then run it again.`,
+        `cannot write into the app (${writeError}). Allow your terminal in System Settings > Privacy & Security > App Management, then run ${isSandboxed() ? "install again (or the background job's sandbox blocked it)" : "it again"}.`,
       );
 
     // The source is always an original archive: the app itself, or its backup when already patched.
@@ -407,7 +408,7 @@ export async function apply(
         if (usesIntegrity) staged.infoPlist = macos.stageIntegrityHash(app.infoPlist, newHash);
       });
     } catch (error) {
-      return fail(error.message);
+      return fail(plainMessage(error));
     }
 
     store.save({

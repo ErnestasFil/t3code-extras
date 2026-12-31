@@ -26,6 +26,8 @@
 
 ## Safety
 
+- **The background job runs in a sandbox.** macOS keeps it from everything it doesn't need. See
+  [What the background job may do](#what-the-background-job-may-do).
 - **Backup first.** The original app archive is saved to `~/.t3code-extras` before the first change. Uninstall
   puts it back.
 - **Small footprint.** It only touches:
@@ -53,6 +55,35 @@
   say about reaching the remote, such as an SSH command or a credential helper, because fetching can need them. Such
   settings can name a program, so use New branch only in projects you trust. A `git clone` never brings them along; a
   copied or unpacked folder can.
+
+### What the background job may do
+
+macOS enforces this (with its `sandbox-exec`), also for the programs the job starts:
+
+- **Network:** none.
+- **Read:** T3 Code Nightly, macOS's own files, the installed tool, its settings, and T3 Code's state database. Not your
+  projects, documents, SSH keys, GitHub login, browser data, other disks or other users' folders. It can still see whether a
+  file exists and how big it is.
+- **Change:** `app.asar` and `Info.plist` in T3 Code Nightly (with their temporary names), its own state in
+  `~/.t3code-extras/apps`, and throw-away folders for the self-tests. Not the tool itself, your settings or the
+  launch agent's file.
+- **Programs:** the ones it starts (`ps`, `plutil`, `ioreg`, `lsappinfo`, `open`, `osascript` and the program that runs
+  it), no others. It can't control other apps, use your keychain, or kill a process, only ask one to quit.
+
+T3 Code itself is not in the sandbox, also when the job reopens it. `install`, `revert` and `uninstall` run outside
+it, so it can never keep you from getting the original app back.
+
+`install` first tries whether the job works in the sandbox on your Mac. If not, or if the job later can't
+start in it (after a macOS or T3 Code update), it runs without the sandbox, as it did before there was one, so the extras
+keep coming back after updates. You get a line in the output, in `apply.log` and in [`status`](troubleshooting.md#check-the-status).
+
+What it does **not** protect from:
+
+- A malicious T3 Code Extras release. The job writes T3 Code's own code, and that code runs with all of T3 Code's rights.
+  The sandbox limits mistakes and direct access. To check what you install, see [Check a release](check-a-release.md).
+- `open` can open other apps, files and web addresses too: macOS has no way to allow it for T3 Code only. Other
+  macOS services stay reachable as well, except the known ones for passwords, downloads, file search and the clipboard.
+- Apple calls `sandbox-exec` deprecated. It still works on current macOS versions; if it goes, the job runs without it.
 
 ## Privacy
 
