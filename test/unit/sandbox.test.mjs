@@ -272,7 +272,7 @@ describe("in the sandbox", { skip }, () => {
 
   test("the job's whole command: applies --auto from launchd's environment, and the marker is gone", () => {
     const marker = markerFile(home);
-    const [program, ...args] = launchCommand(job.spec, marker, job.command);
+    const [program, ...args] = launchCommand({ spec: job.spec, home, watched: [app.path], command: job.command });
     const result = spawnSync(program, args, {
       encoding: "utf8",
       cwd: "/",
@@ -307,7 +307,7 @@ describe("a start that fails", { skip }, () => {
       profile: spec.profile.replace('(allow process-exec* (literal (param "RUNTIME_0"))', "(allow process-exec*"),
     };
     assert.notEqual(broken.profile, spec.profile);
-    const [program, ...args] = launchCommand(broken, markerFile(home), command);
+    const [program, ...args] = launchCommand({ spec: broken, home, watched: [], command });
     const start = () =>
       spawnSync(program, args, { encoding: "utf8", cwd: "/", env: launchdEnv(environment), timeout: 60_000 });
     const wentWithout = /could not start in its sandbox; it goes on without it/;

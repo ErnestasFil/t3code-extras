@@ -18,6 +18,7 @@
 //   - SIGTERM can go to any process of the user, not only to T3 Code.
 import path from "node:path";
 import fs from "./fs.mjs";
+import { lookAgainFile } from "./look-again.mjs";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 // The programs the job starts (macos.mjs, restart.mjs), besides the one that runs the tool.
@@ -145,28 +146,55 @@ export const sandboxed = ({ profile, params }, command) => [
 
 // What launchd starts. A program of an app that dies while it starts makes macOS show "T3 Code cannot be opened
 // because of a problem". If a T3 Code or macOS update ever needs something the profile refuses, that would come up
-// every two minutes. So before each start the shell makes a marker, which the tool removes as the first thing it does.
+// again and again. So before each start the shell makes a marker, which the tool removes as the first thing it does.
 // When it is still there the next time, that start failed, and the tool runs without the sandbox from then on
 // (startedByLaunchd says so, once).
 //
+// The shell also spaces the runs while something waits (see look-again.mjs). launchd starts the job again half a
+// minute after its last start (ThrottleInterval) while that file is there, and forgets changes that come while the job
+// runs, the shell included. So the shell waits the rest of the two minutes and looks for changes itself: an app
+// moved into place, a file in it or the settings replaced, all have a newer change time than the file. (Their
+// modification times may be old: an update keeps them.) It counts and doesn't look at the clock, which can be set back.
+//
+// It then removes the file and writes "started" into a new one for the run that starts: a run that dies is tried
+// again once. When that one dies too, the file is gone, and the next change or the hourly run is next.
+//
 // `exec` keeps it one process from launchd to T3 Code's program, so macOS's App Management permission is
 // still decided by T3 Code's own signature. Everything variable is an argument, nothing is pasted into the script.
-const START = `marker=$1; seen=; shift
-for program; do [ "$seen" ] && break; [ "$program" = -- ] && seen=1; done
+const START = `marker=$1; again=$2; program=$3; shift 3
+changed() {
+  for file; do
+    [ "$file" = -- ] && return 1
+    [ "$(/usr/bin/find "$file" -maxdepth 0 -newercm "$again" 2>/dev/null)" ] && return 0
+  done
+}
+left=; [ -e "$again" ] && read -r left <"$again"
+n=9; [ "$left" = later ] || n=0
+while [ $n -gt 0 ] && ! changed "$@"; do /bin/sleep 10; n=$((n - 1)); done
+/bin/rm -f "$again"
+while [ "$1" != -- ]; do shift; done; shift
+[ -x "$program" ] || /bin/sleep 5 # T3 Code is just being replaced
 [ -x "$program" ] || exit 0
+[ "$left" = started ] || echo started >"$again"
+[ "$marker" ] || exec "$@"
 if [ -e "$marker" ]; then
   while [ "$1" != -- ]; do shift; done; shift
   ${SANDBOX_ENV}=failed exec "$@"
 fi
 true >"$marker" || { echo "t3code-extras: cannot write $marker; not started"; exit 1; }
 ${SANDBOX_ENV}=on exec "$@"`;
-export const launchCommand = (spec, marker, command) => [
+// spec: the sandbox (see sandboxProfile), or null to run without it. watched: see launch-agent.mjs.
+export const launchCommand = ({ spec, home, watched, command }) => [
   "/bin/sh",
   "-c",
   START,
   "t3code-extras",
-  marker,
-  ...sandboxed(spec, command),
+  spec ? markerFile(home) : "",
+  lookAgainFile(home),
+  command[0],
+  ...watched,
+  "--",
+  ...(spec ? sandboxed(spec, command) : command),
 ];
 
 // ---- a start that failed
@@ -190,10 +218,10 @@ export function forgetFailures(home) {
 
 // The first thing the job does. In the sandbox: it started, so the marker goes. After a failed start: notes and
 // tells it once. A start can also fail because T3 Code was just being replaced, so after its next update the
-// sandbox gets one more try.
+// sandbox gets one more try. Returns true when that is due: the next run should come soon.
 export function startedByLaunchd(home, { log, notify, runtime = process.execPath, env = process.env }) {
-  if (isSandboxed(env)) return fs.rmSync(markerFile(home), { force: true });
-  if (env[SANDBOX_ENV] !== "failed") return;
+  if (isSandboxed(env)) fs.rmSync(markerFile(home), { force: true });
+  if (env[SANDBOX_ENV] !== "failed") return false;
   const { ino, mtimeMs } = fs.statSync(runtime);
   const program = `${ino}:${mtimeMs}`;
   let note = null;
@@ -207,14 +235,16 @@ export function startedByLaunchd(home, { log, notify, runtime = process.execPath
     if (note && note.failures < MAX_FAILURES && note.program !== program) {
       fs.rmSync(markerFile(home), { force: true });
       log("T3 Code was updated: the background job tries its sandbox again on the next run");
+      return true;
     }
-    return;
+    return false;
   }
   const failures = (note?.failures ?? 0) + 1;
   fs.writeFileSync(failureFile(home), JSON.stringify({ failures, program, at: new Date().toISOString() }));
   fs.writeFileSync(markerFile(home), "failed\n");
   log("the background job could not start in its sandbox; it goes on without it (install again to retry)");
   notify("The background job could not start in its sandbox and now runs without it. The extras keep working.");
+  return false;
 }
 
 // ---- something the sandbox blocked

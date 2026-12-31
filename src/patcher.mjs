@@ -152,6 +152,17 @@ export function integrityProblem(app) {
   return plistHash === headerHash(app.asar) ? null : "Info.plist's hash does not match app.asar";
 }
 
+// Is the app another one than the last apply left or gave up on?
+export function changedSinceApply(app) {
+  const { bundle, failedFor } = appStore(app.path).load();
+  try {
+    const now = bundleFacts(app);
+    return !sameBundle(bundle, now) && !sameBundle(failedFor?.bundle, now);
+  } catch {
+    return true; // half of it is there: it is being replaced
+  }
+}
+
 // Swaps staged files in: { asar?, infoPlist? } (paths next to the originals). The previous files are
 // kept as a hard link / copy until both renames succeeded and put back if one fails. If putting them
 // back fails too, they stay for repairInterruptedSwap and the error says so.
@@ -318,10 +329,10 @@ export async function apply(
     if (state.app !== app.path) store.save({ app: app.path }); // lets uninstall find apps patched with --app
 
     const before = bundleFacts(app);
-    // Fast path for the launch agent's regular check: nothing changed since the last apply.
+    // Fast path for the launch agent: nothing changed since the last apply.
     const unchanged = sameBundle(state.bundle, before);
     if (auto && unchanged && state.codeHash === build.codeHash && state.patched) return { status: "current" };
-    // The same failure again (same bundle, same code): not rebuilt or notified every two minutes.
+    // The same failure again (same bundle, same code): not rebuilt or notified on every run.
     // A T3 Code update, an extras update, or a manual apply tries again.
     if (
       auto &&

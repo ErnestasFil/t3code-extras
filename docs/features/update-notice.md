@@ -188,7 +188,8 @@ idle", "Gave up after trying for a day" or, after **Later**, when it asks again.
 
 How it behaves:
 
-- The background job checks every two minutes and restarts only when T3 Code is idle:
+- While a restart waits, the background job checks every two minutes. With nothing to restart it doesn't. It restarts
+  only when T3 Code is idle:
   - no agent run is live in T3 Code's own records (read only),
   - no command is running in one of its terminals,
   - and you aren't using it (no input for the time you chose, or another app in front).

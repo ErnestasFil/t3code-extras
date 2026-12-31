@@ -11,6 +11,7 @@
 - **From Terminal:** run the [install command](install.md) again.
 - **After T3 Code updates itself:** the extras are re-applied, usually within half a minute, and you get a
   notification to restart T3 Code. **Restart T3 Code** can do the restart for you once T3 Code is idle, or ask
-  first. See [Automatic restart](features/update-notice.md#automatic-restart).
+  first. See [Automatic restart](features/update-notice.md#automatic-restart). The background job that does this
+  starts when T3 Code changes, not all the time; see [How it works](how-it-works.md#how-it-works).
 
 [Back to README](../README.md)

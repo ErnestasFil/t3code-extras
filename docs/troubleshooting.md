@@ -12,6 +12,9 @@ reopened it while they were being re-applied), you get the notification "T3 Code
 to load it". Restart T3 Code, or set **Restart T3 Code** in Settings → T3 Code Extras → Updates to
 **Automatically** or **Ask first**. `status` says `running old code: restart it` until you do.
 
+If macOS missed the update, for example because the Mac slept, the extras come back at the next hourly check at the
+latest.
+
 If re-applying takes minutes (see the times in `~/.t3code-extras/apply.log`), the background job may still have
 an older low-priority setting: run the [install command](install.md) again, which rewrites and reloads it.
 
@@ -23,8 +26,8 @@ an older low-priority setting: run the [install command](install.md) again, whic
 The Updates tab shows what the background job is waiting for, e.g. "Restart pending since 14:57 — waiting until
 you're idle". It never restarts while a thread runs, a terminal command runs or you're using T3 Code, nor outside
 the time window you chose. After **Keep trying for** it gives up and sends a notification. With **Ask first**, a
-**Later** waits an hour and **Don't ask again** waits for the next update. Every decision is logged in
-`~/.t3code-extras/apply.log`.
+**Later** waits an hour and **Don't ask again** waits for the next update. While a
+restart waits, it is checked every two minutes. Every decision is logged in `~/.t3code-extras/apply.log`.
 
 </details>
 
@@ -99,6 +102,10 @@ ELECTRON_RUN_AS_NODE=1 \
 ```
 
 If T3 Code is in `~/Applications`, use `"$HOME/Applications/T3 Code (Nightly).app/…"` instead.
+
+The line `background job` says when the job starts: `when T3 Code or a setting changes, at login and once an hour`,
+and also `every two minutes` while something waits. Only `every two minutes (set up by an older version …)` means that
+the job is still the old one: run the [install command](install.md) again.
 
 The other commands run the same way, with their name in place of `status`:
 

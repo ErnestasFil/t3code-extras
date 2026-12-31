@@ -21,8 +21,13 @@
 - The job starts as soon as the app's files change and runs at normal priority, so the extras are back within
   about half a minute of an update. If T3 Code was open, or you reopened it while the extras were being
   re-applied, it still runs the code without them: the notification "T3 Code Extras is ready: restart T3 Code to
-  load it" says so. Between updates the job only checks every two minutes whether the app changed; that check
-  doesn't read the app's files and finishes at once.
+  load it" says so.
+- Between updates the job doesn't run, except:
+  - when you change the restart setting or **Install updates automatically**, or run a command that changes the app,
+  - at login and once an hour, in case macOS missed an update, e.g. while the Mac slept. That run only looks whether the app
+    changed and ends at once.
+  - every two minutes while something waits, almost always a [restart](features/update-notice.md#automatic-restart).
+    In between, a small shell waits. When the restart is done or given up, this stops.
 
 ## Safety
 
