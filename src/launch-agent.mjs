@@ -1,14 +1,20 @@
 // A per-user launch agent re-applies the patches after T3 Code updates itself. An update replaces
-// app.asar, which drops the patches; launchd starts `t3code-extras apply --auto` when the archive
-// changes (WatchPaths), at login (RunAtLoad), and every two minutes as a safety net, because
-// WatchPaths can miss a bundle that is swapped while the Mac is asleep or before login.
+// app.asar, which drops the patches. launchd starts `t3code-extras apply --auto`:
+//   - when the app or the settings change (WatchPaths; also when the whole bundle is replaced by a rename),
+//   - at login (RunAtLoad),
+//   - once an hour, because WatchPaths can miss a bundle that is swapped while the Mac is asleep or before login.
+//     StartCalendarInterval, not StartInterval: a time that passed while the Mac slept is made up for on wake.
+//   - while a run left something for later, such as a restart that has to wait: every two minutes (PathState on the
+//     file in look-again.mjs; the shell in sandbox.mjs spaces the runs).
+// launchd forgets a change that comes while the job runs, so a run checks that itself at its end (see apply in cli.mjs).
+// A start always comes at least ThrottleInterval after the last one, also for WatchPaths: so it stays short.
 //
 // It runs in a sandbox (see sandbox.mjs), unless that doesn't work on this Mac.
 //
 // It runs at normal priority (ProcessType Standard, no LowPriorityIO). As a Background job macOS
 // keeps it on the efficiency cores with throttled disk access, and the re-apply after an update took
 // minutes instead of seconds: long enough for the user to reopen T3 Code before the patch landed,
-// and get the unpatched app. The regular two-minute check stays cheap at any priority: it compares
+// and get the unpatched app. A run with nothing to do stays cheap at any priority: it compares
 // the bundle with the last apply, or with the last failed one, and exits without reading the
 // archive (see apply in patcher.mjs). A failure is tried again only after an update.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -17,7 +23,16 @@ import os from "node:os";
 import path from "node:path";
 import { homeDir } from "./state.mjs";
 import { sandboxProblem } from "./sandbox-check.mjs";
-import { SANDBOX_ENV, forgetFailures, launchCommand, markerFile, readFailure, sandboxProfile } from "./sandbox.mjs";
+import { isWaiting, lookAgainFile, setLookAgain } from "./look-again.mjs";
+import {
+  SANDBOX_ENV,
+  SANDBOX_EXEC,
+  forgetFailures,
+  launchCommand,
+  markerFile,
+  readFailure,
+  sandboxProfile,
+} from "./sandbox.mjs";
 import { t3StateDatabase } from "./restart.mjs";
 
 export const LABEL = "dev.t3code-extras.apply";
@@ -34,7 +49,7 @@ const string = (s) => `<string>${escapeXml(s)}</string>`;
 
 // `command` is what launchd starts: the program that runs the tool (node, or T3 Code's own Electron binary with
 // ELECTRON_RUN_AS_NODE=1, so no separate Node.js install is needed) in its sandbox (see sandbox.mjs).
-export function plistXml({ command, environment = {}, watchPaths, logFile, label = LABEL }) {
+export function plistXml({ command, environment = {}, watchPaths, againFile, logFile, label = LABEL, throttle = 30 }) {
   const variables = Object.entries(environment).map(([name, value]) => `<key>${escapeXml(name)}</key>${string(value)}`);
   const env = variables.length
     ? `\n  <key>EnvironmentVariables</key>\n  <dict>\n    ${variables.join("\n    ")}\n  </dict>`
@@ -53,8 +68,11 @@ export function plistXml({ command, environment = {}, watchPaths, logFile, label
     ${watchPaths.map(string).join("\n    ")}
   </array>
   <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>120</integer>
-  <key>ThrottleInterval</key><integer>30</integer>
+  <key>StartCalendarInterval</key>
+  <dict><key>Minute</key><integer>17</integer></dict>
+  <key>KeepAlive</key>
+  <dict><key>PathState</key><dict><key>${escapeXml(againFile)}</key><true/></dict></dict>
+  <key>ThrottleInterval</key><integer>${throttle}</integer>
   <key>ProcessType</key>${string("Standard")}
   <key>StandardOutPath</key>${string(logFile)}
   <key>StandardErrorPath</key>${string(logFile)}
@@ -103,36 +121,62 @@ export async function install({ script, tool, apps, appDirs }) {
   const { spec, command, environment } = describeJob({ script, tool, apps, appDirs });
   const unsandboxed = await sandboxProblem({ spec, command: [...command.slice(0, 2), "check-sandbox"], environment });
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const home = homeDir();
+  // The settings too: "Restart T3 Code" can be switched on while a restart is due.
+  const watchPaths = [...apps.flatMap((app) => [app.asar, app.infoPlist]), path.join(home, "config.json")];
   fs.writeFileSync(
     file,
     plistXml({
-      command: unsandboxed ? command : launchCommand(spec, markerFile(homeDir()), command),
+      // The app itself for the shell: when it is moved into place, only its own change time is new.
+      command: launchCommand({
+        spec: unsandboxed ? null : spec,
+        home,
+        watched: [...apps.map((app) => app.path), ...watchPaths],
+        command,
+      }),
       environment: unsandboxed ? { ...environment, [SANDBOX_ENV]: `off: ${unsandboxed}` } : environment,
-      watchPaths: apps.flatMap((app) => [app.asar, app.infoPlist]),
-      logFile: path.join(homeDir(), "apply.log"),
+      watchPaths,
+      againFile: lookAgainFile(home),
+      logFile: path.join(home, "apply.log"),
     }),
   );
   execFileSync("/usr/bin/plutil", ["-lint", "-s", file]);
   stop(); // a loaded job keeps its old settings until it is reloaded
-  forgetFailures(homeDir());
+  forgetFailures(home);
+  setLookAgain(home, null);
   execFileSync(launchctl(), ["bootstrap", domain(), file]);
   return { file, unsandboxed };
 }
 
-// For `status`: "sandboxed", or "not sandboxed (why)".
-export function sandboxStatus() {
-  let job;
+// The job's file, or null when it can't be read.
+function readJob() {
   try {
-    job = JSON.parse(
+    return JSON.parse(
       execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", plistPath()], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }),
     );
   } catch {
-    return "not sandboxed (its file can't be read: run install)";
+    return null;
   }
-  if (job.ProgramArguments?.[0] !== "/bin/sh") {
+}
+
+// For `status`: when the job starts.
+export function scheduleStatus() {
+  const job = readJob();
+  if (!job) return "unknown (its file can't be read: run install)";
+  if (job.StartInterval) return "every two minutes (set up by an older version: run install)";
+  return `when T3 Code or a setting changes, at login and once an hour${
+    isWaiting(homeDir()) ? "; now every two minutes, because something waits (see apply.log)" : ""
+  }`;
+}
+
+// For `status`: "sandboxed", or "not sandboxed (why)".
+export function sandboxStatus() {
+  const job = readJob();
+  if (!job) return "not sandboxed (its file can't be read: run install)";
+  if (!job.ProgramArguments?.includes(SANDBOX_EXEC)) {
     const why = job.EnvironmentVariables?.[SANDBOX_ENV]?.replace(/^off: /, "");
     return `not sandboxed (${why ?? "set up by an older version: run install"})`;
   }
@@ -145,6 +189,7 @@ export function sandboxStatus() {
 export function uninstall() {
   stop();
   fs.rmSync(plistPath(), { force: true });
+  setLookAgain(homeDir(), null);
 }
 
 // Loads the job again from its file, after `stop`.

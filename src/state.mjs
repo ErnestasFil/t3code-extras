@@ -2,6 +2,7 @@
 //   ~/.t3code-extras/                    (T3CODE_EXTRAS_HOME overrides it, used by tests)
 //     t3code-extras.mjs                  the installed tool, run by the launch agent
 //     apply.log                          launch agent output
+//     apps/look-again                    there while something waits (see look-again.mjs)
 //     apps/<app-id>/state.json           what was applied to that app, last error, ...
 //     apps/<app-id>/backups/             original app.asar (and Info.plist) per app version
 import crypto from "node:crypto";
@@ -138,8 +139,9 @@ function isRunning(pid) {
 export function knownApps() {
   const appsDir = path.join(homeDir(), "apps");
   if (!fs.existsSync(appsDir)) return [];
-  return fs.readdirSync(appsDir).map((id) => {
-    const dir = path.join(appsDir, id);
+  const folders = fs.readdirSync(appsDir, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  return folders.map(({ name }) => {
+    const dir = path.join(appsDir, name);
     try {
       const appPath = JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")).app;
       return { dir, appPath: typeof appPath === "string" ? appPath : null };

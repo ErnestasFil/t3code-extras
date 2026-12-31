@@ -1875,14 +1875,14 @@ export function createSettingsClient(
                     : `waiting: ${waiting}`
                   : values.restartMode === "ask"
                     ? "it asks within two minutes"
-                    : "checked every two minutes";
+                    : "checked within two minutes";
     return Number.isFinite(state.pendingSince)
       ? `Restart pending since ${timeOf(state.pendingSince, now)} — ${why}.`
       : `Restart needed — ${why}.`;
   }
 
   const RESTART_DESCRIPTIONS = {
-    auto: "Quits and reopens T3 Code after the extras are re-applied or updated, once no thread or terminal command is running and you've been away for the time below. Checked every two minutes.",
+    auto: "Quits and reopens T3 Code after the extras are re-applied or updated, once no thread or terminal command is running and you've been away for the time below. While a restart waits, this is checked every two minutes.",
     ask: "After the extras are re-applied or updated, a dialog asks: Restart now, Later (asked again in an hour) or Don't ask again. Only while no thread or terminal command is running.",
     never: "T3 Code is never restarted for you; a notification says when a restart is needed to load the extras.",
   };

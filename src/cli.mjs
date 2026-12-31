@@ -6,8 +6,9 @@ import { fileURLToPath } from "node:url";
 import { build } from "./build-info.mjs";
 import { features } from "./features/index.mjs";
 import * as launchAgent from "./launch-agent.mjs";
+import { nextLook, setLookAgain } from "./look-again.mjs";
 import * as macos from "./macos.mjs";
-import { apply, buildFeatures, inspect, integrityProblem, prebuild, revert } from "./patcher.mjs";
+import { apply, buildFeatures, changedSinceApply, inspect, integrityProblem, prebuild, revert } from "./patcher.mjs";
 import { afterApply, readToolConfig, restartOptions } from "./restart.mjs";
 import { insideReport } from "./sandbox-check.mjs";
 import { plainMessage, startedByLaunchd } from "./sandbox.mjs";
@@ -137,13 +138,15 @@ export function appliedNotice({ running, updated, skipped = [], built = [], vers
   return null;
 }
 
-function applyAll(apps, { auto, respectPause = auto, prebuilt = new Map() }) {
+// `outcomes`: gets { status, restart } per app path; an app whose apply threw is not in it.
+function applyAll(apps, { auto, respectPause = auto, prebuilt = new Map(), outcomes = new Map() }) {
   // The launch agent logs to a file: lines get a time, and it stays quiet when nothing changed.
   const log = (line) => console.log(auto ? `[${timestamp()}] ${line}` : line);
   return forEachApp(
     apps,
     async (app) => {
       const result = await apply(app, features, { auto, respectPause, prebuilt: prebuilt.get(app.path), log });
+      if (result.status.startsWith("failed")) outcomes.set(app.path, { status: result.status });
       // Already reported for this T3 Code build and this version of the extras: stays quiet.
       if (result.status === "failed-before") return false;
       if (result.status === "failed") {
@@ -155,6 +158,7 @@ function applyAll(apps, { auto, respectPause = auto, prebuilt = new Map() }) {
       // The launch agent restarts T3 Code, or asks to, as chosen in Settings (see restart.mjs).
       const config = auto ? readToolConfig() : null;
       const restart = auto ? await afterApply(app, result, { log, config }) : "none";
+      outcomes.set(app.path, { status: result.status, restart });
       if (result.status === "applied") {
         const ids = (list) => list.map((entry) => entry.feature.id).join(", ");
         const missing = result.skipped.length ? `; NOT applied: ${ids(result.skipped)} (skipped, see above)` : "";
@@ -333,13 +337,27 @@ const commands = {
     return 0;
   },
 
-  apply(options) {
-    if (options.auto)
-      startedByLaunchd(homeDir(), {
-        log: (line) => console.log(`[${timestamp()}] ${line}`),
-        notify: (text) => macos.notify("T3 Code Extras", text),
-      });
-    return applyAll(selectApps(options), options);
+  async apply(options) {
+    if (!options.auto) return applyAll(selectApps(options), options);
+    const trySandbox = startedByLaunchd(homeDir(), {
+      log: (line) => console.log(`[${timestamp()}] ${line}`),
+      notify: (text) => macos.notify("T3 Code Extras", text),
+    });
+    const apps = selectApps(options);
+    const outcomes = new Map();
+    const code = await applyAll(apps, { ...options, outcomes });
+    const looks = apps.map((app) =>
+      nextLook({ status: "error", ...outcomes.get(app.path), changed: changedSinceApply(app) }),
+    );
+    // An app that was just being moved into place when this run started.
+    const appeared = !options.app && macos.findApps().some((app) => !apps.some((seen) => seen.path === app.path));
+    if (trySandbox || appeared) looks.push("soon");
+    // Last: until here the file says that this run is going on. A run that dies leaves it like that.
+    setLookAgain(
+      homeDir(),
+      ["soon", "later"].find((when) => looks.includes(when)),
+    );
+    return code;
   },
 
   // Not in the usage: install runs this in the background job's sandbox (see sandbox-check.mjs).
@@ -426,6 +444,7 @@ const commands = {
       },
       console.error,
     );
+    if (agentLoaded) console.log(`background job ${launchAgent.scheduleStatus()}`);
     console.log(`version        ${build.codeHash}`);
     return code;
   },

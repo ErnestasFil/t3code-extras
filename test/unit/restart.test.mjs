@@ -35,6 +35,7 @@ import {
 import { createReviewRules } from "../../src/features/review-reminders/rules.js";
 
 const rulesDefaultHours = createReviewRules().DEFAULT_HOURS;
+import { nextLook } from "../../src/look-again.mjs";
 import { appStore } from "../../src/state.mjs";
 import { isolate } from "../helpers/isolate.mjs";
 import { createToolConfig } from "../../src/tool-config.js";
@@ -851,6 +852,34 @@ test("after apply: paused auto-apply is read inside the lock", async () => {
   const store = appStore(path.join(dir, "paused.app"));
   store.save({ disabled: true });
   assert.equal((await run({ status: "current" }, { store })).action, "none");
+});
+
+test("after apply: a restart that waits is looked at again; however it ends, the frequent runs stop", async () => {
+  const look = async (options, result = { status: "current" }) => {
+    const store = appStore(fs.mkdtempSync(path.join(dir, "look-")));
+    store.save({ restartPendingSince: NOW - 1000, restartWindowSince: NOW - 1000, ...options.state });
+    const { action } = await run(result, { ...options, store });
+    return nextLook({ status: result.status, restart: action });
+  };
+  const ask = { config: { restartMode: "ask" } };
+  for (const [name, options] of Object.entries({
+    busy: { busy: "threads are running" },
+    "outside its window": { outside: "it waits for 18:00–08:00" },
+    "asked: Later": { ...ask, answer: ASK_BUTTONS.later },
+    "before the hour is over": { ...ask, state: { restartAskAgainAt: NOW + 1000 } },
+  }))
+    assert.equal(await look(options), "later", name);
+  for (const [name, options, result] of [
+    ["restarted", {}],
+    ["did not come back", { problem: NOT_REOPENED }],
+    ["gave up", { busy: "threads are running", state: { restartWindowSince: NOW - WAIT_FOR_IDLE_MS } }],
+    ["asked: Restart now", { ...ask, answer: ASK_BUTTONS.now }],
+    ["asked: Don't ask again", { ...ask, answer: ASK_BUTTONS.never }],
+    ["set to Never", { config: { restartMode: "never" }, busy: "threads are running" }],
+    ["T3 Code was quit", { table: [], busy: "threads are running" }],
+    ["reverted", { busy: "threads are running", state: { disabled: true } }, { status: "disabled" }],
+  ])
+    assert.equal(await look(options, result), null, name);
 });
 
 test("after apply: a T3 Code that quit but did not come back is logged, and the user is asked to open it", async () => {

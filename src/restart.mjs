@@ -3,10 +3,10 @@
 //   auto   by itself, once idle, optionally only within a time window, giving up after a while
 //   ask    a macOS dialog asks first: Restart now / Later (asked again in an hour) / Don't ask again
 //   never  nothing here; the user is told a restart is needed (src/cli.mjs)
-// The launch agent calls `afterApply` after every `apply --auto`, and runs every two minutes, so a
-// restart that has to wait is simply looked at again on the next run; nothing stays running in
-// between. (The page in T3 Code can't ask: after a T3 Code update, the running T3 Code is the new,
-// not yet patched one.)
+// The launch agent calls `afterApply` after every `apply --auto`. A restart that has to wait ("wait",
+// "later") is looked at again on the next run: as long as one waits, the job runs every two minutes (see
+// look-again.mjs), otherwise only when something happens. (The page in T3 Code can't ask: after a T3 Code
+// update, the running T3 Code is the new, not yet patched one.)
 //
 // When T3 Code needs a restart: its main process started before app.asar last changed, so it still
 // runs the old code. That covers a re-apply after a T3 Code update and an install from the update
@@ -148,8 +148,8 @@ export function windowReason(
 export const t3StateDatabase = (env = process.env) =>
   path.join(env.T3CODE_HOME || path.join(os.homedir(), ".t3"), "userdata", "statev2.sqlite");
 
-// Node prints "SQLite is an experimental feature" when node:sqlite loads; the launch agent runs
-// every two minutes, so that warning alone would fill its log. Only that warning is dropped.
+// Node prints "SQLite is an experimental feature" when node:sqlite loads; while a restart waits,
+// that warning alone would fill the launch agent's log. Only that warning is dropped.
 async function quietly(load) {
   const emit = process.emitWarning;
   process.emitWarning = (warning, ...rest) =>
@@ -610,7 +610,7 @@ export async function afterApply(app, result, deps = {}) {
       const state = store.load();
       if (!main || main.pid !== asking.pid || archiveChangedAt() !== asking.changedAt || state.disabled === true) {
         log(`${app.name}: not restarted: it changed while you were asked`);
-        return "none";
+        return "wait"; // the next run finds out whether the new one needs a restart
       }
       const reason = await busy(main, processes, { ...rules, ask: true, awayMs: Infinity });
       if (reason !== null) {
