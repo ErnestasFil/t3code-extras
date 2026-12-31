@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -280,30 +279,6 @@ for (const [name, make, needs] of [
     assert.equal(didRun(), false);
   });
 
-test("git fetch still uses the SSH command, the credential helper and insteadOf a project needs", async () => {
-  const { root } = makeRepository(folder() + "/git");
-  const remote = git(root, "config", "remote.origin.url");
-  git(root, "config", "remote.origin.url", "shop:repo");
-  set(root, [`url.${remote}.insteadOf`, "shop:repo"]);
-  assert.equal((await newBranch().refresh({ root })).refreshed, true, "insteadOf");
-  git(root, "config", "remote.origin.url", "ssh://git@example.invalid/acme/shop.git");
-  set(root, ["core.sshCommand", program]);
-  await newBranch().refresh({ root });
-  assert.equal(didRun(), true, "core.sshCommand");
-  const server = http.createServer((_, response) => {
-    response.writeHead(401, { "www-authenticate": 'Basic realm="made up"' }).end();
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  try {
-    git(root, "config", "remote.origin.url", `http://127.0.0.1:${server.address().port}/shop.git`);
-    set(root, ["credential.helper", program]);
-    await newBranch().refresh({ root });
-    assert.equal(didRun(), true, "credential.helper");
-  } finally {
-    server.close();
-  }
-});
-
 test("reading a worky.json for Reviews never contacts the remote, also in a partial clone", async () => {
   const at = folder();
   const { root: full, other, remote } = makeRepository(path.join(at, "git"), { worky: '{"reviewTimeHours":8}' });
@@ -407,4 +382,79 @@ test("core.worktree doesn't move the main checkout that New branch sees", async 
     assert.deepEqual([found.worktree, found.isMain], [project.root, true]);
     assert.equal((await newBranch().check({ root, branch: "SHOP-1" })).worktree, project.tree);
   }
+});
+
+// ---------------------------------------------------------------- a .git borrowed from another repository
+for (const [name, borrow] of [
+  ["a file that leads to it", (at, other) => fs.writeFileSync(`${at}/.git`, `gitdir: ${other.root}/.git\n`)],
+  ["a file that leads to its worktree", (at, other) => fs.writeFileSync(`${at}/.git`, `gitdir: ${other.entry}\n`)],
+  ["a link to it", (at, other) => fs.symlinkSync(`${other.root}/.git`, `${at}/.git`)],
+  [
+    "a folder with a commondir file",
+    (at, other) => {
+      fs.mkdirSync(`${at}/.git`);
+      fs.writeFileSync(`${at}/.git/HEAD`, "ref: refs/heads/SHOP-5\n");
+      fs.writeFileSync(`${at}/.git/commondir`, `${other.root}/.git\n`);
+    },
+  ],
+  [
+    "a folder of its own with a commondir file, made to look like a worktree and a submodule",
+    (at, other) => {
+      git(other.root, "config", "extensions.worktreeConfig", "true");
+      fs.mkdirSync(`${at}/worktrees/own`, { recursive: true });
+      fs.writeFileSync(`${at}/.git`, "gitdir: worktrees/own\n");
+      fs.writeFileSync(`${at}/worktrees/own/HEAD`, "ref: refs/heads/SHOP-5\n");
+      fs.writeFileSync(`${at}/worktrees/own/commondir`, `${other.root}/.git\n`);
+      fs.writeFileSync(`${at}/worktrees/own/gitdir`, `${at}/.git\n`);
+      fs.writeFileSync(`${at}/worktrees/own/config.worktree`, `[core]\n\tworktree = ${at}\n`);
+    },
+  ],
+])
+  test(`a project whose .git is ${name} doesn't get the other repository's worktrees`, async () => {
+    const { other } = twoProjects();
+    const at = folder();
+    borrow(at, other);
+    await notOffered(at, other.tree);
+    // Also not inside that repository's folder, as with a repository of the whole home folder.
+    const inside = path.join(other.root, "unpacked");
+    fs.mkdirSync(inside);
+    borrow(inside, other);
+    await notOffered(inside, other.tree);
+    assert.equal((await newBranch().check({ root: other.root, branch: "SHOP-1" })).worktree, other.tree);
+  });
+
+test("a submodule's own worktrees are used", async () => {
+  const { root, remote, at } = makeRepository(folder() + "/žalias repo");
+  git(root, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", remote, "libs/a b");
+  const sub = path.join(root, "libs/a b");
+  assert.ok(fs.statSync(path.join(sub, ".git")).isFile());
+  const [one, two] = [path.join(at, "one"), path.join(at, "two")];
+  git(sub, "worktree", "add", "-q", "-b", "SHOP-1", one);
+  git(sub, "worktree", "add", "-q", "-b", "SHOP-2", two);
+  const used = async () => {
+    for (const project of [sub, two]) {
+      const found = await newBranch().prepare({ root: project, branch: "SHOP-1", base: "main" });
+      assert.deepEqual([found.worktree, found.isMain], [one, false], project);
+    }
+  };
+  await used();
+  // Then core.worktree is in config.worktree.
+  git(sub, "config", "extensions.worktreeConfig", "true");
+  git(sub, "config", "--worktree", "core.worktree", git(sub, "config", "core.worktree"));
+  git(sub, "config", "--local", "--unset", "core.worktree");
+  await used();
+});
+
+test("a separate git folder: an existing worktree isn't reused, a new branch works", async () => {
+  const { root, at } = makeRepository(folder() + "/git");
+  git(root, "init", "-q", "--separate-git-dir", path.join(at, "separate"));
+  const tree = path.join(at, "tree");
+  git(root, "worktree", "add", "-q", "-b", "SHOP-1", tree);
+  await notOffered(root, tree);
+  const found = await newBranch().prepare({ root, branch: "SHOP-2", base: "main" });
+  assert.deepEqual([found.state, found.baseRef], ["new", "origin/main"]);
+  git(root, "branch", "SHOP-3");
+  assert.equal((await newBranch().prepare({ root, branch: "SHOP-3", base: "main" })).state, "local");
+  // From the linked worktree the way back is there.
+  assert.equal((await newBranch().check({ root: tree, branch: "SHOP-1" })).worktree, tree);
 });

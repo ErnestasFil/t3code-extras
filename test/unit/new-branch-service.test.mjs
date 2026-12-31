@@ -20,7 +20,7 @@ before(() => {
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 let count = 0;
-const repository = (options) => makeRepository(path.join(dir, `r${++count}`), options);
+const repository = (options) => makeRepository(path.join(dir, `r ž${++count}`), options);
 const push = (other, branch, name) => {
   git(other, "switch", "-q", "-C", branch);
   const sha = commit(other, name);
@@ -213,7 +213,7 @@ test("what reaches git is checked, and git never writes a branch, a worktree or 
     "remote",
     "for-each-ref",
     "symbolic-ref",
-    "show",
+    "cat-file",
     "worktree",
     "fetch",
     "config",

@@ -228,7 +228,7 @@ export function createNewBranchClient(getPage, parts, config) {
     touched: false,
     info: null, // { key, remote, bases, base } | { key, error }
     found: null, // the last check: { key, branch, state, worktree, isMain, conflict, missing }
-    offline: null, // why the branches could not be fetched
+    offline: null, // why the branches weren't refreshed
     busy: false,
     made: false, // closed by Create: the focus is the thread's
     error: null,
@@ -268,10 +268,13 @@ export function createNewBranchClient(getPage, parts, config) {
     const root = rootOf(entryOf(key)?.project);
     if (!ui.info?.remote || ui.key !== key || Date.now() - (refreshed.get(root) ?? 0) < timing.refreshMs) return;
     refreshed.set(root, Date.now());
-    const { refreshed: ok, problem } = await ask("refresh", { root }).catch(() => ({ refreshed: false }));
+    const { refreshed: ok, problem, program } = await ask("refresh", { root }).catch(() => ({ refreshed: false }));
     if (!ok) refreshed.delete(root);
     if (ui.key !== key || !ui.open || ui.busy) return;
-    setUi({ offline: ok ? null : (problem ?? null) });
+    const why = program
+      ? "Branches weren't refreshed: this project's git settings name a program. Create still fetches."
+      : problem && `${problem}. The branches may be out of date`;
+    setUi({ offline: ok ? null : (why ?? null) });
     if (!ok) return;
     await readInfo(key);
     checkSoon(0);
@@ -1049,7 +1052,7 @@ export function createNewBranchClient(getPage, parts, config) {
                 },
                 "two",
               ),
-              hint(ui.offline ? `${ui.offline}. The branches may be out of date` : null, false),
+              hint(ui.offline, false),
               hint(ui.error, true, { "data-t3code-extras-new-branch-error": "" }),
             ],
           },

@@ -55,12 +55,14 @@
 - **Project folders aren't trusted.** Of a project's files, Review reminders and New branch read only plain files, up to
   a size, and no `worky.json` that is a link out of the project. **Open file** opens `worky.json` only if it is a plain
   file, not a link or a folder. New branch works in a worktree the project lists only if that folder's own `.git` leads
-  back to the project's repository.
+  back to the project's repository, and that repository is really the project's: it is the project's own `.git` folder, or
+  it names the project's folder itself, as for a linked worktree or a submodule.
 - Review reminders runs git in a project only to read what is there, and git can't contact a remote then. The
-  `git fetch` of New branch runs no hooks, no `ext::` remotes and no tidying up. It does use what a project's git settings
-  say about reaching the remote, such as an SSH command or a credential helper, because fetching can need them. Such
-  settings can name a program, so use New branch only in projects you trust. A `git clone` never brings them along; a
-  copied or unpacked folder can.
+  `git fetch` of New branch runs no hooks, no `ext::` remotes and no tidying up.
+- A project's git settings can name a program for reaching the remote, such as an SSH command or a credential helper.
+  When New branch's dialog opens, it doesn't fetch if they do; programs in your own git settings are used. When you press
+  **Create**, the project's are used too, because people set an SSH key per project. So press it only in projects you
+  trust. A `git clone` never brings such settings along; a copied or unpacked folder can.
 
 ### What the background job may do
 
@@ -108,6 +110,7 @@ Nothing about you leaves your Mac. No telemetry, no accounts. The only network r
   projects that are switched on in the extras settings. With none, or with the feature off, `gh` is never run. See
   [How often GitHub is asked](features/review-reminders.md#how-often-github-is-asked).
 - **New branch** runs `git fetch` on the chosen project's own remote with your git login: when its dialog opens, at most
-  once a minute per project, and when you press Create. Without using the button there is no request.
+  once a minute per project and not if the project's own git settings name a program for it, and when you press Create.
+  Without using the button there is no request.
 
 [Back to README](../README.md)
