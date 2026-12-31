@@ -54,7 +54,8 @@
   folder first, answers only T3 Code's own pages, and never makes, moves, deletes or pushes a branch.
 - **Project folders aren't trusted.** Of a project's files, Review reminders and New branch read only plain files, up to
   a size, and no `worky.json` that is a link out of the project. **Open file** opens `worky.json` only if it is a plain
-  file, not a link or a folder.
+  file, not a link or a folder. New branch works in a worktree the project lists only if that folder's own `.git` leads
+  back to the project's repository.
 - Review reminders runs git in a project only to read what is there, and git can't contact a remote then. The
   `git fetch` of New branch runs no hooks, no `ext::` remotes and no tidying up. It does use what a project's git settings
   say about reaching the remote, such as an SSH command or a credential helper, because fetching can need them. Such

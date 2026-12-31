@@ -327,6 +327,8 @@ export function createNewBranchClient(getPage, parts, config) {
     if (problem && ui.text) return { text: problem, error: true };
     const found = foundNow();
     if (found?.missing) return { text: `Its worktree folder is gone: ${found.missing}`, error: true };
+    if (found?.foreign)
+      return { text: `The worktree listed for it isn't part of this project: ${found.foreign}`, error: true };
     if (found?.conflict)
       return { text: `The branch ${found.conflict} exists, so git can't make this one`, error: true };
     if (found && found.state !== "new") {
