@@ -327,3 +327,84 @@ test("reading a worky.json for Reviews never contacts the remote, also in a part
   assert.equal((await service.internals.projectWorky(full)).config.reviewTimeHours, 8);
   assert.ok(other);
 });
+
+// Two projects, the second one the user's: each with a worktree. The tests make up the first one's list.
+function twoProjects() {
+  const [project, other] = ["shop", "other"].map((name) => {
+    const { root, at } = makeRepository(path.join(folder(), name));
+    const tree = path.join(at, "tree");
+    git(root, "worktree", "add", "-q", "-b", "SHOP-1", tree);
+    return { root, tree, entry: path.join(root, ".git/worktrees/tree") };
+  });
+  return { project, other };
+}
+const listed = (root) => git(root, "worktree", "list", "--porcelain");
+async function notOffered(root, tree) {
+  assert.ok(listed(root).includes(`worktree ${tree}\n`), "git itself lists it");
+  const it = newBranch();
+  const found = await it.check({ root, branch: "SHOP-1" });
+  assert.deepEqual([found.worktree, found.foreign, found.isMain], [null, tree, false]);
+  await assert.rejects(it.prepare({ root, branch: "SHOP-1", base: "main" }), (error) => {
+    assert.equal(error.code, "worktree");
+    assert.equal(error.message, `The worktree listed for SHOP-1 isn't part of this project: ${tree}`);
+    return true;
+  });
+}
+
+for (const [name, target] of [
+  ["another project's checkout", ({ other }) => other.root],
+  ["another project's worktree", ({ other }) => other.tree],
+  ["a folder without git", () => folder()],
+  [
+    "a folder whose .git is a link to a file that leads here",
+    ({ project }) => {
+      const at = folder();
+      fs.symlinkSync(path.join(project.tree, ".git"), path.join(at, ".git"));
+      return at;
+    },
+  ],
+  [
+    "a folder whose .git is too large",
+    ({ project }) => {
+      const at = folder();
+      fs.writeFileSync(path.join(at, ".git"), `gitdir: ${project.entry}${"\n".repeat(64 * 1024)}`);
+      return at;
+    },
+  ],
+  [
+    "a folder that leads to the repository, not to its worktrees",
+    ({ project }) => {
+      const at = folder();
+      fs.writeFileSync(path.join(at, ".git"), `gitdir: ${project.root}/.git\n`);
+      return at;
+    },
+  ],
+])
+  test(`a made-up worktree in New branch is never opened: ${name}`, async () => {
+    const projects = twoProjects();
+    const tree = target(projects);
+    fs.writeFileSync(path.join(projects.project.entry, "gitdir"), `${tree}/.git\n`);
+    await notOffered(projects.project.root, tree);
+  });
+
+for (const [name, link] of [
+  ["the worktrees folder", (entry) => path.dirname(entry)],
+  ["one entry", (entry) => entry],
+])
+  test(`a link to another project's git files doesn't make its worktree this project's: ${name}`, async () => {
+    const { project, other } = twoProjects();
+    fs.rmSync(link(project.entry), { recursive: true });
+    fs.symlinkSync(link(other.entry), link(project.entry));
+    await notOffered(project.root, other.tree);
+  });
+
+test("core.worktree doesn't move the main checkout that New branch sees", async () => {
+  const { project, other } = twoProjects();
+  git(project.root, "config", "core.worktree", other.root);
+  assert.equal(git(project.root, "rev-parse", "--show-toplevel"), other.root, "git itself works there");
+  for (const root of [project.root, project.tree]) {
+    const found = await newBranch().check({ root, branch: "main" });
+    assert.deepEqual([found.worktree, found.isMain], [project.root, true]);
+    assert.equal((await newBranch().check({ root, branch: "SHOP-1" })).worktree, project.tree);
+  }
+});

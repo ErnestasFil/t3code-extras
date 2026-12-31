@@ -549,6 +549,28 @@ test(
 );
 
 test(
+  "a listed worktree that isn't this project's: the dialog names it, and no thread is made",
+  on(
+    {
+      answers: {
+        ...both(local("SHOP-7", { foreign: "/code/notes" })),
+        prepare: () => ({ error: { code: "worktree", message: "Not part of this project" } }),
+      },
+    },
+    async ({ it, t3, open }) => {
+      await open("SHOP-7", "implement");
+      assert.deepEqual(it.nameNote(), {
+        text: "The worktree listed for it isn't part of this project: /code/notes",
+        error: true,
+      });
+      await it.create();
+      assert.deepEqual([t3.launched.length, t3.worktrees.length], [0, 0]);
+      assert.equal(it.getUi().error, "Not part of this project");
+    },
+  ),
+);
+
+test(
   "a branch open in the project's folder: a thread there",
   on(
     {

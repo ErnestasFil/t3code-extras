@@ -124,6 +124,47 @@ test("a branch with a worktree, in the project's folder, and with a folder that 
   assert.match(git(root, "worktree", "list"), /tree/, "it is not pruned by us");
 });
 
+for (const [name, make] of [
+  ["spaces, quotes and other letters", (root, at) => ["worktree", "add", "-q", "-b", "SHOP-3", `${at}/ą ž "日本" \\n`]],
+  ["locked", (root, at) => ["worktree", "add", "-q", "--lock", "--reason", "a\n\nb", "-b", "SHOP-3", `${at}/tree`]],
+  [
+    "moved",
+    (root, at) => {
+      git(root, "worktree", "add", "-q", "-b", "SHOP-3", `${at}/tree`);
+      return ["worktree", "move", `${at}/tree`, `${at}/moved`];
+    },
+  ],
+  [
+    "a path with a link in it",
+    (root, at) => {
+      fs.mkdirSync(`${at}/real`);
+      fs.symlinkSync(`${at}/real`, `${at}/link`);
+      return ["worktree", "add", "-q", "-b", "SHOP-3", `${at}/link/tree`];
+    },
+  ],
+  [
+    "relative paths",
+    (root, at) => ["-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "SHOP-3", `${at}/tree`],
+  ],
+])
+  test(`a real worktree is used: ${name}`, async (t) => {
+    const { root, at } = repository();
+    git(root, ...make(root, at));
+    git(root, "worktree", "add", "-q", "-b", "SHOP-4", `${at}/project`);
+    // The project itself: the main checkout, one of its folders, a linked worktree, and through a link.
+    fs.mkdirSync(`${root}/packages`);
+    fs.symlinkSync(root, `${at}/shortcut`);
+    for (const project of [root, `${root}/packages`, `${at}/project`, `${at}/shortcut`]) {
+      const found = await it.prepare({ root: project, branch: "SHOP-3", base: "main" });
+      assert.ok(found.worktree, project);
+      assert.equal(found.isMain, false);
+      assert.equal(git(found.worktree, "branch", "--show-current"), "SHOP-3");
+      if (name !== "relative paths") continue;
+      if (!/^gitdir: \.\./.test(fs.readFileSync(`${found.worktree}/.git`, "utf8")))
+        return t.skip("this git has no relative worktrees");
+    }
+  });
+
 test("names git can't have next to each other", async () => {
   const { root } = repository();
   git(root, "branch", "shop/a");

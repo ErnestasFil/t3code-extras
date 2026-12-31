@@ -28,6 +28,7 @@ export function createNewBranchService(require, config, host, createRules, creat
   const LOCAL_MS = 15 * 1000;
   const FETCH_MS = 2 * 60 * 1000;
   const WORKY_MAX = 1024 * 1024;
+  const GIT_FILE_MAX = 64 * 1024; // a worktree's .git: one path
   const GIT_FOLDERS = ["/usr/bin", "/opt/homebrew/bin", "/usr/local/bin"];
 
   const isRoot = (p) => typeof p === "string" && p.length > 1 && p.length < 4096 && path.isAbsolute(p);
@@ -155,6 +156,25 @@ export function createNewBranchService(require, config, host, createRules, creat
       });
   }
 
+  // Is a linked worktree's folder really one of this repository? The list comes from files in the project,
+  // which may come from anyone and can name any folder. The folder's own .git can't: it must lead back to
+  // <common git folder>/worktrees/<id>. That path is put together here, so a link on the way doesn't count.
+  // Only read, as git obeys the settings of a folder it runs in.
+  async function pointsBack(root, folder) {
+    const { ok, out } = await git(root, ["rev-parse", "--git-common-dir"]);
+    if (!ok) return false;
+    try {
+      const common = fs.realpathSync.native(path.resolve(root, out.replace(/\n$/, "")));
+      const file = path.join(folder, ".git");
+      if (!plainFiles.isPlain(file)) return false;
+      const to = /^gitdir: ([^]+?)[\r\n]*$/.exec(plainFiles.read(file, { max: GIT_FILE_MAX }))?.[1];
+      if (!to) return false;
+      return path.dirname(fs.realpathSync.native(path.resolve(folder, to))) === path.join(common, "worktrees");
+    } catch {
+      return false; // not there, or can't be read
+    }
+  }
+
   // ---------------------------------------------------------------- the default base
   const baseIn = (text, remote) => {
     try {
@@ -204,11 +224,14 @@ export function createNewBranchService(require, config, host, createRules, creat
     return name;
   }
 
-  // { state: "new" | "local" | "remote", worktree, isMain, conflict }: what is there for `branch`.
+  // { state: "new" | "local" | "remote", worktree, isMain, missing, foreign, conflict }: what is there for
+  // `branch`. missing, foreign: the folder listed for it when it's gone, or no worktree of this repository.
   async function look(root, branch, remote) {
     const local = await branches(root, "refs/heads");
     const at = (await worktrees(root)).map((tree, i) => ({ ...tree, isMain: i === 0 }));
     const tree = at.find((t) => t.branch === branch) ?? null;
+    // Git takes the main checkout's folder from where the repository is, whatever core.worktree says.
+    const foreign = Boolean(tree && !tree.gone && !tree.isMain && !(await pointsBack(root, tree.path)));
     const state = local.includes(branch)
       ? "local"
       : remote && (await hasRef(root, `refs/remotes/${remote}/${branch}`))
@@ -218,9 +241,10 @@ export function createNewBranchService(require, config, host, createRules, creat
       branch,
       state,
       remote,
-      worktree: tree && !tree.gone ? tree.path : null,
+      worktree: tree && !tree.gone && !foreign ? tree.path : null,
       isMain: Boolean(tree?.isMain),
       missing: tree?.gone ? tree.path : null,
+      foreign: foreign ? tree.path : null,
       conflict: state === "local" ? null : rules.conflictOf(branch, local),
     };
   }
@@ -280,6 +304,8 @@ export function createNewBranchService(require, config, host, createRules, creat
         "worktree",
         `The worktree of ${branch} is gone from ${found.missing}. Run "git worktree prune" first`,
       );
+    if (found.foreign)
+      throw new Told("worktree", `The worktree listed for ${branch} isn't part of this project: ${found.foreign}`);
     if (found.state === "local") return found;
     if (found.conflict)
       throw new Told("conflict", `The branch ${found.conflict} exists, so git can't make ${branch} next to it`);
