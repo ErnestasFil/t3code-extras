@@ -21,9 +21,14 @@ export function setLookAgain(home, when) {
   fs.writeFileSync(file, `${when}\n`);
 }
 
-// Does something wait right now? (For `status`.)
-export const isWaiting = (home) =>
-  fs.existsSync(lookAgainFile(home)) && fs.readFileSync(lookAgainFile(home), "utf8") !== "started\n";
+// Does something wait right now? (For `status`.) The job's shell can remove the file at any moment.
+export function isWaiting(home) {
+  try {
+    return fs.readFileSync(lookAgainFile(home), "utf8") !== "started\n";
+  } catch {
+    return false;
+  }
+}
 
 // When the job has to look at an app again. `status`: apply's, or "error" when it threw (another run holds the
 // lock, the archive kept changing, half of the app was there, …). `restart`: what afterApply did. `changed`: the

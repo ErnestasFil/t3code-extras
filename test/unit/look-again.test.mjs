@@ -76,6 +76,7 @@ test("a run that finds nothing to do leaves nothing, and removes what an earlier
     const result = start(command);
     assert.equal(result.stderr, "");
     assert.equal(waiting(), null, `before: ${before}`);
+    assert.equal(isWaiting(home), false, "a missing file: nothing waits");
   }
 });
 
