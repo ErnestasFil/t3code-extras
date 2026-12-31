@@ -38,10 +38,17 @@ import { createReviewService } from "../../src/features/review-reminders/service
 import { createReviewSettings } from "../../src/features/review-reminders/settings-store.js";
 import { createReviewViews } from "../../src/features/review-reminders/views.js";
 import { createProviderChoices } from "../../src/features/settings/provider-choices.js";
+import { createPlainFiles } from "../../src/plain-files.js";
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "t3code-extras-reviews-test-"));
 const service = (fake) =>
-  createReviewService(fake.require, { route: "/__t3code-extras/reviews/" }, fake.host, createReviewRules);
+  createReviewService(
+    fake.require,
+    { route: "/__t3code-extras/reviews/" },
+    fake.host,
+    createReviewRules,
+    createPlainFiles,
+  );
 
 // ---- a small chunk shaped like T3 Code's sidebar
 const CHUNK = `import{j as Q,R as Z}from"./vendor.js";

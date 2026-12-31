@@ -6,6 +6,7 @@
 // The button is only added with the service: without it nothing could be checked before a branch is made.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
+import { createPlainFiles } from "../../plain-files.js";
 import { createQuickActionsStore } from "../quick-actions/store.js";
 import { reviewRemindersFeature, reviewServiceFeature } from "../review-reminders/index.mjs";
 import { createSetupLockStore } from "../review-reminders/setup-lock-store.js";
@@ -46,6 +47,7 @@ export async function buildNewBranchServicePatch(source, { notes } = {}) {
   const prelude = servicePrelude({
     serviceSource: createNewBranchService.toString(),
     rulesSource: createNewBranchRules.toString(),
+    plainFilesSource: createPlainFiles.toString(),
     config: { route: ROUTE },
   });
   const code = applyEdits(source, [...plan.edits, { start: plan.at, end: plan.at, text: prelude }]);

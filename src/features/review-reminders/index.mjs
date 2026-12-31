@@ -7,6 +7,7 @@
 // Either one alone shows nothing (the section gets no answer), and T3 Code works as before.
 import { afterImports, applyEdits, parseModule } from "../../ast.mjs";
 import { createFeatureFlags } from "../../client/feature-flags.js";
+import { createPlainFiles } from "../../plain-files.js";
 import { findChunkByClues } from "../assets.mjs";
 import { agree } from "../lookups.mjs";
 import { createReviewRemindersClient } from "./client.js";
@@ -157,6 +158,7 @@ export async function buildReviewServicePatch(source, { notes } = {}) {
   const prelude = servicePrelude({
     serviceSource: createReviewService.toString(),
     rulesSource: createReviewRules.toString(),
+    plainFilesSource: createPlainFiles.toString(),
     config: { route: ROUTE },
   });
   const code = applyEdits(source, [...plan.edits, { start: plan.at, end: plan.at, text: prelude }]);

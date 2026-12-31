@@ -611,9 +611,9 @@ export function planReviewService(source, { notes, service = SERVICE } = {}) {
 }
 
 // The service, created first thing in main.cjs. If creating it fails, the handler is used as it is.
-export function servicePrelude({ serviceSource, rulesSource, config }) {
+export function servicePrelude({ serviceSource, rulesSource, plainFilesSource, config }) {
   return (
-    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${rulesSource}))}` +
+    `\nvar ${SERVICE}=(()=>{try{return(${serviceSource})(require,${JSON.stringify(config)},globalThis,(${rulesSource}),(${plainFilesSource}))}` +
     `catch(error){console.warn("[t3code-extras review service]",error);return{protocolHandler:(handler)=>handler}}})();\n`
   );
 }

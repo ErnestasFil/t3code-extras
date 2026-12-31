@@ -10,6 +10,7 @@ import { ROUTE } from "../../src/features/new-branch/locate.mjs";
 import { createNewBranchRules } from "../../src/features/new-branch/rules.js";
 import { request } from "../../src/features/new-branch/selftest.mjs";
 import { createNewBranchService } from "../../src/features/new-branch/service.js";
+import { createPlainFiles } from "../../src/plain-files.js";
 import { commit, env, git, makeRepository } from "../helpers/made-up-repository.mjs";
 
 let dir;
@@ -36,7 +37,7 @@ function service() {
   };
   const host = { process: { env: { ...env, T3CODE_EXTRAS_GIT_FOLDERS: "/usr/bin" } }, Response };
   const require = (name) => (name === "node:child_process" ? childProcess : real(name));
-  return createNewBranchService(require, { route: ROUTE }, host, createNewBranchRules);
+  return createNewBranchService(require, { route: ROUTE }, host, createNewBranchRules, createPlainFiles);
 }
 const { internals: it, protocolHandler } = service();
 const refused = (promise, code, message) =>
@@ -166,7 +167,16 @@ test("what reaches git is checked, and git never writes a branch, a worktree or 
   for (const folder of ["relative", "/", 7, undefined, path.join(dir, "nowhere"), dir])
     await refused(it.prepare({ root: folder, branch: "ok", base: "main" }), "folder", /project's folder/);
   assert.ok(!commands.slice(from).some((args) => args.some((arg) => /force|upload-pack|all$/.test(arg))));
-  const allowed = new Set(["rev-parse", "remote", "for-each-ref", "symbolic-ref", "show", "worktree", "fetch"]);
+  const allowed = new Set([
+    "rev-parse",
+    "remote",
+    "for-each-ref",
+    "symbolic-ref",
+    "show",
+    "worktree",
+    "fetch",
+    "config",
+  ]);
   for (const [, , command, ...args] of commands) {
     assert.ok(allowed.has(command), command);
     if (command === "worktree") assert.deepEqual(args, ["list", "--porcelain"]);
